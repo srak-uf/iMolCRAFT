@@ -28,12 +28,16 @@ import shlex
 import xml.etree.ElementTree as ET
 from typing import Dict, List, Optional, Sequence
 
+from openmm import Vec3, unit
+from openmm.app import PDBFile, Topology
 from openmm.app.element import Element
 
 __all__ = [
+    "extract_tinker_ion",
     "merge_amoeba_xml",
     "read_tinker_parameters",
     "read_tinker_xyz",
+    "tinker2pdb",
     "tinker2xml",
 ]
 
@@ -151,7 +155,12 @@ def _tokenize(path: str) -> List[List[str]]:
             if not text.lower().startswith("atom"):
                 text = text.split("#", 1)[0].strip()
             if text:
-                lines.append(shlex.split(text))
+                try:
+                    lines.append(shlex.split(text))
+                except ValueError:
+                    # reference text whose quotation spans lines; Tinker
+                    # skips it, and so do the readers here
+                    lines.append(text.split())
     return lines
 
 
@@ -273,8 +282,9 @@ def read_tinker_xyz(path: str) -> List[Dict]:
     Returns
     -------
     list of dict
-        One entry per atom with its 1-based ``index``, ``symbol``, atom
-        ``type`` (a string) and the indices of the atoms it is ``bonded`` to.
+        One entry per atom with its 1-based ``index``, ``symbol``, the
+        ``position`` (x, y, z in Angstrom), atom ``type`` (a string) and the
+        indices of the atoms it is ``bonded`` to.
     """
     with open(path, "r") as f:
         natoms = int(f.readline().split()[0])
@@ -287,6 +297,7 @@ def read_tinker_xyz(path: str) -> List[Dict]:
         {
             "index": int(row[0]),
             "symbol": row[1],
+            "position": tuple(float(x) for x in row[2:5]),
             "type": row[5],
             "bonded": [int(b) for b in row[6:]],
         }
@@ -498,11 +509,7 @@ def tinker2xml(
         })
 
     residue = ET.SubElement(ET.SubElement(root, "Residues"), "Residue", name=resname)
-    names = {
-        atom["index"]:
-            _element_symbol(params["atom"][atom["type"]]["atomic_number"]) + str(atom["index"])
-        for atom in atoms
-    }
+    names = _atom_names(atoms, params)
     for atom in atoms:
         ET.SubElement(residue, "Atom", name=names[atom["index"]], type=atom["type"])
     for atom in atoms:
@@ -517,6 +524,66 @@ def tinker2xml(
     ET.indent(root)
     ET.ElementTree(root).write(outxml)
     return outxml
+
+
+def _atom_names(atoms: List[Dict], params: Dict) -> Dict[int, str]:
+    """Unique atom names (element + index), shared by the XML and the PDB."""
+    return {
+        atom["index"]:
+            _element_symbol(params["atom"][atom["type"]]["atomic_number"]) + str(atom["index"])
+        for atom in atoms
+    }
+
+
+def tinker2pdb(
+        keyfile: str,
+        xyzfile: str,
+        outpdb: str,
+        resname: str = "MOL",
+        header: Optional[str] = None,
+        ) -> str:
+    """
+    Write a Tinker ``.xyz`` molecule as a PDB file with CONECT records.
+
+    The atoms carry the names :func:`tinker2xml` gives them (element and
+    index, unique within the molecule, which OpenMM's PDB reader needs) and
+    the element of their atom type, and the bonds are the ones of the xyz
+    file, so the PDB matches the residue template of the XML written from
+    the same files.
+
+    Parameters
+    ----------
+    keyfile, xyzfile, resname, header
+        As for :func:`tinker2xml`; the key file supplies the elements.
+    outpdb : str
+        Name of the PDB file to write.
+
+    Returns
+    -------
+    str
+        ``outpdb``.
+    """
+    params = read_tinker_parameters(_parameters_files(keyfile, header) + [keyfile])
+    atoms = read_tinker_xyz(xyzfile)
+    names = _atom_names(atoms, params)
+
+    topology = Topology()
+    residue = topology.addResidue(resname, topology.addChain())
+    added = {}
+    for atom in atoms:
+        if atom["type"] not in params["atom"]:
+            raise ValueError(f"Atom type {atom['type']} of {xyzfile} is not defined in {keyfile}.")
+        element = Element.getByAtomicNumber(params["atom"][atom["type"]]["atomic_number"])
+        added[atom["index"]] = topology.addAtom(names[atom["index"]], element, residue)
+    for atom in atoms:
+        for other in atom["bonded"]:
+            if other > atom["index"]:
+                topology.addBond(added[atom["index"]], added[other])
+
+    positions = [Vec3(*atom["position"]) for atom in atoms] * unit.angstrom
+    with open(outpdb, "w") as f:
+        PDBFile.writeFile(topology, positions, f)
+    return outpdb
 
 
 #: Attributes of a :func:`tinker2xml` file that hold an atom type number,
@@ -631,3 +698,106 @@ def merge_amoeba_xml(ffxml_list: Sequence[str], outxml: str) -> str:
     ET.indent(merged)
     ET.ElementTree(merged).write(outxml)
     return outxml
+
+
+def _ion_lines(prmfile: str, atom: str) -> List[str]:
+    """
+    The setting lines of ``prmfile`` and the parameter lines of one atom type.
+
+    The atom is named by its type number or by the symbol of its ``atom``
+    line. Only the terms a lone atom needs are taken: ``atom``, ``vdw`` (by
+    class), ``multipole`` and ``polarize`` (by type) and the ``vdwpr`` lines
+    of the class with itself. Pair terms with other classes of ``prmfile``
+    are dropped, since those classes are not in the system.
+    """
+    lines = _tokenize(prmfile)
+    atoms = {fields[1]: fields for fields in lines
+             if fields[0].lower() == "atom" and len(fields) >= 8}
+    if atom.isdigit():
+        if atom not in atoms:
+            raise ValueError(f"{prmfile} has no atom type {atom}.")
+        atom_type = atom
+    else:
+        matches = [t for t, fields in atoms.items() if fields[3] == atom]
+        if len(matches) != 1:
+            raise ValueError(
+                f"{prmfile} has {len(matches)} atom types with the symbol {atom!r}"
+                f"{' (' + ', '.join(matches) + ')' if matches else ''}; "
+                "name the atom by its type number instead."
+            )
+        atom_type = matches[0]
+    fields = atoms[atom_type]
+    atom_class = fields[2]
+
+    out = [f"# {fields[3]} (atom type {atom_type}) taken from {os.path.abspath(prmfile)}"]
+    out += [" ".join(f) for f in lines
+            if f[0].lower() in DEFAULT_SCALARS and len(f) > 1]
+    out.append(f'atom {atom_type} {atom_class} {fields[3]} "{fields[4]}" '
+               f"{' '.join(fields[5:8])}")
+    found = set()
+    dropped = []
+    i = 0
+    while i < len(lines):
+        f = lines[i]
+        keyword = f[0].lower()
+        if keyword == "vdw" and f[1] == atom_class:
+            out.append(" ".join(f))
+            found.add("vdw")
+        elif keyword in ("vdwpr", "vdwpair") and atom_class in f[1:3]:
+            if f[1] == f[2]:
+                out.append(" ".join(f))
+            else:
+                dropped.append(" ".join(f))
+        elif keyword == "polarize" and f[1] == atom_type:
+            out.append(" ".join(f))
+            found.add("polarize")
+        elif keyword == "multipole":
+            if f[1] == atom_type:
+                out += [" ".join(f)] + [" ".join(m) for m in lines[i + 1:i + 5]]
+                found.add("multipole")
+            i += 4
+        i += 1
+    missing = sorted({"vdw", "multipole", "polarize"} - found)
+    if missing:
+        raise ValueError(
+            f"{prmfile} has no {', '.join(missing)} parameters for atom type "
+            f"{atom_type} ({fields[3]})."
+        )
+    if dropped:
+        print(f"extract_tinker_ion: dropped the pair terms of class {atom_class} "
+              f"with other classes of {prmfile}: {'; '.join(dropped)}")
+    return out
+
+
+def extract_tinker_ion(prmfile: str, atom: str, outkey: str, outxyz: str):
+    """
+    Take a monatomic ion out of a Tinker parameter file such as amoebabio18.
+
+    Writes a key file that holds the settings of ``prmfile`` and the
+    parameters of the ion, so it needs no header, and a one-atom xyz file.
+    Both go to :func:`tinker2xml` / :func:`tinker2pdb` like a Poltype2
+    result.
+
+    Parameters
+    ----------
+    prmfile : str
+        Complete Tinker parameter file (``amoebabio18.prm``), not a header.
+    atom : str or int
+        Atom type number (``351``) or the symbol of its ``atom`` line
+        (``"Li+"``). A symbol shared by several types is refused.
+    outkey, outxyz : str
+        Files to write.
+
+    Returns
+    -------
+    tuple of str
+        ``(outkey, outxyz)``.
+    """
+    lines = _ion_lines(prmfile, str(atom))
+    atom_line = next(line for line in lines if line.startswith("atom "))
+    atom_type, symbol = atom_line.split()[1], atom_line.split()[3]
+    with open(outkey, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    with open(outxyz, "w") as f:
+        f.write(f"     1  {symbol}\n     1  {symbol}  0.000000  0.000000  0.000000  {atom_type}\n")
+    return outkey, outxyz

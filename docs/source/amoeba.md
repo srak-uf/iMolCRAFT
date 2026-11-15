@@ -1,0 +1,90 @@
+# Crafter: Polarizable AMOEBA Liquids from Poltype2
+
+## Overview
+
+With `forcefield.fftype: amoeba` the Crafter builds a liquid box with the polarizable AMOEBA force field instead of GAFF. The parameters of each molecule come from a [Poltype2](https://github.com/TinkerTools/poltype2) run (its `final.key` and `final.xyz`), and monatomic ions such as Li⁺ are taken from a complete Tinker parameter file such as `amoebabio18.prm`. No QM is run by iMolCRAFT: Poltype2 has already fitted the multipoles and torsions, so `prep()` is not needed.
+
+The Crafter converts every molecule to an OpenMM ForceField XML file, merges them into one `amoeba.xml`, packs the box with packmol exactly as for a GAFF liquid, and writes the OpenMM system. The box is then sampled with OpenMM ({class}`~imolcraft.calculator.omm.OpenMMCalculator` or `software: openmm`). GROMACS has no AMOEBA, and the GROMACS exporter refuses such a system.
+
+## Workflow
+
+1. **Poltype2** (outside iMolCRAFT): parametrize each molecule. Give every molecule its own `atmidx` (for example 401 for FSI⁻ and 501 for EC); clashing numbers are renumbered when the files are merged, but distinct ones keep the numbers Tinker knows.
+2. **Write the YAML** listing the Poltype2 results and the ions.
+3. **Build**: `Crafter("crafter.yml").build()`.
+4. **Sample** with OpenMM from `supercell_bonds.pdb` and `amoeba.xml`.
+
+## Configuration via `crafter.yml`
+
+```yaml
+forcefield:
+  fftype: amoeba
+  # Header of the Poltype2 keys. Optional: by default the `parameters` line
+  # of each key is followed, or the file of that name next to the key.
+  header: poltype2/ParameterFiles/amoebabio18_header.prm
+
+structure:
+  type: liquid
+  molecules:
+    - {prm: poltype2/ParameterFiles/amoebabio18.prm, atom: Li+, resname: LI}  # an ion
+    - {key: FSA/final.key, xyz: FSA/final.xyz, resname: FSI}                 # Poltype2 results
+    - {key: EC/final.key, xyz: EC/final.xyz, resname: EC}
+  nmols: [10, 10, 60]
+  density_kgm3: 1400
+  fixed_property: nmols
+  priority_property: density
+```
+
+The `geoopt` and `charge` sections are not needed. `nmols`, `density_kgm3`, `cell_A`, `fixed_property` and `priority_property` mean the same as for a GAFF liquid, see {doc}`liquid`. Paths are resolved as given or relative to the YAML file.
+
+### Molecule entries
+
+| Keys | Molecule |
+|------|----------|
+| `key`, `xyz` | A Poltype2 result: the `final.key` and `final.xyz` of the run |
+| `prm`, `atom` | A monatomic ion of a complete Tinker parameter file (not a header). `atom` is the type number (`351`) or the symbol of its `atom` line (`Li+`); a symbol several types share must be given as a number |
+| `resname` | Optional, for either kind: the residue name of the molecule in the force field and in the packed PDB. Default `M1`, `M2`, ... in the order of the list. Names must differ |
+
+For an ion the Crafter takes the `atom`, `vdw` (of its class), `multipole` and `polarize` lines of the type, and the `vdwpr` line of its class with itself. Pair terms with other classes of the file (for example Na⁺ with protein carbonyl oxygens in amoebabio18) are dropped, since those classes are not in the system, and the dropped lines are printed.
+
+```{note}
+The Poltype2 header and amoebabio18 are read from your own installation each
+time; iMolCRAFT does not ship them. Check the license of the parameter files
+before you redistribute the generated files.
+```
+
+### Output Files
+
+| File | Content |
+|------|---------|
+| `MOL_{i}/MOL_{i}.xml` | Force field of molecule `i`, converted with {func}`~imolcraft.crafter.amoeba.tinker2xml` |
+| `MOL_{i}/MOL_{i}.pdb` | One molecule with the bonds of the Tinker xyz, written with {func}`~imolcraft.crafter.amoeba.tinker2pdb`; packmol places it as it is |
+| `MOL_{i}/MOL_{i}.key`, `MOL_{i}.xyz` | For an ion only: the key holding the settings and the parameters of the ion, and a one-atom xyz ({func}`~imolcraft.crafter.amoeba.extract_tinker_ion`) |
+| `amoeba.xml` | All molecules in one force field ({func}`~imolcraft.crafter.amoeba.merge_amoeba_xml`) |
+| `supercell.pdb`, `supercell_bonds.pdb` | The packed box, without and with CONECT records; residues are named after `resname` |
+| `system.xml` | Serialized OpenMM `System` with the AMOEBA forces (PME, OpenMM's default mutual polarization) |
+
+`get_ffxml()` writes the `MOL_{i}/` files and `amoeba.xml` without packing a box.
+
+## Sampling with OpenMM
+
+```python
+from imolcraft.crafter import Crafter
+from imolcraft.calculator.md import md_sample
+
+Crafter("crafter.yml").build()
+md_sample(
+    "supercell_bonds.pdb", "amoeba.xml", "electrolyte.xtc",
+    ensemble="isonpt", temperature_K=313.15, dispcorr=True,
+    relax_steps=500000, prod_steps=1500000, device="CUDA",
+    polarization="mutual",            # or "extrapolated", about twice as fast
+)
+```
+
+`polarization` and `mutualInducedTargetEpsilon` apply to AMOEBA force fields only. `extrapolated` is a good choice for long runs; `direct` is a different polarization model from the one Poltype2 fits and is not recommended for production. The cutoff (`rcut_nm`, default 1.2 nm) must be less than half of the box edge.
+
+## Limitations
+
+- Liquids only; `structure.type: crystal` is refused.
+- The force-field trainer (DMFF) cannot optimize AMOEBA parameters yet.
+- GROMACS cannot run AMOEBA, so `software: gromacs` and the GROMACS exporter are not available for these boxes.
+- Terms Poltype2 does not produce for small molecules (`tortors`, `strtors`, `angtors`, `ureybrad`, ...) and AMOEBA+ charge penetration are refused by the converter.

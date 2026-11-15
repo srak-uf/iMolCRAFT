@@ -107,7 +107,10 @@ def test_read_tinker_parameters():
 def test_read_tinker_xyz():
     atoms = read_tinker_xyz(XYZ)
     assert len(atoms) == 9
-    assert atoms[4] == {"index": 5, "symbol": "N", "type": "404", "bonded": [2, 6]}
+    assert atoms[4] == {
+        "index": 5, "symbol": "N", "position": (0.000040, 0.000224, -0.845819),
+        "type": "404", "bonded": [2, 6],
+    }
 
 
 def test_single_molecule_matches_tinker(tmp_path):

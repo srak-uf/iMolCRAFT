@@ -1,4 +1,5 @@
 from imolcraft.crafter.asemol import (
+    _unique_atom_names,
     ase_atoms_to_nx,
     asemol_wrapper,
     pdb2packmol
@@ -62,6 +63,31 @@ def test_pdb2packmol(fixed_property, priority_property):
             outfile=outfile
         )
     os.remove("CH4.pdb")
+
+
+def test_unique_atom_names_fit_the_pdb_column():
+    """H10 + 10 would be five characters and shift the packmol input"""
+    names = ["C1", "O2"] + ["H"] * 7 + ["H10"]
+    symbols = ["C", "O"] + ["H"] * 8
+    assert _unique_atom_names(names, symbols) == (
+        ["C11", "O22"] + [f"H{j}" for j in range(3, 10)] + ["H10"]
+    )
+
+
+def test_pdb2packmol_takes_the_bonds_it_is_given(tmp_path, monkeypatch):
+    """Bonds given per species are replicated as they are, not guessed"""
+    monkeypatch.chdir(tmp_path)
+    atoms = ase.Atoms('CH4', [(-1.397, 1.740, 0.000),
+                      (-1.041, 0.731, 0.000),
+                      (-1.041, 2.244, 0.874),
+                      (-1.041, 2.244, -0.874),
+                      (-2.467, 1.740, 0.000)])
+    ase.io.write("CH4.pdb", atoms)
+    bonds, _, _ = pdb2packmol(
+        ["CH4.pdb"], fixed_property="nmols", priority_property="cell",
+        nmols=[2], cell=[10, 10, 10], outfile="box.pdb", bonds=[[(0, 1), (0, 2)]],
+    )
+    assert bonds == [(0, 1), (0, 2), (5, 6), (5, 7)]
 
 
 class TestAsemol_Wrapper:

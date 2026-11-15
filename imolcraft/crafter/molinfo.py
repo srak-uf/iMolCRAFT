@@ -24,6 +24,13 @@ from ..calculator import (
     Psi4GeoOptimizer,
 )
 from ..io.rdkit import atoms2rdkit
+from .amoeba import (
+    extract_tinker_ion,
+    merge_amoeba_xml,
+    read_tinker_xyz,
+    tinker2pdb,
+    tinker2xml,
+)
 from .asemol import (
     aseatoms2pdb,
     asemol_wrapper,
@@ -61,6 +68,20 @@ MOLINFO_KEYS = {
 #: Top-level sections accepted in the input YAML file.
 YAML_SECTIONS = ["geoopt", "charge", "forcefield", "structure"]
 
+#: ``forcefield.fftype`` of a polarizable AMOEBA force field made by Poltype2.
+AMOEBA_FFTYPE = "amoeba"
+
+#: Keys of one ``structure.molecules`` entry of an AMOEBA YAML: a Poltype2
+#: molecule (``key`` + ``xyz``) or an ion taken from a Tinker parameter file
+#: (``prm`` + ``atom``), each with an optional residue name.
+AMOEBA_MOLECULE_KEYS = {
+    "poltype": {"key", "xyz"},
+    "ion": {"prm", "atom"},
+}
+
+#: Name of the merged AMOEBA force field written by ``build`` / ``get_ffxml``.
+AMOEBA_FFXML = "amoeba.xml"
+
 #: Partial charge schemes accepted by ``get_partial_charges``.
 VALID_CHARGE_TYPES = ["resp", "am1bcc"]
 
@@ -96,6 +117,38 @@ def _resolve_path(path: str, basedir: str, description: str) -> str:
     if os.path.isfile(candidate):
         return candidate
     raise FileNotFoundError(f"{description} not found: {path}")
+
+
+def _amoeba_molecule(entry, i: int, basedir: str) -> dict:
+    """
+    Check one ``structure.molecules`` entry of an AMOEBA YAML and resolve its
+    files relative to the YAML file. Returns the entry with a ``kind``
+    (``"poltype"`` or ``"ion"``) and a ``resname`` (default ``M1``, ``M2``,
+    ... as the packed PDB names its residues).
+    """
+    if not isinstance(entry, dict):
+        raise ValueError(
+            f"structure.molecules[{i}] is {entry!r}. With fftype: {AMOEBA_FFTYPE} "
+            "every molecule is given as {key: final.key, xyz: final.xyz} "
+            "(a Poltype2 result) or {prm: amoebabio18.prm, atom: Li+} (an ion)."
+        )
+    given = set(entry) - {"resname"}
+    kind = next(
+        (name for name, keys in AMOEBA_MOLECULE_KEYS.items() if given == keys), None
+    )
+    if kind is None:
+        raise ValueError(
+            f"structure.molecules[{i}] has the keys {sorted(entry)}; it needs "
+            "either key and xyz (a Poltype2 result) or prm and atom (an ion), "
+            "and may add resname."
+        )
+    molecule = {"kind": kind, "resname": str(entry.get("resname", f"M{i + 1}"))}
+    for name in sorted(given):
+        if name == "atom":
+            molecule["atom"] = str(entry["atom"])
+        else:
+            molecule[name] = _resolve_path(entry[name], basedir, f"structure.molecules[{i}].{name}")
+    return molecule
 
 
 def _extract_ring(nxmol):
@@ -195,22 +248,59 @@ class Crafter:
             Path to the YAML file.
         """
         data = self._parser_yaml(filename)
-        self.params_geoopt = data["geoopt"]
-        self.params_charge = data["charge"]
         self.params_ff = data["forcefield"]
+        if self.is_amoeba:
+            # Poltype2 has done the QM work, so these sections are optional
+            self.params_geoopt = data.get("geoopt")
+            self.params_charge = data.get("charge")
+        else:
+            self.params_geoopt = data["geoopt"]
+            self.params_charge = data["charge"]
         self.structure = data["structure"]
 
         # structure files may be given relative to the YAML file
         basedir = os.path.dirname(filename)
-        if "cif" in self.structure.keys():
+        if self.is_amoeba:
+            self._read_amoeba_structure(basedir)
+        elif "cif" in self.structure.keys():
             self.structure["cif"] = _resolve_path(
                 self.structure["cif"], basedir, "CIF file"
             )
         elif "molecules" in self.structure.keys():
+            if any(isinstance(m, dict) for m in self.structure["molecules"]):
+                raise ValueError(
+                    "structure.molecules lists Tinker files, which need "
+                    f"forcefield.fftype: {AMOEBA_FFTYPE} (it is "
+                    f"{self.params_ff.get('fftype')!r})."
+                )
             self.structure["molecules"] = [
                 _resolve_path(molfile, basedir, "Molecule file")
                 for molfile in self.structure["molecules"]
             ]
+
+    @property
+    def is_amoeba(self) -> bool:
+        """True when the force field is a polarizable AMOEBA one from Poltype2."""
+        return bool(self.params_ff) and self.params_ff.get("fftype") == AMOEBA_FFTYPE
+
+    def _read_amoeba_structure(self, basedir):
+        """Check the AMOEBA molecule entries and resolve their files."""
+        if self.structure.get("type") != "liquid":
+            raise NotImplementedError(
+                f"fftype: {AMOEBA_FFTYPE} builds liquids only; structure.type is "
+                f"{self.structure.get('type')!r}."
+            )
+        self.structure["molecules"] = [
+            _amoeba_molecule(entry, i, basedir)
+            for i, entry in enumerate(self.structure["molecules"])
+        ]
+        resnames = [m["resname"] for m in self.structure["molecules"]]
+        if len(set(resnames)) != len(resnames):
+            raise ValueError(f"structure.molecules share a resname: {resnames}")
+        if self.params_ff.get("header") is not None:
+            self.params_ff["header"] = _resolve_path(
+                self.params_ff["header"], basedir, "forcefield.header"
+            )
 
     def _parser_yaml(self, filename):
         with open(filename, "r") as file:
@@ -238,7 +328,17 @@ class Crafter:
             If True, perform geometry optimization. Default is True.
         do_charge : bool, optional
             If True, perform charge calculation. Default is True.
+
+        With ``fftype: amoeba`` there is no QM step to run, since Poltype2
+        has fitted the multipoles: ``prep`` writes the files of every
+        molecule (see :meth:`_prep_amoeba`) and ignores both flags.
         """
+        if self.is_amoeba:
+            print("prep: fftype amoeba takes its parameters from Poltype2; "
+                  "no geometry optimization or charge fit is run.")
+            self._prep_amoeba()
+            return
+
         # initial structure generation
         if self.structure["type"] == "crystal":
             self.from_crystal(self.structure["cif"])
@@ -359,8 +459,49 @@ class Crafter:
             "Please check the forcefield type."
         )
 
+    def _prep_amoeba(self):
+        """
+        Write the files of every AMOEBA molecule into ``MOL_{i}/``.
+
+        An ion is first taken out of its parameter file
+        (``MOL_{i}.key`` / ``MOL_{i}.xyz``). Every molecule then gets its
+        force field (``MOL_{i}.xml``) and a one-molecule PDB with the bonds
+        of the Tinker xyz (``MOL_{i}.pdb``), which packmol places as it is.
+        The result is kept in :attr:`amoeba_molecules`.
+        """
+        header = self.params_ff.get("header")
+        self.amoeba_molecules = []
+        for i, molecule in enumerate(self.structure["molecules"]):
+            directory = f"MOL_{i}"
+            os.makedirs(directory, exist_ok=True)
+            stem = os.path.join(directory, directory)
+            if molecule["kind"] == "ion":
+                keyfile, xyzfile = extract_tinker_ion(
+                    molecule["prm"], molecule["atom"], stem + ".key", stem + ".xyz"
+                )
+                mol_header = None  # the extracted key holds its own settings
+            else:
+                keyfile, xyzfile, mol_header = molecule["key"], molecule["xyz"], header
+            resname = molecule["resname"]
+            atoms = read_tinker_xyz(xyzfile)
+            self.amoeba_molecules.append({
+                "resname": resname,
+                "ffxml": tinker2xml(keyfile, xyzfile, stem + ".xml", resname, mol_header),
+                "pdb": tinker2pdb(keyfile, xyzfile, stem + ".pdb", resname, mol_header),
+                "bonds": [
+                    (atom["index"] - 1, other - 1)
+                    for atom in atoms for other in atom["bonded"] if other > atom["index"]
+                ],
+                "natoms": len(atoms),
+            })
+
     def _generate_ffxml(self):
         """Write one force field XML per molecule and return the file names."""
+        if self.is_amoeba:
+            self._prep_amoeba()
+            return [merge_amoeba_xml(
+                [m["ffxml"] for m in self.amoeba_molecules], AMOEBA_FFXML
+            )]
         molecules = self._molecules_with_mol2()
         fftemplate_gen = self._make_fftemplate_generator(molecules)
         return gafftemplate2xml(
@@ -370,6 +511,11 @@ class Crafter:
         )
 
     def get_ffxml(self):
+        """
+        Write the force field files without building the system:
+        ``gaffxml_{i}.xml``, or for ``fftype: amoeba`` the ``MOL_{i}/``
+        files and the merged ``amoeba.xml``.
+        """
         _ = self._generate_ffxml()
 
     def build(self):
@@ -379,6 +525,14 @@ class Crafter:
         It handles both crystal and liquid structures, creating the necessary
         supercell and adding bonds between atoms.
         The generated system is saved in an XML format for later use.
+
+        With ``fftype: amoeba`` no :meth:`prep` is needed: the force field is
+        ``amoeba.xml``, merged from the ``MOL_{i}/MOL_{i}.xml`` of every
+        molecule, and the residues of the packed box are named after the
+        ``resname`` of their molecule. ``system.xml`` then holds the AMOEBA
+        forces with OpenMM's default polarization (mutual); the MD settings
+        of :class:`~imolcraft.calculator.omm.OpenMMCalculator` choose it again
+        when the box is sampled from ``amoeba.xml``.
         """
         # output xml files
         ffxmlfiles = self._generate_ffxml()
@@ -388,6 +542,8 @@ class Crafter:
             pdb = self._build_crystal_pdb()
         elif self.structure["type"] == "liquid":
             pdb = self._build_liquid_pdb()
+            if self.is_amoeba:
+                self._name_amoeba_residues(pdb.topology)
 
         # Save the supecell with bonds
         with open("supercell_bonds.pdb", "w") as f:
@@ -434,16 +590,45 @@ class Crafter:
             )
         return pdb
 
+    def _name_amoeba_residues(self, topology):
+        """Name the packed residues after their molecule, which packmol places in order."""
+        molecules = list(self._residue_molecules())
+        residues = list(topology.residues())
+        if len(residues) != len(molecules):
+            raise RuntimeError(
+                f"The packed box has {len(residues)} residues, but "
+                f"{len(molecules)} molecules were packed."
+            )
+        for residue, molecule in zip(residues, molecules):
+            if len(residue) != molecule["natoms"]:
+                raise RuntimeError(
+                    f"Residue {residue.index} has {len(residue)} atoms, but its "
+                    f"molecule {molecule['resname']} has {molecule['natoms']}."
+                )
+            residue.name = molecule["resname"]
+
+    def _residue_molecules(self):
+        """The AMOEBA molecule of every packed residue, in order."""
+        for molecule, n in zip(self.amoeba_molecules, self.structure["nmols"]):
+            for _ in range(int(n)):
+                yield molecule
+
     def _build_liquid_pdb(self):
         """Pack the molecules with packmol and return the bonded PDB."""
+        if self.is_amoeba:
+            pdbfiles = [m["pdb"] for m in self.amoeba_molecules]
+            species_bonds = [m["bonds"] for m in self.amoeba_molecules]
+        else:
+            pdbfiles, species_bonds = self.structure["molecules"], None
         bonds, _, _ = pdb2packmol(
-            self.structure["molecules"],
+            pdbfiles,
             fixed_property=self.structure.get("fixed_property", "cell"),
             priority_property=self.structure.get("priority_property", "density"),
             nmols=self.structure.get("nmols", None),
             density=self.structure.get("density_kgm3", None),
             cell=self.structure.get("cell_A", None),
             outfile="supercell.pdb",
+            bonds=species_bonds,
         )
         pdb = PDBFile("supercell.pdb")
         self._add_bonds_to_topology(pdb, bonds)

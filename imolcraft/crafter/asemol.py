@@ -752,6 +752,21 @@ def _nmols_from_density(pdbfiles, nmols, cell, density) -> list:
     return [n * Nset for n in nmols]
 
 
+def _unique_atom_names(names, symbols) -> list:
+    """
+    Atom names made unique by appending the 1-based index, as packmol input.
+
+    A PDB atom name has four columns, and a longer one shifts the coordinates
+    so that packmol cannot read the file (``H10`` + ``10``). Such a name falls
+    back to the element symbol and the index (``H10``).
+    """
+    unique = []
+    for j, (name, symbol) in enumerate(zip(names, symbols), 1):
+        candidate = f"{name}{j}"
+        unique.append(candidate if len(candidate) <= 4 else f"{symbol}{j}")
+    return unique
+
+
 def pdb2packmol(
     pdbfiles,
     fixed_property,
@@ -761,6 +776,7 @@ def pdb2packmol(
     density=None,
     outfile="packmol_tmp.xyz",
     cleanup=True,
+    bonds=None,
 ):
     """
     Liquid packing using packmol.
@@ -783,6 +799,12 @@ def pdb2packmol(
         the number of molecules and cell size.
     outfile : str, optional
         Output file name for the packed system. Default is "packmol_tmp.xyz".
+    bonds : list, optional
+        The bonds of each species as (i, j) pairs of 0-based atom indices,
+        one list per PDB file. By default they are guessed from the
+        interatomic distances; a force field whose templates come with their
+        own bonds (AMOEBA from Tinker files) passes them so the guess cannot
+        disagree with the template.
 
     Returns
     -------
@@ -838,11 +860,10 @@ def pdb2packmol(
         for i, pdbfile in enumerate(pdbfiles):
             atoms_pdb = read(pdbfile)
             n_atoms = len(atoms_pdb)
-            # make the atom types unique and give every species its own residue
-            atoms_pdb.arrays["atomtypes"] = [
-                atomtype + str(j + 1)
-                for j, atomtype in enumerate(atoms_pdb.arrays["atomtypes"])
-            ]
+            # make the atom names unique and give every species its own residue
+            atoms_pdb.arrays["atomtypes"] = _unique_atom_names(
+                atoms_pdb.arrays["atomtypes"], atoms_pdb.get_chemical_symbols()
+            )
             atoms_pdb.arrays["residuenames"] = [
                 "M" + str(i + 1) for _ in range(len(atoms_pdb.arrays["residuenames"]))
             ]
@@ -852,7 +873,10 @@ def pdb2packmol(
 
             # replicate the intramolecular bonds for every copy that packmol
             # will place, shifting the atom indices of each copy
-            mol_bonds = asemol_wrapper(read(pdbfile)).get_bonds()
+            if bonds is None:
+                mol_bonds = asemol_wrapper(read(pdbfile)).get_bonds()
+            else:
+                mol_bonds = bonds[i]
             for _ in range(nmols[i]):
                 bonds_top.extend(
                     (b[0] + ntot_atoms, b[1] + ntot_atoms) for b in mol_bonds
