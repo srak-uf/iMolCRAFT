@@ -380,6 +380,22 @@ def test_header_found_next_to_key(tmp_path):
     tinker2xml(str(tmp_path / "final.key"), XYZ, str(tmp_path / "a.xml"))
 
 
+def test_strbndunit_means_what_it_means_in_tinker(tmp_path):
+    """
+    Tinker's stretch-bend unit defaults to 1/radian; writing that value out
+    changes nothing, and ``strbndunit 1.0`` makes the term 57.3 times larger.
+    """
+    def k1(extra):
+        key = tmp_path / "unit.key"
+        key.write_text(open(KEY).read() + extra)
+        xml = tinker2xml(str(key), XYZ, str(tmp_path / "unit.xml"), header=HEADER)
+        return float(re.search(r'<StretchBend [^>]*k1="([^"]+)"', open(xml).read()).group(1))
+
+    default = k1("")
+    assert k1("\nstrbndunit 0.0174532925199433\n") == pytest.approx(default, rel=1e-12)
+    assert k1("\nstrbndunit 1.0\n") == pytest.approx(default * 57.29577951308232, rel=1e-12)
+
+
 def test_unsupported_terms_are_refused(tmp_path):
     key = tmp_path / "extra.key"
     key.write_text(open(KEY).read() + "\ntortors 401 402 404 402 401 2 2\n")

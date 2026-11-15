@@ -120,6 +120,18 @@ file changes, so it moves the minor number.
   quotation spans lines, as amoebabio18 has. `pdb2packmol` takes the bonds
   of each species as `bonds=` instead of guessing them. A new manual page,
   "Crafter: Polarizable AMOEBA Liquids from Poltype2", describes the YAML.
+- **Tinker export of AMOEBA boxes.** `exporter(pdb, None, filename,
+  fmt="tinker", ffxml="amoeba.xml")` writes `filename.prm` (the whole force
+  field, self-contained), `filename.xyz` (Tinker atom types and bonds, no box
+  line) and `filename.key` (`parameters filename.prm`, the box, and run
+  settings for Tinker-HP / Tinker9: RESPA, Bussi thermostat, Monte Carlo
+  barostat, PME with a grid of 1.2 points per Angstrom, 9 Angstrom cutoffs,
+  `polar-eps 1e-5`), so the box of the Crafter runs with `dynamic9`. The
+  settings are `imolcraft.crafter.amoeba.TINKER_RUN_SETTINGS` and can be
+  replaced with `settings=`. The function behind it is
+  `imolcraft.crafter.amoeba.xml2tinker(pdb, ffxml, filename, settings)`.
+  `exporter` gains the keyword arguments `ffxml` and `settings`, used by
+  `fmt="tinker"` only.
 
 ### Fixed
 

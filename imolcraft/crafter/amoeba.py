@@ -9,7 +9,9 @@ combining rules, the multipole scale factors, ...). Together with the Tinker
 :func:`tinker2xml` rewrites it as an OpenMM ForceField XML file, so an AMOEBA
 molecule goes through ``app.ForceField(ffxml)`` exactly like a GAFF one.
 The files of the molecules of a system are joined with
-:func:`merge_amoeba_xml`, since OpenMM cannot load several of them at once.
+:func:`merge_amoeba_xml`, since OpenMM cannot load several of them at once,
+and :func:`xml2tinker` writes a whole box back as Tinker files for
+production runs with Tinker-HP / Tinker9.
 
 The unit conversions are the ones ``openmm.app.TinkerFiles`` applies before
 handing the values to the AMOEBA force builders, which the XML parsers of
@@ -29,7 +31,7 @@ import xml.etree.ElementTree as ET
 from typing import Dict, List, Optional, Sequence
 
 from openmm import Vec3, unit
-from openmm.app import PDBFile, Topology
+from openmm.app import ForceField, NoCutoff, PDBFile, Topology
 from openmm.app.element import Element
 
 __all__ = [
@@ -39,6 +41,7 @@ __all__ = [
     "read_tinker_xyz",
     "tinker2pdb",
     "tinker2xml",
+    "xml2tinker",
 ]
 
 #: kcal/mol -> kJ/mol
@@ -64,7 +67,8 @@ DEFAULT_SCALARS = {
     "opbend-sextic": "0.0",
     "torsionunit": "1.0",
     "pitorsunit": "1.0",
-    "strbndunit": "1.0",
+    # Tinker's default is 1/radian: the stretch-bend constants are per degree
+    "strbndunit": "0.017453292519943295",
     "vdwtype": "BUFFERED-14-7",
     "radiusrule": "CUBIC-MEAN",
     "radiustype": "R-MIN",
@@ -366,7 +370,7 @@ def _add_terms(root, params):
         })
 
     stretchbends = ET.SubElement(root, "AmoebaStretchBendForce", stretchBendUnit="1.0")
-    strbnd_scale = 10 * KCAL2KJ * DEG2RAD * float(s["strbndunit"])
+    strbnd_scale = 10 * KCAL2KJ * float(s["strbndunit"])
     for c1, c2, c3, k1, k2 in params["strbnd"]:
         ET.SubElement(stretchbends, "StretchBend", {
             "class1": c1, "class2": c2, "class3": c3,
@@ -801,3 +805,430 @@ def extract_tinker_ion(prmfile: str, atom: str, outkey: str, outxyz: str):
     with open(outxyz, "w") as f:
         f.write(f"     1  {symbol}\n     1  {symbol}  0.000000  0.000000  0.000000  {atom_type}\n")
     return outkey, outxyz
+
+
+# -- OpenMM XML -> Tinker ---------------------------------------------------------
+
+#: Grid points of the PME mesh per Angstrom of box edge, Tinker's own choice
+#: when a key file sets no ``pme-grid``.
+PME_GRID_DENSITY = 1.2
+
+#: Run settings of the key file written by :func:`xml2tinker`, after the NPT
+#: key of the group's Tinker-HP / Tinker9 (GPU) course. The number of steps,
+#: the time step, the ensemble, the temperature and the pressure are given to
+#: ``dynamic9`` on the command line, not here.
+TINKER_RUN_SETTINGS = {
+    "integrator": "respa",
+    "thermostat": "bussi",
+    "barostat": "montecarlo",
+    "tau-temperature": 0.1,
+    "tau-pressure": 1.0,
+    "polar-alg": 1,
+    "polar-eps": 1.0e-5,
+    "polar-iter": 100000,
+    "polar-predict": "aspc",
+    "cutoff": 9.0,
+    "pme-order": 5,
+    "cuda-device": 0,
+}
+
+#: Force elements of a tinker2xml file that xml2tinker writes back.
+_XML_SECTIONS = {
+    "AtomTypes", "Residues", "AmoebaBondForce", "AmoebaAngleForce",
+    "AmoebaOutOfPlaneBendForce", "AmoebaStretchBendForce",
+    "PeriodicTorsionForce", "AmoebaPiTorsionForce", "AmoebaVdwForce",
+    "AmoebaMultipoleForce",
+}
+
+
+def _num(value: float) -> str:
+    """A number for a Tinker file: 12 significant digits, so 1.4421 stays 1.4421."""
+    return f"{float(value):.12g}"
+
+
+def _blank0(value: Optional[str]) -> str:
+    """Class 0 is Tinker's wildcard, written as an empty attribute in the XML."""
+    return value if value else "0"
+
+
+def _smooth_grid(n: int) -> int:
+    """The smallest number >= n whose only prime factors are 2, 3 and 5 (FFT friendly)."""
+    while True:
+        m = n
+        for p in (2, 3, 5):
+            while m % p == 0:
+                m //= p
+        if m == 1:
+            return n
+        n += 1
+
+
+def _tinker_parameters(root, angle_kinds: Optional[Dict] = None) -> List[str]:
+    """
+    The lines of a self-contained Tinker parameter file from a tinker2xml XML.
+
+    ``angle_kinds`` maps the class triple of an angle (centre in the middle)
+    to the kinds OpenMM gave it in the system, ``"angle"`` and / or
+    ``"anglep"`` (in-plane). tinker2xml reads ``anglep`` into the angles of
+    the XML, since OpenMM finds the in-plane angles itself, but Tinker9 takes
+    an ``angle`` line as a plain angle, so the in-plane ones are written as
+    ``anglep`` again. Angles not in the system are written as ``angle``.
+
+    Every conversion of :func:`tinker2xml` is undone. The torsion, pi-torsion
+    and stretch-bend units of the original files are already folded into the
+    XML constants, so the torsion and pi-torsion units are written as 1.0.
+    The stretch-bend unit is left out: Tinker's default, 1/radian, is the
+    one the constants are written for.
+    """
+    unknown = sorted({child.tag for child in root} - _XML_SECTIONS)
+    if unknown:
+        raise NotImplementedError(
+            f"The force field holds {', '.join(unknown)}, which xml2tinker "
+            "does not write to Tinker files yet."
+        )
+
+    def section(tag):
+        found = root.find(tag)
+        return found if found is not None else ET.Element(tag)
+
+    bonds = section("AmoebaBondForce")
+    angles = section("AmoebaAngleForce")
+    opbends = section("AmoebaOutOfPlaneBendForce")
+    vdw = section("AmoebaVdwForce")
+
+    out = [
+        "# Tinker parameters written by imolcraft (xml2tinker) from an OpenMM",
+        "# AMOEBA force field. Self-contained: no header file is needed.",
+        "",
+        "forcefield              AMOEBA",
+        f"bond-cubic              {_num(float(bonds.get('bond-cubic', 0)) / 10)}",
+        f"bond-quartic            {_num(float(bonds.get('bond-quartic', 0)) / 100)}",
+    ]
+    for name in ("angle-cubic", "angle-quartic", "angle-pentic", "angle-sextic"):
+        out.append(f"{name:<24}{angles.get(name, '0.0')}")
+    out.append(f"{'opbendtype':<24}{opbends.get('type', 'W-D-C')}")
+    for name in ("opbend-cubic", "opbend-quartic", "opbend-pentic", "opbend-sextic"):
+        out.append(f"{name:<24}{opbends.get(name, '0.0')}")
+    out += [
+        f"{'torsionunit':<24}1.0",
+        f"{'pitorsunit':<24}1.0",
+        f"{'vdwtype':<24}{vdw.get('type', 'BUFFERED-14-7')}",
+    ]
+    for name in ("radiusrule", "radiustype", "radiussize", "epsilonrule"):
+        out.append(f"{name:<24}{vdw.get(name, DEFAULT_SCALARS[name])}")
+    out += [f"{'dielectric':<24}1.0", f"{'polarization':<24}MUTUAL",
+            f"{'vdw-12-scale':<24}0.0"]
+    for name in ("vdw-13-scale", "vdw-14-scale", "vdw-15-scale"):
+        out.append(f"{name:<24}{vdw.get(name, DEFAULT_SCALARS[name])}")
+    # the multipole scale factors OpenMM hard-codes, so the XML has none
+    out += [f"{name:<24}{value}" for name, value in OPENMM_MULTIPOLE_SCALES.items()]
+
+    # atom lines: the valence is the number of bonds of the type in its template
+    valence, owner = {}, {}
+    for residue in section("Residues"):
+        names = {a.get("name"): a.get("type") for a in residue.iter("Atom")}
+        counts = dict.fromkeys(names, 0)
+        for bond in residue.iter("Bond"):
+            counts[bond.get("atomName1")] += 1
+            counts[bond.get("atomName2")] += 1
+        for name, atom_type in names.items():
+            valence.setdefault(atom_type, counts[name])
+            owner.setdefault(atom_type, residue.get("name"))
+    out += ["", "# atom types"]
+    for t in section("AtomTypes"):
+        name, element = t.get("name"), t.get("element")
+        atomic_number = Element.getBySymbol(element).atomic_number
+        out.append(
+            f'atom {name:>7} {t.get("class"):>6}    {element:<3} "{owner.get(name, "")} {element}"'
+            f"  {atomic_number:>3} {t.get('mass'):>10} {valence.get(name, 0):>3}"
+        )
+
+    out += ["", "# van der Waals"]
+    for v in vdw.iter("Vdw"):
+        line = (f"vdw {v.get('class'):>9}   {_num(float(v.get('sigma')) * 10):>12}"
+                f" {_num(float(v.get('epsilon')) / KCAL2KJ):>14}")
+        if float(v.get("reduction", 0)) != 0.0:
+            line += f" {_num(v.get('reduction')):>8}"
+        out.append(line)
+    for p in vdw.iter("Pair"):
+        out.append(f"vdwpr {p.get('class1'):>7} {p.get('class2'):>6}"
+                   f"   {_num(float(p.get('sigma')) * 10):>12}"
+                   f" {_num(float(p.get('epsilon')) / KCAL2KJ):>14}")
+
+    out += ["", "# bond stretching"]
+    for b in bonds.iter("Bond"):
+        out.append(f"bond {b.get('class1'):>8} {b.get('class2'):>6}"
+                   f"   {_num(float(b.get('k')) / (KCAL2KJ * 100)):>12}"
+                   f" {_num(float(b.get('length')) * 10):>12}")
+
+    out += ["", "# angle bending (anglep: in-plane angles at trigonal centres)"]
+    angle_scale = KCAL2KJ * DEG2RAD**2
+    kinds = angle_kinds or {}
+    for a in angles.iter("Angle"):
+        classes = (a.get("class1"), a.get("class2"), a.get("class3"))
+        found = kinds.get(classes, set()) | kinds.get(classes[::-1], set())
+        ideal = [a.get(f"angle{n}") for n in range(1, 4) if a.get(f"angle{n}") is not None]
+        values = (f"   {_num(float(a.get('k')) / angle_scale):>12}   "
+                  + "  ".join(_num(theta) for theta in ideal))
+        for keyword in sorted(found or {"angle"}):
+            out.append(f"{keyword:<6} {classes[0]:>6} {classes[1]:>6} {classes[2]:>6}" + values)
+
+    out += ["", "# stretch-bend"]
+    strbnd_scale = 10 * KCAL2KJ * DEG2RAD
+    for s in section("AmoebaStretchBendForce").iter("StretchBend"):
+        out.append(f"strbnd {s.get('class1'):>6} {s.get('class2'):>6} {s.get('class3'):>6}"
+                   f"   {_num(float(s.get('k1')) / strbnd_scale):>12}"
+                   f" {_num(float(s.get('k2')) / strbnd_scale):>12}")
+
+    out += ["", "# out-of-plane bending"]
+    for o in opbends.iter("Angle"):
+        out.append(f"opbend {o.get('class1'):>6} {o.get('class2'):>6}"
+                   f" {_blank0(o.get('class3')):>6} {_blank0(o.get('class4')):>6}"
+                   f"   {_num(float(o.get('k')) / angle_scale):>12}")
+
+    out += ["", "# torsions"]
+    for p in section("PeriodicTorsionForce").iter("Proper"):
+        terms = []
+        n = 1
+        while p.get(f"k{n}") is not None:
+            terms.append(f"{_num(float(p.get(f'k{n}')) / KCAL2KJ)} "
+                         f"{_num(float(p.get(f'phase{n}')) / DEG2RAD)} {p.get(f'periodicity{n}')}")
+            n += 1
+        out.append(f"torsion {p.get('class1'):>5} {p.get('class2'):>6} {p.get('class3'):>6}"
+                   f" {p.get('class4'):>6}   " + "   ".join(terms))
+
+    pitors = list(section("AmoebaPiTorsionForce").iter("PiTorsion"))
+    if pitors:
+        out += ["", "# pi-orbital torsions"]
+        for p in pitors:
+            out.append(f"pitors {p.get('class1'):>6} {p.get('class2'):>6}"
+                       f"   {_num(float(p.get('k')) / KCAL2KJ):>12}")
+
+    multipoles = section("AmoebaMultipoleForce")
+    out += ["", "# atomic multipoles"]
+    quadrupole_scale = BOHR_NM**2 / 3.0
+    for m in multipoles.iter("Multipole"):
+        axes = [m.get(name) for name in ("kz", "kx", "ky") if m.get(name) is not None]
+        dipole = [_num(float(m.get(f"d{n}")) / BOHR_NM) for n in (1, 2, 3)]
+        q = {name: _num(float(m.get(name)) / quadrupole_scale)
+             for name in ("q11", "q21", "q22", "q31", "q32", "q33")}
+        pad = " " * 40
+        out += [
+            f"multipole {m.get('type'):>5} " + " ".join(f"{a:>5}" for a in axes)
+            + f"   {_num(m.get('c0')):>12}",
+            pad + " ".join(f"{d:>12}" for d in dipole),
+            pad + f"{q['q11']:>12}",
+            pad + f"{q['q21']:>12} {q['q22']:>12}",
+            pad + f"{q['q31']:>12} {q['q32']:>12} {q['q33']:>12}",
+        ]
+
+    out += ["", "# dipole polarizability"]
+    for p in multipoles.iter("Polarize"):
+        group = [p.get(f"pgrp{n}") for n in range(1, 7) if p.get(f"pgrp{n}")]
+        out.append(f"polarize {p.get('type'):>5}   {_num(float(p.get('polarizability')) * 1e3):>10}"
+                   f" {_num(p.get('thole')):>8}   " + " ".join(f"{g:>5}" for g in group))
+    return out
+
+
+def _atom_types(forcefield, topology) -> List[str]:
+    """The atom type of every atom of ``topology``, from the residue templates."""
+    # the matching of ForceField.createSystem; OpenMM has no public call
+    # that also returns which template atom each atom is
+    bonded = forcefield._buildBondedToAtomList(topology)
+    types = []
+    for residue in topology.residues():
+        template, matches = forcefield._getResidueTemplateMatches(residue, bonded)
+        if matches is None:
+            raise ValueError(
+                f"No residue template of the force field matches residue "
+                f"{residue.index + 1} ({residue.name}); check the bonds (CONECT) of the PDB."
+            )
+        types += [template.atoms[m].type for m in matches]
+    return types
+
+
+def _angle_kinds(forcefield, topology, types, ffxml) -> Dict:
+    """
+    Class triples of the angles of the system and whether OpenMM made each a
+    plain (``"angle"``) or an in-plane (``"anglep"``) angle.
+    """
+    classes = {t.get("name"): t.get("class") for t in ET.parse(ffxml).getroot().iter("Type")}
+    atom_class = [classes[t] for t in types]
+    # NoCutoff and direct: only the bonded terms are needed, and no box check
+    system = forcefield.createSystem(topology, nonbondedMethod=NoCutoff,
+                                     polarization="direct")
+    kinds = {}
+    for force in system.getForces():
+        if force.getName() == "AmoebaAngleForce":
+            triples = [force.getAngleParameters(i)[:3] for i in range(force.getNumAngles())]
+            keyword = "angle"
+        elif force.getName() == "AmoebaInPlaneAngleForce":
+            triples = [force.getBondParameters(i)[0][:3] for i in range(force.getNumBonds())]
+            keyword = "anglep"
+        else:
+            continue
+        for i, j, k in triples:
+            kinds.setdefault((atom_class[i], atom_class[j], atom_class[k]), set()).add(keyword)
+    return kinds
+
+
+def xml2tinker(
+        pdb: str,
+        ffxml: str,
+        filename: str,
+        settings: Optional[Dict] = None,
+        ) -> List[str]:
+    """
+    Write a box with an AMOEBA force field as Tinker files for Tinker-HP / Tinker9.
+
+    The inverse of :func:`tinker2xml` for a whole system, in the layout of a
+    hand-made Tinker run:
+
+    * ``<filename>.prm`` -- the force field: the global settings and the
+      parameters of every molecule, self-contained (no header file).
+    * ``<filename>.xyz`` -- the atoms with their Tinker atom types and bonds.
+      It has no box line; the box is in the key file.
+    * ``<filename>.key`` -- ``parameters <filename>.prm``, the box and the
+      run settings (:data:`TINKER_RUN_SETTINGS`, changed by ``settings``).
+      The PME grid follows the box (1.2 points per Angstrom, rounded up to a
+      number with prime factors 2, 3 and 5).
+
+    The number of steps, the time step, the ensemble, the temperature and
+    the pressure are arguments of ``dynamic9``, e.g.
+    ``dynamic9 box.xyz -k box.key 1000000 1.0 1.0 4 298.15 1.0``.
+
+    Parameters
+    ----------
+    pdb : str
+        PDB file of the box with CONECT records and a CRYST1 box, such as
+        the ``supercell_bonds.pdb`` of the Crafter.
+    ffxml : str
+        AMOEBA ForceField XML of the box, written by :func:`tinker2xml` /
+        :func:`merge_amoeba_xml` (the ``amoeba.xml`` of the Crafter).
+    filename : str
+        Path of the output files without the extension.
+    settings : dict, optional
+        Replacements for :data:`TINKER_RUN_SETTINGS`, e.g.
+        ``{"cutoff": 10.0, "tau-temperature": 0.5}``.
+
+    Returns
+    -------
+    list of str
+        The ``.prm``, ``.xyz`` and ``.key`` files.
+
+    Raises
+    ------
+    ValueError
+        If the PDB has no box, a residue matches no template, or the cutoff
+        is not shorter than half the box.
+    """
+    run = dict(TINKER_RUN_SETTINGS)
+    run.update(settings or {})
+    unknown = sorted(set(run) - set(TINKER_RUN_SETTINGS))
+    if unknown:
+        raise ValueError(f"Unknown run settings {unknown}; known are {sorted(TINKER_RUN_SETTINGS)}.")
+
+    structure = PDBFile(pdb)
+    topology = structure.topology
+    vectors = topology.getPeriodicBoxVectors()
+    if vectors is None:
+        raise ValueError(f"{pdb} has no box (CRYST1 record); Tinker's PME needs one.")
+    a, b, c = (v.value_in_unit(unit.angstrom) for v in vectors)
+    lengths = [math.sqrt(sum(x * x for x in v)) for v in (a, b, c)]
+
+    def angle(u, v):
+        return math.degrees(math.acos(sum(x * y for x, y in zip(u, v))
+                                      / math.sqrt(sum(x * x for x in u) * sum(y * y for y in v))))
+
+    alpha, beta, gamma = angle(b, c), angle(a, c), angle(a, b)
+    # the shortest distance between opposite faces of the cell
+    volume = abs(a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+                 + a[2] * (b[0] * c[1] - b[1] * c[0]))
+    widths = [volume / math.sqrt(sum(x * x for x in _cross(u, v))) for u, v in ((b, c), (a, c), (a, b))]
+    cutoff = float(run["cutoff"])
+    if cutoff >= min(widths) / 2:
+        raise ValueError(
+            f"The cutoff {cutoff} A is not shorter than half the box "
+            f"({min(widths) / 2:.3f} A); make the box larger or the cutoff shorter."
+        )
+
+    forcefield = ForceField(ffxml)
+    types = _atom_types(forcefield, topology)
+    angle_kinds = _angle_kinds(forcefield, topology, types, ffxml)
+
+    root = ET.parse(ffxml).getroot()
+    prm, xyz, key = f"{filename}.prm", f"{filename}.xyz", f"{filename}.key"
+    with open(prm, "w") as f:
+        f.write("\n".join(_tinker_parameters(root, angle_kinds)) + "\n")
+
+    atoms = list(topology.atoms())
+    bonded = [[] for _ in atoms]
+    for bond in topology.bonds():
+        i, j = bond[0].index, bond[1].index
+        bonded[i].append(j + 1)
+        bonded[j].append(i + 1)
+    positions = structure.getPositions(asNumpy=True).value_in_unit(unit.angstrom)
+    title = os.path.basename(filename)
+    with open(xyz, "w") as f:
+        f.write(f"{len(atoms):>7}  {title} (written by imolcraft from {os.path.basename(pdb)})\n")
+        for atom, position, partners in zip(atoms, positions, bonded):
+            symbol = atom.element.symbol if atom.element is not None else atom.name[:3]
+            f.write(f"{atom.index + 1:>7}  {symbol:<3}"
+                    + "".join(f"{x:>13.6f}" for x in position)
+                    + f"{types[atom.index]:>7}"
+                    + "".join(f"{p:>7}" for p in sorted(partners)) + "\n")
+
+    grid = [_smooth_grid(math.ceil(PME_GRID_DENSITY * length)) for length in lengths]
+    lines = [
+        f"parameters  {os.path.basename(prm)}",
+        "",
+        f"# periodic box from {os.path.basename(pdb)} (Angstrom, degrees)",
+        f"x-axis  {lengths[0]:.4f}",
+        f"y-axis  {lengths[1]:.4f}",
+        f"z-axis  {lengths[2]:.4f}",
+        f"alpha   {alpha:.4f}",
+        f"beta    {beta:.4f}",
+        f"gamma   {gamma:.4f}",
+        "",
+        "#-------------",
+        "# MD setup: the number of steps, the time step, the ensemble, the",
+        "# temperature and the pressure are dynamic9 arguments",
+        "#-------------",
+        f"integrator       {run['integrator']}",
+        f"thermostat       {run['thermostat']}",
+        f"barostat         {run['barostat']}",
+        f"tau-temperature  {run['tau-temperature']}",
+        f"tau-pressure     {run['tau-pressure']}",
+        "",
+        "#-------------",
+        "# induced dipoles (SCF)",
+        "#-------------",
+        f"polar-alg        {run['polar-alg']}",
+        f"polar-eps        {run['polar-eps']}",
+        f"polar-iter       {run['polar-iter']}",
+        f"polar-predict    {run['polar-predict']}",
+        "",
+        "#-------------",
+        "# cutoffs and PME",
+        "#-------------",
+        f"vdw-cutoff       {cutoff}",
+        "vdw-correction",
+        "ewald",
+        f"ewald-cutoff     {cutoff}",
+        f"pme-grid         {grid[0]} {grid[1]} {grid[2]}",
+        f"pme-order        {run['pme-order']}",
+        "",
+        "#-------------",
+        "# GPU and output",
+        "#-------------",
+        f"cuda-device      {run['cuda-device']}",
+        "archive",
+        "verbose",
+    ]
+    with open(key, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    return [prm, xyz, key]
+
+
+def _cross(u, v):
+    return (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])

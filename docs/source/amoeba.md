@@ -82,9 +82,34 @@ md_sample(
 
 `polarization` and `mutualInducedTargetEpsilon` apply to AMOEBA force fields only. `extrapolated` is a good choice for long runs; `direct` is a different polarization model from the one Poltype2 fits and is not recommended for production. The cutoff (`rcut_nm`, default 1.2 nm) must be less than half of the box edge.
 
+## Production MD with Tinker-HP / Tinker9
+
+Like GROMACS for fixed-charge boxes, production runs of AMOEBA boxes go to Tinker. The exporter writes the box of the Crafter as Tinker files:
+
+```python
+from imolcraft.io import exporter
+
+exporter("supercell_bonds.pdb", None, "lifsi_ec", fmt="tinker", ffxml="amoeba.xml")
+```
+
+| File | Content |
+|------|---------|
+| `lifsi_ec.prm` | The whole force field: the global settings and every molecule, with no header file needed |
+| `lifsi_ec.xyz` | The atoms with their Tinker atom types and bonds; no box line |
+| `lifsi_ec.key` | `parameters lifsi_ec.prm`, the box (`x-axis` ...), and the run settings |
+
+The run settings are {data}`~imolcraft.crafter.amoeba.TINKER_RUN_SETTINGS`: RESPA integrator, Bussi thermostat (`tau-temperature 0.1` ps), Monte Carlo barostat, mutual polarization converged to `polar-eps 1e-5` with ASPC prediction, 9 Å vdW and Ewald cutoffs with the long-range vdW correction, PME order 5 and a grid of 1.2 points per Å, and `cuda-device 0`. Replace any of them with `settings=`, e.g. `settings={"cutoff": 10.0}`; the cutoff must be less than half the box. The number of steps, the time step, the ensemble, the temperature and the pressure are given to `dynamic9` on the command line:
+
+```bash
+# 1,000,000 steps of 1 fs, a frame every 1 ps, NPT (4) at 298.15 K and 1 atm
+dynamic9 lifsi_ec.xyz -k lifsi_ec.key 1000000 1.0 1.0 4 298.15 1.0
+```
+
+The torsion, pi-torsion and stretch-bend units of the Poltype2 files are folded into the constants, so the `.prm` writes them as 1.0. Read back by OpenMM's `TinkerFiles`, the files give the same energy, term by term, as `amoeba.xml`.
+
 ## Limitations
 
 - Liquids only; `structure.type: crystal` is refused.
 - The force-field trainer (DMFF) cannot optimize AMOEBA parameters yet.
-- GROMACS cannot run AMOEBA, so `software: gromacs` and the GROMACS exporter are not available for these boxes.
+- GROMACS cannot run AMOEBA, so `software: gromacs` and the GROMACS exporter are not available for these boxes; use the Tinker exporter instead.
 - Terms Poltype2 does not produce for small molecules (`tortors`, `strtors`, `angtors`, `ureybrad`, ...) and AMOEBA+ charge penetration are refused by the converter.
