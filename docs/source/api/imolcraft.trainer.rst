@@ -1,6 +1,14 @@
 imolcraft.trainer package
 =========================
 
+Subpackages
+-----------
+
+.. toctree::
+   :maxdepth: 4
+
+   imolcraft.trainer.amoeba
+
 Submodules
 ----------
 

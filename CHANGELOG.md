@@ -98,6 +98,28 @@ file changes, so it moves the minor number.
   turns on by itself. Like `rigidWater`, both are OpenMM-only: GROMACS
   accepts their defaults and refuses other values. Checkpoint records gain
   the two keys; older records restore with the defaults.
+- **AMOEBA valence and van der Waals terms in DMFF.** The new package
+  `imolcraft.trainer.amoeba` registers DMFF generators for the
+  `AmoebaBondForce`, `AmoebaAngleForce` (plain and in-plane angles),
+  `AmoebaStretchBendForce`, `AmoebaOutOfPlaneBendForce`,
+  `AmoebaPiTorsionForce` and `AmoebaVdwForce` (buffered 14-7, hydrogen
+  reduction, combining rules, `<Pair>` values, taper and long-range
+  correction) sections of an AMOEBA ForceField XML, so that their energies
+  are differentiable with respect to their parameters. `AmoebaHamiltonian`
+  is used like `dmff.Hamiltonian`; the terms each atom takes part in are
+  read from the OpenMM System of the same force field, and every parameter
+  found in the XML is compared with the one OpenMM assigned.
+  `compare_with_openmm(ffxml, pdb)` (also
+  `python -m imolcraft.trainer.amoeba.compare`) lists the energy of every
+  term from OpenMM and from DMFF side by side. This is the first step
+  towards training AMOEBA force fields: the electrostatics and the
+  polarization are not computed yet (`createPotential` warns that the sum is
+  not the total energy), terms the package does not know
+  (`AmoebaUreyBradleyForce`, torsion-torsion, ...) are refused, and the
+  Trainer does not use the package yet. Tests check every term against
+  OpenMM on a Poltype2 electrolyte box and on a made-up ethene force field,
+  the derivatives against finite differences of OpenMM, and that changed
+  parameters written back to XML give the same energies in OpenMM.
 
 ### Fixed
 
