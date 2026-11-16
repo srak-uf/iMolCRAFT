@@ -120,12 +120,15 @@ class OpenMMReference:
     skip : sequence of str
         Names of forces to leave out (for example ``"AmoebaMultipoleForce"``,
         which is slow on the Reference platform for a large box).
+    properties : dict, optional
+        Platform properties, for example ``{"Precision": "double"}`` on CUDA.
     """
 
-    def __init__(self, system, platform="Reference", skip=()):
+    def __init__(self, system, platform="Reference", skip=(), properties=None):
         if any(system.isVirtualSite(i) for i in range(system.getNumParticles())):
             raise NotImplementedError("Systems with virtual sites are not supported.")
         self.platform = mm.Platform.getPlatformByName(platform)
+        self.properties = dict(properties or {})
         self.skip = tuple(skip)
         self._bare = mm.XmlSerializer.serialize(_without_forces(system))
         self._entries = [self._entry(force) for force in self._forces(system)]
@@ -140,8 +143,22 @@ class OpenMMReference:
         """``[name, force inside the Context, Context]`` of one force."""
         system = mm.XmlSerializer.deserialize(self._bare)
         system.addForce(_copy_force(force))
-        context = mm.Context(system, mm.VerletIntegrator(0.001), self.platform)
+        context = mm.Context(system, mm.VerletIntegrator(0.001), self.platform, self.properties)
         return [force.getName(), system.getForce(0), context]
+
+    def pme_parameters(self):
+        """
+        Ewald coefficient (1/nm) and mesh ``(alpha, nx, ny, nz)`` that this
+        platform uses for the ``AmoebaMultipoleForce``, or None if the force
+        is absent, skipped or not periodic. A GPU platform may round the mesh
+        up to a size its FFT likes, so the values can differ from those of
+        the Reference platform.
+        """
+        for _, force, context in self._entries:
+            if isinstance(force, mm.AmoebaMultipoleForce) and force.getNonbondedMethod() == force.PME:
+                alpha, nx, ny, nz = force.getPMEParametersInContext(context)
+                return float(alpha), int(nx), int(ny), int(nz)
+        return None
 
     def update(self, system):
         """
@@ -204,13 +221,13 @@ def _load_parameters(old, new, context):
     )
 
 
-def openmm_energies(system, positions, box=None, platform="Reference", skip=()):
+def openmm_energies(system, positions, box=None, platform="Reference", skip=(), properties=None):
     """
     Energy of every force of ``system`` in kJ/mol, as ``{force name: energy}``.
 
     One-off form of :class:`OpenMMReference`.
     """
-    return OpenMMReference(system, platform, skip).energies(positions, box)
+    return OpenMMReference(system, platform, skip, properties).energies(positions, box)
 
 
 def dmff_energies(hamiltonian, potential, positions, box, pairs, params=None):
@@ -237,7 +254,7 @@ def dmff_energies(hamiltonian, potential, positions, box, pairs, params=None):
 
 
 def compare_with_openmm(ffxml, pdb, nonbondedMethod=app.PME, nonbondedCutoff=0.9,
-                        positions=None, box=None, platform="Reference",
+                        positions=None, box=None, platform="Reference", platform_properties=None,
                         useDispersionCorrection=True, skip=(), verbose=True, **system_kwargs):
     """
     Evaluate an AMOEBA force field with OpenMM and with DMFF.
@@ -257,6 +274,10 @@ def compare_with_openmm(ffxml, pdb, nonbondedMethod=app.PME, nonbondedCutoff=0.9
         Cell vectors in nm (rows) replacing those of the PDB file.
     platform : str
         OpenMM platform. ``"Reference"`` is exact but slow for large boxes.
+    platform_properties : dict, optional
+        Properties of the platform, for example ``{"Precision": "double"}``
+        on CUDA (whose default is single precision). DMFF is given the PME
+        mesh this platform uses, which a GPU platform may have rounded up.
     useDispersionCorrection : bool
         Long-range correction of the van der Waals energy.
     skip : sequence of str
@@ -300,12 +321,14 @@ def compare_with_openmm(ffxml, pdb, nonbondedMethod=app.PME, nonbondedCutoff=0.9
         pdb.topology, nonbondedMethod=nonbondedMethod, nonbondedCutoff=cutoff,
         useDispersionCorrection=useDispersionCorrection, **system_kwargs,
     )
+    openmm_reference = OpenMMReference(system, platform, skip, platform_properties)
+    reference = openmm_reference.energies(positions, box if periodic else None)
+    options = {SYSTEM_KWARG: system}
+    if openmm_reference.pme_parameters() is not None:
+        options["pme_parameters"] = openmm_reference.pme_parameters()
     potential = hamiltonian.createPotential(
-        pdb.topology, nonbondedMethod=nonbondedMethod, nonbondedCutoff=cutoff,
-        **{SYSTEM_KWARG: system},
+        pdb.topology, nonbondedMethod=nonbondedMethod, nonbondedCutoff=cutoff, **options
     )
-
-    reference = openmm_energies(system, positions, box if periodic else None, platform, skip)
     pairs = build_pairs(
         positions, box, nonbondedCutoff + PAIR_MARGIN if periodic else None, potential.meta["cov_map"]
     )
@@ -346,6 +369,8 @@ def main(argv=None):
     parser.add_argument("--cutoff", type=float, default=0.9, help="cutoff in nm (default 0.9)")
     parser.add_argument("--nocutoff", action="store_true", help="no cutoff, no periodic boundary conditions")
     parser.add_argument("--platform", default="Reference", help="OpenMM platform (default Reference)")
+    parser.add_argument("--precision", default=None, choices=["single", "mixed", "double"],
+                        help="precision of a GPU platform (OpenMM's default: single)")
     parser.add_argument("--no-dispersion-correction", action="store_true")
     parser.add_argument("--skip", nargs="*", default=[], metavar="FORCE",
                         help="OpenMM forces not to evaluate, e.g. AmoebaMultipoleForce")
@@ -363,6 +388,7 @@ def main(argv=None):
         args.ffxml, args.pdb,
         nonbondedMethod=app.NoCutoff if args.nocutoff else app.PME,
         nonbondedCutoff=args.cutoff, platform=args.platform,
+        platform_properties={"Precision": args.precision} if args.precision else None,
         useDispersionCorrection=not args.no_dispersion_correction, skip=args.skip,
         **extra,
     )

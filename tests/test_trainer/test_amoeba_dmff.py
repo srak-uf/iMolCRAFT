@@ -20,7 +20,7 @@ import pytest
 from dmff import Hamiltonian
 
 from imolcraft.trainer.amoeba import AmoebaHamiltonian, compare_with_openmm
-from imolcraft.trainer.amoeba import _tables, multipole, pme, vdw
+from imolcraft.trainer.amoeba import _tables, generators, multipole, pme, vdw
 from imolcraft.trainer.amoeba.compare import OpenMMReference, build_pairs, dmff_energies
 from imolcraft.trainer.amoeba.generators import SYSTEM_KWARG
 
@@ -652,6 +652,41 @@ def test_pme_parameters_can_be_given(tmp_path):
     pairs = build_pairs(positions, box, ETHENE_CUTOFF + 0.05, potential.meta["cov_map"])
     computed = dmff_energies(ham, potential, positions, box, pairs)["AmoebaMultipoleForce"]
     assert computed == pytest.approx(OpenMMReference(system).energies(positions)["AmoebaMultipoleForce"], abs=TOL)
+
+
+def test_reference_reports_the_pme_parameters_of_its_platform(tmp_path):
+    xml, pdb = _vdw_only(tmp_path, ELECTROSTATICS_XML)
+    topology = app.PDBFile(pdb).topology
+    ham = AmoebaHamiltonian(xml)
+    system = ham.createSystem(topology, nonbondedMethod=app.PME, nonbondedCutoff=ETHENE_CUTOFF * unit.nanometer)
+    force = [f for f in system.getForces() if isinstance(f, mm.AmoebaMultipoleForce)][0]
+    assert OpenMMReference(system).pme_parameters() == generators.pme_parameters(system, force)
+    assert OpenMMReference(system, skip=["AmoebaMultipoleForce"]).pme_parameters() is None
+    assert OpenMMReference(ham.createSystem(topology)).pme_parameters() is None        # no cutoff
+
+
+def test_comparison_uses_the_mesh_of_the_openmm_platform(tmp_path, monkeypatch):
+    """
+    A GPU platform may use another mesh than the Reference platform. The
+    comparison hands DMFF the mesh OpenMM really used: with a wrong one the
+    two differ by the mesh error.
+    """
+    xml, pdb = _vdw_only(tmp_path, ELECTROSTATICS_XML)
+    assert _multipole_row(xml, pdb, **CONVERGED)["diff"] == pytest.approx(0.0, abs=TOL)
+    real = OpenMMReference.pme_parameters
+    monkeypatch.setattr(
+        OpenMMReference, "pme_parameters",
+        lambda self: (real(self)[0],) + tuple(n + 3 for n in real(self)[1:]),
+    )
+    assert abs(_multipole_row(xml, pdb, **CONVERGED)["diff"]) > 100 * TOL
+
+
+def test_platform_properties_reach_openmm(tmp_path):
+    xml, pdb = _vdw_only(tmp_path)
+    with pytest.raises(mm.OpenMMException, match="NoSuchProperty"):
+        compare_with_openmm(
+            xml, pdb, nonbondedCutoff=ETHENE_CUTOFF, platform_properties={"NoSuchProperty": "1"}, verbose=False
+        )
 
 
 def test_net_charge_under_pme_matches_openmm(tmp_path):

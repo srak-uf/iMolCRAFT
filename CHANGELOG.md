@@ -117,7 +117,9 @@ file changes, so it moves the minor number.
   agrees with OpenMM to rounding at any Ewald tolerance and not just to the
   accuracy of the mesh. `compare_with_openmm(ffxml, pdb)` (also
   `python -m imolcraft.trainer.amoeba.compare`) lists the energy of every
-  term from OpenMM and from DMFF side by side. Not supported: extrapolated
+  term from OpenMM and from DMFF side by side, on any OpenMM platform
+  (`platform`, `platform_properties`, `--precision`): DMFF is given the PME
+  mesh that platform uses, which a GPU platform rounds up. Not supported: extrapolated
   polarization, and the terms Poltype2 does not write
   (`AmoebaUreyBradleyForce`, torsion-torsion, ...), which are refused. The
   Trainer does not use the package yet. Tests check every term against
