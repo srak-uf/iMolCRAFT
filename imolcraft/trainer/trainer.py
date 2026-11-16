@@ -5,6 +5,7 @@ import pickle
 from openmm import app
 from openmm.app import ForceField, Modeller
 import jax.numpy as jnp
+import numpy as np
 import os
 import mdtraj as md
 from jax import value_and_grad, jit
@@ -925,6 +926,22 @@ class ThermodynamicTrainer(BaseTrainer):
             platform=self.device,
         )
         traj = md.load(xtcfile, top=self.pdbfile_vsite[idx])
+        if self.md_calculators[idx].software == "gromacs":
+            # GROMACS writes every atom wrapped into the box, so molecules are
+            # split across the boundary. DMFF takes minimum images, but the
+            # OpenMM reference energy computes the nonbonded exceptions (1-4
+            # pairs and exclusions) without periodic images, so the two
+            # disagree frame by frame (by ~100 kT here) and the weights
+            # collapse onto one frame. Rejoin the molecules, as the OpenMM
+            # XTC reporter writes them (whole, centroid inside the box).
+            # image_molecules is not used: it needs anchor molecules of more
+            # than 15 atoms, which a small electrolyte may not have.
+            traj.make_molecules_whole(inplace=True)
+            lengths = traj.unitcell_lengths[:, None, :]
+            for residue in traj.topology.residues:
+                atoms = [atom.index for atom in residue.atoms]
+                centroid = traj.xyz[:, atoms].mean(axis=1, keepdims=True)
+                traj.xyz[:, atoms] -= np.floor(centroid / lengths) * lengths
         self.estimator.add_state(state)
         self.estimator.add_sample(Sample(traj, state_name))
         self._fresh_frames[idx] = True

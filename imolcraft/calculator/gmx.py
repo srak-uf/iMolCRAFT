@@ -387,6 +387,13 @@ class GMXCalculator:
     tcoupl, pcoupl : str, optional
         Thermostat and barostat algorithms (``tcoupl`` / ``pcoupl`` of the
         mdp). Defaults ``"nose-hoover"`` and ``"Parrinello-Rahman"``.
+    relax_pcoupl : str, optional
+        Barostat of the relax stage only, e.g. ``"C-rescale"``. None (default)
+        uses ``pcoupl`` there too. The relax stage of a run without annealing
+        starts from generated velocities, and grompp warns (an error under
+        ``maxwarn = 0``) when Parrinello-Rahman is used from there, since it
+        lets the box oscillate strongly far from equilibrium; a first-order
+        barostat for relax and Parrinello-Rahman for prod avoids both.
     min_steps : int, optional
         ``nsteps`` of the steepest-descent minimization. Default 4096.
     emtol : float, optional
@@ -463,6 +470,7 @@ class GMXCalculator:
         "tau_p_ps": 5.0,
         "tcoupl": "nose-hoover",
         "pcoupl": "Parrinello-Rahman",
+        "relax_pcoupl": None,
         "min_steps": 4096,
         "emtol": 100.0,
         "gmx_bin": None,
@@ -617,11 +625,15 @@ class GMXCalculator:
             "nstlog": str(int(self.nstxout)),
         }
         # The annealing stage needs a thermostat whatever the ensemble is,
-        # and never a barostat; the other stages follow the ensemble.
+        # and never a barostat; the other stages follow the ensemble. The
+        # relax stage may use its own barostat (relax_pcoupl).
+        pcoupl = self.pcoupl
+        if stage == "relax" and self.relax_pcoupl is not None:
+            pcoupl = self.relax_pcoupl
         coupling, drop = _pressure_options(
             "nvt" if stage == "anneal" else self.ensemble,
             self.pressure_bar, self.compressibility_bar,
-            self.tcoupl, self.pcoupl, self.tau_t_ps, self.tau_p_ps,
+            self.tcoupl, pcoupl, self.tau_t_ps, self.tau_p_ps,
         )
         options.update(coupling)
         if stage == "anneal":

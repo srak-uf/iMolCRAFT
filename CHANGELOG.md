@@ -61,6 +61,13 @@ file changes, so it moves the minor number.
   (`outOfPlane`) interleaved in one box.
 - `imolcraft.io.exporter_lmp.write_lammps(topology, system, positions,
   filename)` writes a data file from in-memory OpenMM objects.
+- `GMXCalculator` takes `relax_pcoupl`, the barostat of the relax stage only
+  (None, the default, keeps `pcoupl` there). With the default
+  `pcoupl: Parrinello-Rahman`, an NPT run without annealing stopped in the
+  relax grompp: the stage starts from generated velocities, grompp warns that
+  Parrinello-Rahman can be unstable from there, and `maxwarn: 0` makes that
+  warning fatal. `relax_pcoupl: C-rescale` relaxes with a first-order
+  barostat and keeps Parrinello-Rahman for production.
 
 ### Fixed
 
