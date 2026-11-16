@@ -17,6 +17,10 @@ every term the entry of the XML is looked up from the atom classes and its
 values are compared with the ones OpenMM assigned; a difference stops with
 :class:`~imolcraft.trainer.amoeba._tables.AmoebaTermError`.
 
+The electrostatics (``AmoebaMultipoleForce``: permanent multipoles and
+polarization) take the local frame of every atom, the polarization groups
+and the Ewald settings from the System in the same way.
+
 ``PeriodicTorsionForce`` is handled by DMFF's own generator.
 """
 
@@ -29,7 +33,7 @@ import openmm.app as app
 import openmm.unit as unit
 from dmff.api.hamiltonian import _DMFFGenerators
 
-from . import valence, vdw
+from . import multipole, pme, valence, vdw
 from ._tables import (
     AmoebaTermError,
     ParamTable,
@@ -712,6 +716,265 @@ class AmoebaVdwGenerator(_AmoebaGenerator):
         return self._finish(kwargs)
 
 
+# ---------------------------------------------------------------------------
+# Multipoles and polarization
+# ---------------------------------------------------------------------------
+
+def _axis_type(kz, kx, ky):
+    """Axis type OpenMM reads from the signs of the ``kz``, ``kx``, ``ky`` of an entry."""
+    kind = mm.AmoebaMultipoleForce.ZThenX
+    if kz == 0:
+        kind = mm.AmoebaMultipoleForce.NoAxisType
+    if kz != 0 and kx == 0:
+        kind = mm.AmoebaMultipoleForce.ZOnly
+    if kz < 0 or kx < 0:
+        kind = mm.AmoebaMultipoleForce.Bisector
+    if kx < 0 and ky < 0:
+        kind = mm.AmoebaMultipoleForce.ZBisect
+    if kz < 0 and kx < 0 and ky < 0:
+        kind = mm.AmoebaMultipoleForce.ThreeFold
+    return kind
+
+
+def _traceless(quadrupole):
+    """
+    Quadrupoles ``(n, 6)`` in the order ``q11 q21 q22 q31 q32 q33`` with the
+    trace removed. Works on numpy and JAX arrays.
+    """
+    trace = (quadrupole[:, 0] + quadrupole[:, 2] + quadrupole[:, 5]) / 3.0
+    xp = jnp if isinstance(quadrupole, jnp.ndarray) else np
+    return quadrupole - trace[:, None] * xp.array([1.0, 0.0, 1.0, 0.0, 0.0, 1.0])
+
+
+def _shells(bonded, depth):
+    """Atoms at 1, 2, ... ``depth`` bonds from every atom."""
+    shells = []
+    for start in range(len(bonded)):
+        seen, frontier, rings = {start}, {start}, []
+        for _ in range(depth):
+            frontier = set().union(*(bonded[a] for a in frontier)) - seen
+            seen |= frontier
+            rings.append(frontier)
+        shells.append(rings)
+    return shells
+
+
+def pme_parameters(system, force):
+    """
+    Ewald coefficient (1/nm) and mesh size ``(alpha, nx, ny, nz)`` of an
+    ``AmoebaMultipoleForce``.
+
+    The ones set on the force if there are any; otherwise the ones OpenMM's
+    Reference platform derives from the error tolerance and the cell of the
+    System. A GPU platform may round the mesh up to another size: pass the
+    values of the platform that produced the trajectory to ``createPotential``
+    (``pme_parameters=``), or set them on the force, to get the same energies.
+    """
+    alpha, nx, ny, nz = force.getPMEParameters()
+    if alpha != 0.0:
+        return float(alpha), int(nx), int(ny), int(nz)
+    bare = mm.System()
+    for index in range(system.getNumParticles()):
+        bare.addParticle(system.getParticleMass(index))
+    bare.setDefaultPeriodicBoxVectors(*system.getDefaultPeriodicBoxVectors())
+    copy = mm.XmlSerializer.deserialize(mm.XmlSerializer.serialize(force))
+    bare.addForce(copy)
+    context = mm.Context(bare, mm.VerletIntegrator(0.001), mm.Platform.getPlatformByName("Reference"))
+    alpha, nx, ny, nz = copy.getPMEParametersInContext(context)
+    return float(alpha), int(nx), int(ny), int(nz)
+
+
+class AmoebaMultipoleGenerator(_AmoebaGenerator):
+    """``<AmoebaMultipoleForce>``: permanent atomic multipoles and induced dipoles.
+
+    Parameters, one per ``<Multipole>``: ``c0`` (charge, e), ``dipole``
+    (``d1 d2 d3``, e nm) and ``quadrupole`` (``q11 q21 q22 q31 q32 q33``,
+    e nm^2), in the local frame of the atom; one per ``<Polarize>``:
+    ``polarizability`` (nm^3) and ``thole``.
+
+    A quadrupole is used with its trace removed, and written back that way:
+    OpenMM refuses quadrupoles that are not traceless, so the three diagonal
+    values are two free parameters. Charges are used as they are: nothing
+    keeps the charge of a molecule fixed when they are changed.
+
+    Mutual and direct polarization are supported, extrapolated polarization
+    is not. The polarization type, the cutoff and the Ewald coefficient and
+    mesh are those of the ``AmoebaMultipoleForce`` of the OpenMM System (see
+    :func:`pme_parameters`); with the same settings the energy equals
+    OpenMM's to rounding. ``createPotential`` takes three keywords:
+    ``pme_parameters`` (``(alpha, nx, ny, nz)``), ``polarization_tolerance``
+    (relative residual of the induced dipoles, default 1e-8) and
+    ``polarization_max_iterations`` (default 200).
+    """
+
+    name = "AmoebaMultipoleForce"
+    _DIPOLE = ("d1", "d2", "d3")
+    _QUADRUPOLE = ("q11", "q21", "q22", "q31", "q32", "q33")
+
+    def __init__(self, ffinfo, paramset):
+        super().__init__(ffinfo, paramset)
+        nodes = ffinfo["Forces"][self.name]["node"]
+        if any("type" not in node["attrib"] for node in nodes if node["name"] in ("Multipole", "Polarize")):
+            raise NotImplementedError("AmoebaMultipoleForce entries given by class instead of type are not supported.")
+        self.table = ParamTable(
+            ffinfo, self.name, "Multipole", ("type", "kz", "kx", "ky"),
+            ("c0",) + self._DIPOLE + self._QUADRUPOLE,
+            canonical=lambda key: key, key_defaults={"kz": "0", "kx": "0", "ky": "0"},
+        )
+        self.polarize = ParamTable(
+            ffinfo, self.name, "Polarize", ("type",), ("polarizability", "thole"),
+            canonical=lambda key: key,
+        )
+        values = self.table.values
+        values["dipole"] = np.stack([values[a] for a in self._DIPOLE], axis=1).reshape(-1, 3)
+        values["quadrupole"] = np.stack([values[a] for a in self._QUADRUPOLE], axis=1).reshape(-1, 6)
+        self._add(paramset, self.table, "c0")
+        self._add(paramset, self.table, "dipole", mask=np.repeat(self.table.mask[:, None], 3, axis=1))
+        self._add(paramset, self.table, "quadrupole", mask=np.repeat(self.table.mask[:, None], 6, axis=1))
+        self._add(paramset, self.polarize, "polarizability")
+        self._add(paramset, self.polarize, "thole")
+
+    def overwrite(self, paramset):
+        prm = paramset[self.name]
+        self.table.write(self.ffinfo, "c0", prm["c0"])
+        for column, attr in enumerate(self._DIPOLE):
+            self.table.write(self.ffinfo, attr, np.asarray(prm["dipole"])[:, column])
+        quadrupole = np.array(prm["quadrupole"], dtype=float)
+        # Remove the trace, but leave values alone that are traceless already:
+        # subtracting a trace of rounding size would only change last digits.
+        trace = quadrupole[:, 0] + quadrupole[:, 2] + quadrupole[:, 5]
+        rows = np.abs(trace) > 1e-14
+        quadrupole[rows] = _traceless(quadrupole[rows])
+        for column, attr in enumerate(self._QUADRUPOLE):
+            self.table.write(self.ffinfo, attr, quadrupole[:, column])
+        for attr in ("polarizability", "thole"):
+            self.polarize.write(self.ffinfo, attr, prm[attr])
+
+    def _multipole_entry(self, atom, types, axis, axes, charge, dipole, quadrupole, c0, dip, quad):
+        """
+        Entry OpenMM gave to an atom: the first one of the atom's type whose
+        axis type, axis atom types and values are the ones in the System.
+        """
+        target = [types[a] if a >= 0 else 0 for a in axes]
+        trace = (quadrupole[0] + quadrupole[4] + quadrupole[8]) / 3.0
+        reference = [value - (trace if index in (0, 4, 8) else 0.0) for index, value in enumerate(quadrupole)]
+        for node, key in enumerate(self.table.keys):
+            kind, kz, kx, ky = (int(k) for k in key)
+            if kind != types[atom] or _axis_type(kz, kx, ky) != axis:
+                continue
+            if [abs(kz), abs(kx), abs(ky)] != target:
+                continue
+            node = self.table.rep[node]
+            q = quad[node]
+            matrix = [q[0], q[1], q[3], q[1], q[2], q[4], q[3], q[4], q[5]]
+            if (close(c0[node], charge) and all(close(a, b) for a, b in zip(dip[node], dipole))
+                    and all(close(a, b) for a, b in zip(matrix, reference))):
+                return node
+        raise AmoebaTermError(
+            f"Multipole of atom {atom} (type {types[atom]}): no <Multipole> entry of the ForceField "
+            "XML has the axis atoms and the values that the OpenMM System holds."
+        )
+
+    def createPotential(self, topdata, nonbondedMethod, nonbondedCutoff, paramset=None, **kwargs):
+        system = _system(kwargs, self.name)
+        topology = _Topology(topdata, system)
+        force = _find_force(system, "AmoebaMultipoleForce", mm.AmoebaMultipoleForce)
+        if force is None:
+            self.components = {}
+            return self._finish(kwargs)
+        MP = mm.AmoebaMultipoleForce
+        kinds = {MP.Mutual: "mutual", MP.Direct: "direct"}
+        if force.getPolarizationType() not in kinds:
+            raise NotImplementedError(
+                "AmoebaMultipoleForce: only mutual and direct polarization are supported "
+                "(the System uses extrapolated polarization)."
+            )
+        polarization = kinds[force.getPolarizationType()]
+
+        types = [int(atom.meta["type"]) for atom in topdata.atoms()]
+        c0 = self._current(paramset, "c0", self.table)
+        dip = self._current(paramset, "dipole", self.table)
+        quad = _traceless(np.asarray(self._current(paramset, "quadrupole", self.table), dtype=float))
+        alpha_p = self._current(paramset, "polarizability", self.polarize)
+        thole = self._current(paramset, "thole", self.polarize)
+        polarize_of_type = {int(key[0]): self.polarize.rep[i] for i, key in enumerate(self.polarize.keys)}
+
+        shells = _shells(topology.bonded, 4)
+        maps = (MP.Covalent12, MP.Covalent13, MP.Covalent14, MP.Covalent15)
+        mp_node, pol_node, frames, group = [], [], [], []
+        for atom in range(force.getNumMultipoles()):
+            charge, dipole, quadrupole, axis, z, x, y, thole_a, damping_a, polarity_a = (
+                force.getMultipoleParameters(atom)
+            )
+            node = self._multipole_entry(
+                atom, types, axis, (z, x, y), _value(charge),
+                [_value(v) for v in dipole] if not unit.is_quantity(dipole) else list(_value(dipole)),
+                [_value(v) for v in quadrupole] if not unit.is_quantity(quadrupole) else list(_value(quadrupole)),
+                c0, dip, quad,
+            )
+            if types[atom] not in polarize_of_type:
+                raise _missing("Polarize", topology, (atom,))
+            pnode = polarize_of_type[types[atom]]
+            check("Polarizability", (atom,), alpha_p[pnode], _value(polarity_a))
+            check("Thole", (atom,), thole[pnode], thole_a)
+            expected = 0.0 if thole[pnode] == 0.0 else alpha_p[pnode] ** (1.0 / 6.0)
+            check("Thole damping factor", (atom,), expected, damping_a)
+            for ring, which in zip(shells[atom], maps):
+                if set(force.getCovalentMap(atom, which)) != ring:
+                    raise AmoebaTermError(
+                        f"AmoebaMultipoleForce: the covalent neighbours of atom {atom} in the "
+                        "OpenMM System are not the ones of the topology."
+                    )
+            mp_node.append(node)
+            pol_node.append(pnode)
+            frames.append((axis, z, x, y))
+            group.append(min([atom] + list(force.getCovalentMap(atom, MP.PolarizationCovalent11))))
+
+        periodic = force.getNonbondedMethod() == MP.PME
+        if periodic != (nonbondedMethod in _PERIODIC_METHODS):
+            raise ValueError(
+                "AmoebaMultipoleForce: the OpenMM System and createPotential disagree on whether "
+                f"the system is periodic (nonbondedMethod={nonbondedMethod})."
+            )
+        settings = {
+            "cutoff": _value(force.getCutoffDistance()) if periodic else None,
+            "polarization": polarization,
+            "tolerance": float(kwargs.get("polarization_tolerance", 1e-8)),
+            "max_iterations": int(kwargs.get("polarization_max_iterations", 200)),
+        }
+        if periodic:
+            alpha, nx, ny, nz = kwargs.get("pme_parameters") or pme_parameters(system, force)
+            settings.update(
+                alpha=float(alpha), grid=(int(nx), int(ny), int(nz)),
+                moduli=tuple(jnp.array(pme.bspline_moduli(int(k))) for k in (nx, ny, nz)),
+            )
+        #: Cutoff, polarization type and Ewald settings the energy is computed with.
+        self.settings = settings
+
+        name = self.name
+        mp_node, pol_node = jnp.array(mp_node, dtype=int), jnp.array(pol_node, dtype=int)
+        frames = tuple(jnp.array(column, dtype=int) for column in np.array(frames, dtype=int).reshape(-1, 4).T)
+        group = jnp.array(group, dtype=int)
+        symmetric = jnp.array([[0, 1, 3], [1, 2, 4], [3, 4, 5]])     # q11 q21 q22 q31 q32 q33 -> 3x3
+
+        def parts(positions, box, pairs, params):
+            """``(permanent, polarization)`` energy in kJ/mol."""
+            prm = params[name]
+            return multipole.energy(
+                positions, box, pairs, prm["c0"][mp_node], prm["dipole"][mp_node],
+                _traceless(prm["quadrupole"])[mp_node][:, symmetric],
+                prm["polarizability"][pol_node], prm["thole"][pol_node], frames, group, settings,
+            )
+
+        def energy(positions, box, pairs, params):
+            permanent, polarization = parts(positions, box, pairs, params)
+            return permanent + polarization
+
+        self.energy_parts = parts
+        self.components = {"AmoebaMultipoleForce": energy}
+        return self._finish(kwargs)
+
+
 GENERATORS = (
     AmoebaBondGenerator,
     AmoebaAngleGenerator,
@@ -719,6 +982,7 @@ GENERATORS = (
     AmoebaOutOfPlaneBendGenerator,
     AmoebaPiTorsionGenerator,
     AmoebaVdwGenerator,
+    AmoebaMultipoleGenerator,
 )
 
 for _generator in GENERATORS:

@@ -28,6 +28,22 @@ imolcraft.trainer.amoeba.hamiltonian module
    :show-inheritance:
    :undoc-members:
 
+imolcraft.trainer.amoeba.multipole module
+-----------------------------------------
+
+.. automodule:: imolcraft.trainer.amoeba.multipole
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+imolcraft.trainer.amoeba.pme module
+-----------------------------------
+
+.. automodule:: imolcraft.trainer.amoeba.pme
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 imolcraft.trainer.amoeba.valence module
 ---------------------------------------
 

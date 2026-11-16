@@ -1,5 +1,6 @@
 """
-AMOEBA valence and van der Waals terms in DMFF, checked against OpenMM.
+AMOEBA energies in DMFF (valence terms, van der Waals, multipoles and
+polarization), checked against OpenMM.
 
 OpenMM (Reference platform) is the reference everywhere: the same force field
 and coordinates are evaluated by both and every term has to agree.
@@ -19,7 +20,7 @@ import pytest
 from dmff import Hamiltonian
 
 from imolcraft.trainer.amoeba import AmoebaHamiltonian, compare_with_openmm
-from imolcraft.trainer.amoeba import _tables, vdw
+from imolcraft.trainer.amoeba import _tables, multipole, pme, vdw
 from imolcraft.trainer.amoeba.compare import OpenMMReference, build_pairs, dmff_energies
 from imolcraft.trainer.amoeba.generators import SYSTEM_KWARG
 
@@ -36,7 +37,10 @@ TOL = 1e-6
 # pi-torsions, explicit van der Waals pairs, wildcard and duplicate
 # out-of-plane entries, a second and third ideal angle, entries written in
 # the reverse class order, stretch-bends with k1 != k2, and a hydrogen class
-# with reduction 0 (no reduction).
+# with reduction 0 (no reduction). Its multipoles use two entries for one
+# atom type (the two carbons differ in their neighbours), a bisector frame,
+# a z-then-x frame through a 1-3 neighbour with a y atom (so that it is
+# chiral and flips with the geometry) and a z-only frame.
 ETHENE_XML = """<ForceField>
   <AtomTypes>
     <Type name="1" class="1" element="C" mass="12.011" />
@@ -94,6 +98,15 @@ ETHENE_XML = """<ForceField>
     <Pair class1="1" class2="2" sigma="0.350" epsilon="0.20" />
     <Pair class1="3" class2="2" sigma="0.300" epsilon="0.09" />
   </AmoebaVdwForce>
+  <AmoebaMultipoleForce>
+    <Multipole type="1" kz="-2" kx="-2" c0="-0.30" d1="0.0" d2="0.0" d3="0.012" q11="0.00021" q21="0.0" q22="-0.00034" q31="0.0" q32="0.0" q33="0.00013" />
+    <Multipole type="1" kz="1" kx="3" c0="-0.26" d1="0.004" d2="0.0" d3="0.010" q11="0.00018" q21="0.0" q22="-0.00030" q31="-0.00006" q32="0.0" q33="0.00012" />
+    <Multipole type="2" kz="1" kx="1" ky="2" c0="0.15" d1="-0.002" d2="0.0015" d3="-0.006" q11="-0.00004" q21="0.00003" q22="-0.00005" q31="0.00002" q32="-0.00001" q33="0.00009" />
+    <Multipole type="3" kz="1" c0="0.13" d1="0.001" d2="0.0" d3="-0.005" q11="-0.00003" q21="0.0" q22="-0.00003" q31="0.00002" q32="0.0" q33="0.00006" />
+    <Polarize type="1" polarizability="0.00133" thole="0.39" pgrp1="1" pgrp2="2" pgrp3="3" />
+    <Polarize type="2" polarizability="0.000496" thole="0.39" pgrp1="1" />
+    <Polarize type="3" polarizability="0.00051" thole="0.35" pgrp1="1" />
+  </AmoebaMultipoleForce>
 </ForceField>
 """
 
@@ -134,9 +147,20 @@ ETHENE_CUTOFF = 0.45
 #: prepares it instantly, where the out-of-plane and in-plane expressions cost
 #: seconds per Context.
 VDW_ONLY_XML = re.sub(
-    r"  <(AmoebaBond|AmoebaAngle|AmoebaOutOfPlaneBend|AmoebaStretchBend|AmoebaPiTorsion|PeriodicTorsion)Force.*?</\1Force>\n",
+    r"  <(AmoebaBond|AmoebaAngle|AmoebaOutOfPlaneBend|AmoebaStretchBend|AmoebaPiTorsion|PeriodicTorsion"
+    r"|AmoebaMultipole)Force.*?</\1Force>\n",
     "", ETHENE_XML, flags=re.S,
 )
+
+#: The same force field with nothing but the electrostatics and the van der
+#: Waals section, for the cheap cases of the multipoles.
+ELECTROSTATICS_XML = re.sub(
+    r"  <(AmoebaBond|AmoebaAngle|AmoebaOutOfPlaneBend|AmoebaStretchBend|AmoebaPiTorsion|PeriodicTorsion)"
+    r"Force.*?</\1Force>\n",
+    "", ETHENE_XML, flags=re.S,
+)
+#: Arguments that make OpenMM converge its induced dipoles.
+CONVERGED = {"mutualInducedTargetEpsilon": 1e-11, "mutualInducedMaxIterations": 1000}
 
 
 @pytest.fixture(scope="module")
@@ -168,7 +192,7 @@ def _rattled(pdb_path, amplitude=0.01, seed=0):
 class _Box:
     """A force field on a box: OpenMM and DMFF energies of its terms."""
 
-    def __init__(self, xml, pdb, periodic, cutoff=0.9):
+    def __init__(self, xml, pdb, periodic, cutoff=0.9, **system_kwargs):
         self.pdb_path = pdb
         self.pdb = app.PDBFile(pdb)
         self.topology = self.pdb.topology
@@ -180,26 +204,37 @@ class _Box:
             np.array(self.topology.getPeriodicBoxVectors().value_in_unit(unit.nanometer))
             if periodic else np.eye(3) * 1000.0
         )
+        # OpenMM stops the iteration of the induced dipoles at 1e-5 by default,
+        # which leaves its energy 1e-4 kJ/mol off: converge it for the comparison.
+        self.system_kwargs = dict(system_kwargs)
+        if "AmoebaMultipoleForce" in self.ham.ffinfo["Forces"]:
+            self.system_kwargs.setdefault("mutualInducedTargetEpsilon", 1e-11)
+            self.system_kwargs.setdefault("mutualInducedMaxIterations", 1000)
         self.system = self._system()
         self.reference = OpenMMReference(self.system)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")     # the multipoles are not computed yet
-            self.potential = self.ham.createPotential(
-                self.topology, nonbondedMethod=self.method,
-                nonbondedCutoff=cutoff * unit.nanometer, **{SYSTEM_KWARG: self.system},
-            )
+        self.potential = self.ham.createPotential(
+            self.topology, nonbondedMethod=self.method,
+            nonbondedCutoff=cutoff * unit.nanometer, polarization_tolerance=1e-11,
+            **{SYSTEM_KWARG: self.system},
+        )
 
     def _system(self):
         return self.ham.createSystem(
-            self.topology, nonbondedMethod=self.method, nonbondedCutoff=self.cutoff * unit.nanometer
+            self.topology, nonbondedMethod=self.method,
+            nonbondedCutoff=self.cutoff * unit.nanometer, **self.system_kwargs,
         )
 
     def as_built(self):
         return np.array(self.pdb.positions.value_in_unit(unit.nanometer))
 
     def pairs(self, positions):
+        """Pair list, padded to a multiple of 256 rows so that compiled functions are reused."""
         cutoff = self.cutoff + 0.05 if self.periodic else None
-        return build_pairs(positions, self.box, cutoff, self.potential.meta["cov_map"])
+        pairs = build_pairs(positions, self.box, cutoff, self.potential.meta["cov_map"])
+        n = len(positions)
+        padded = np.full((-(-len(pairs) // 256) * 256, 3), n, dtype=int)
+        padded[:len(pairs)] = pairs
+        return padded
 
     def openmm(self, positions):
         """OpenMM energies of the present parameters of the Hamiltonian (through the XML)."""
@@ -247,7 +282,7 @@ def _assert_terms_agree(reference, computed, expected):
 
 ELECTROLYTE_TERMS = (
     "AmoebaBondForce", "AmoebaAngleForce", "AmoebaInPlaneAngleForce", "AmoebaStretchBendForce",
-    "AmoebaOutOfPlaneBendForce", "PeriodicTorsionForce", "AmoebaVdwForce",
+    "AmoebaOutOfPlaneBendForce", "PeriodicTorsionForce", "AmoebaVdwForce", "AmoebaMultipoleForce",
 )
 ETHENE_TERMS = ELECTROLYTE_TERMS + ("AmoebaPiTorsionForce",)
 
@@ -259,7 +294,7 @@ ETHENE_TERMS = ELECTROLYTE_TERMS + ("AmoebaPiTorsionForce",)
 @pytest.mark.parametrize("periodic", [False, True], ids=["nocutoff", "pme"])
 @pytest.mark.parametrize("rattle", [False, True], ids=["as_built", "rattled"])
 def test_electrolyte_terms_match_openmm(electrolyte_boxes, periodic, rattle):
-    """Every valence term and the van der Waals energy of a real Poltype2 box."""
+    """Every term of a real Poltype2 box, electrostatics and polarization included."""
     box = electrolyte_boxes[periodic]
     positions = _rattled(ELECTROLYTE_PDB) if rattle else box.as_built()
     reference = box.openmm(positions)
@@ -271,13 +306,13 @@ def test_electrolyte_terms_match_openmm(electrolyte_boxes, periodic, rattle):
     if rattle:
         assert reference["AmoebaOutOfPlaneBendForce"] > 0.1
         assert reference["AmoebaInPlaneAngleForce"] > 0.1
-    # The electrostatics are part of the OpenMM System but not of DMFF yet.
-    assert "AmoebaMultipoleForce" in reference and "AmoebaMultipoleForce" not in computed
+    assert abs(reference["AmoebaMultipoleForce"]) > 100.0
+    assert set(computed) == set(reference)          # nothing of the System is left out
 
 
 @pytest.mark.parametrize("periodic", [False, True], ids=["nocutoff", "pme"])
 def test_ethene_terms_match_openmm(ethene_boxes, periodic):
-    """The made-up force field: pi-torsion, pairs, wildcards, angle2, no-reduction H."""
+    """The made-up force field: pi-torsion, pairs, wildcards, angle2, no-reduction H, odd frames."""
     box = ethene_boxes[periodic]
     positions = _rattled(box.pdb_path, amplitude=0.015)
     reference = box.openmm(positions)
@@ -287,6 +322,8 @@ def test_ethene_terms_match_openmm(ethene_boxes, periodic):
     assert reference["AmoebaOutOfPlaneBendForce"] > 0.01
     assert abs(reference["AmoebaStretchBendForce"]) > 0.01
     assert abs(reference["AmoebaVdwForce"]) > 0.01
+    assert abs(reference["AmoebaMultipoleForce"]) > 1.0
+    assert set(computed) == set(reference)
 
 
 def test_periodic_image_and_taper_are_used(ethene_boxes):
@@ -389,18 +426,39 @@ def test_cutoff_acts_on_the_sites_not_on_the_atoms():
 
 
 def test_compare_with_openmm_reports_every_force(capsys):
-    rows = compare_with_openmm(ELECTROLYTE_XML, ELECTROLYTE_PDB, nonbondedMethod=app.NoCutoff)
+    rows = compare_with_openmm(
+        ELECTROLYTE_XML, ELECTROLYTE_PDB, nonbondedMethod=app.NoCutoff,
+        mutualInducedTargetEpsilon=1e-11, mutualInducedMaxIterations=1000,
+    )
     by_name = {r["name"]: r for r in rows}
-    assert set(by_name) == set(ELECTROLYTE_TERMS) | {"AmoebaMultipoleForce"}
-    assert by_name["AmoebaMultipoleForce"]["dmff"] is None
-    assert all(abs(r["diff"]) < TOL for r in rows if r["dmff"] is not None)
+    assert set(by_name) == set(ELECTROLYTE_TERMS)
+    assert all(abs(r["diff"]) < TOL for r in rows)
     printed = capsys.readouterr().out
-    assert "not computed" in printed and "sum of the computed terms" in printed
+    assert "not computed" not in printed and "sum of the computed terms" in printed
+
+
+def test_openmm_default_convergence_shows_in_the_comparison():
+    """
+    With OpenMM's default convergence of the induced dipoles (1e-5) its
+    polarization energy is about 1e-4 kJ/mol from the converged one. The
+    difference is OpenMM's, and it is the size the documentation quotes.
+    """
+    rows = compare_with_openmm(ELECTROLYTE_XML, ELECTROLYTE_PDB, verbose=False)
+    row = {r["name"]: r for r in rows}["AmoebaMultipoleForce"]
+    assert 1e-5 < abs(row["diff"]) < 1e-3
 
 
 # ---------------------------------------------------------------------------
 # Parameters: gradients and the way back to OpenMM
 # ---------------------------------------------------------------------------
+
+#: Finite-difference steps of the multipole parameters. OpenMM's
+#: AmoebaMultipoleForce energy carries noise of about 5e-9 kJ/mol, so the steps
+#: have to be much larger than for the other terms. The energy is exactly
+#: quadratic in the charges, dipoles and quadrupoles, for which a central
+#: difference is exact at any step.
+MULTIPOLE_STEPS = {"c0": 1e-3, "dipole": 1e-4, "quadrupole": 1e-5, "polarizability": 1e-6, "thole": 1e-4}
+
 
 def _set(params, field, name, index, value):
     out = {f: dict(d) for f, d in params.items()}
@@ -413,7 +471,9 @@ def test_gradients_match_openmm_finite_differences(ethene_boxes, restore_paramet
     d(energy)/d(parameter) from JAX against a finite difference *of OpenMM*:
     the parameter is changed in the Hamiltonian, written to XML and read by
     OpenMM. This checks the derivative and, with it, that every term is
-    attached to the XML entry OpenMM takes its value from.
+    attached to the XML entry OpenMM takes its value from. The derivative
+    with respect to the polarizabilities and Thole factors goes through the
+    solution of the induced dipoles.
     """
     box = ethene_boxes[True]
     positions = _rattled(box.pdb_path, amplitude=0.015)
@@ -426,7 +486,7 @@ def test_gradients_match_openmm_finite_differences(ethene_boxes, restore_paramet
             for index in np.ndindex(values.shape):
                 if field == "AmoebaVdwForce" and name == "reduction" and values[index] == 0.0:
                     continue   # 0 is the flag "no reduction", not a point on a smooth scale
-                step = 1e-6 * max(abs(values[index]), 0.1)
+                step = MULTIPOLE_STEPS[name] if field == "AmoebaMultipoleForce" else 1e-6 * max(abs(values[index]), 0.1)
                 energies = []
                 for sign in (1.0, -1.0):
                     box.ham.paramset.parameters = _set(original, field, name, index, values[index] + sign * step)
@@ -434,10 +494,11 @@ def test_gradients_match_openmm_finite_differences(ethene_boxes, restore_paramet
                     energies.append(sum(reference[t] for t in ETHENE_TERMS))
                 finite = (energies[0] - energies[1]) / (2.0 * step)
                 auto = float(gradient[field][name][index])
-                assert auto == pytest.approx(finite, rel=1e-5, abs=1e-5), (field, name, index)
+                noise = 2e-8 / step if field == "AmoebaMultipoleForce" else 1e-5
+                assert auto == pytest.approx(finite, rel=1e-5, abs=noise), (field, name, index)
                 checked += 1
                 nonzero += abs(auto) > 1e-3
-    assert checked > 45 and nonzero > 30
+    assert checked > 90 and nonzero > 60
 
 
 @pytest.mark.parametrize("case", ["electrolyte", "ethene"])
@@ -515,6 +576,177 @@ def test_reference_context_follows_changed_parameters(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# Multipoles and polarization
+# ---------------------------------------------------------------------------
+
+def _multipole_row(xml, pdb, **kwargs):
+    kwargs.setdefault("nonbondedCutoff", ETHENE_CUTOFF)
+    rows = compare_with_openmm(xml, pdb, verbose=False, **kwargs)
+    return {r["name"]: r for r in rows}["AmoebaMultipoleForce"]
+
+
+@pytest.mark.parametrize("periodic", [False, True], ids=["nocutoff", "pme"])
+def test_direct_polarization_matches_openmm(tmp_path, periodic):
+    xml, pdb = _vdw_only(tmp_path, ELECTROSTATICS_XML)
+    method = app.PME if periodic else app.NoCutoff
+    direct = _multipole_row(xml, pdb, nonbondedMethod=method, polarization="direct")
+    mutual = _multipole_row(xml, pdb, nonbondedMethod=method, **CONVERGED)
+    assert direct["diff"] == pytest.approx(0.0, abs=TOL)
+    assert mutual["diff"] == pytest.approx(0.0, abs=TOL)
+    assert abs(direct["openmm"] - mutual["openmm"]) > 10 * TOL    # the two are different energies
+
+
+def test_extrapolated_polarization_is_refused(tmp_path):
+    xml, pdb = _vdw_only(tmp_path, ELECTROSTATICS_XML)
+    with pytest.raises(NotImplementedError, match="extrapolated"):
+        compare_with_openmm(xml, pdb, nonbondedCutoff=ETHENE_CUTOFF, polarization="extrapolated", verbose=False)
+
+
+def test_reciprocal_space_matches_openmm_on_any_mesh(tmp_path):
+    """
+    The mesh energy agrees with OpenMM to rounding at every Ewald tolerance,
+    not just to the accuracy of the mesh. The tolerances give meshes of odd
+    and of even size; on an odd one the atoms sit half a grid spacing from
+    where they do on an even one, which the energy depends on.
+    """
+    xml, pdb = _vdw_only(tmp_path, ELECTROSTATICS_XML)
+    topology = app.PDBFile(pdb).topology
+    positions = _rattled(pdb)
+    box = np.eye(3) * 2.0
+    energies, sizes = [], set()
+    for tolerance in (1e-2, 1e-3, 3e-4, 1e-4):
+        kwargs = dict(nonbondedMethod=app.PME, nonbondedCutoff=ETHENE_CUTOFF * unit.nanometer)
+        ham = AmoebaHamiltonian(xml)
+        system = ham.createSystem(topology, ewaldErrorTolerance=tolerance, **kwargs, **CONVERGED)
+        potential = ham.createPotential(topology, polarization_tolerance=1e-11, **kwargs, **{SYSTEM_KWARG: system})
+        reference = OpenMMReference(system).energies(positions)["AmoebaMultipoleForce"]
+        pairs = build_pairs(positions, box, ETHENE_CUTOFF + 0.05, potential.meta["cov_map"])
+        computed = dmff_energies(ham, potential, positions, box, pairs)["AmoebaMultipoleForce"]
+        assert computed == pytest.approx(reference, abs=TOL), tolerance
+        energies.append(reference)
+        sizes.add(ham.generators["AmoebaMultipoleForce"].settings["grid"][0])
+    assert {size % 2 for size in sizes} == {0, 1}           # odd and even meshes were used
+    # The mesh error itself is far larger than the agreement asked for.
+    assert max(energies) - min(energies) > 1000 * TOL
+
+
+def test_pme_parameters_can_be_given(tmp_path):
+    """The mesh of the platform that made a trajectory can be handed over."""
+    xml, pdb = _vdw_only(tmp_path, ELECTROSTATICS_XML)
+    topology = app.PDBFile(pdb).topology
+    kwargs = dict(nonbondedMethod=app.PME, nonbondedCutoff=ETHENE_CUTOFF * unit.nanometer)
+    ham = AmoebaHamiltonian(xml)
+    system = ham.createSystem(topology, **kwargs, **CONVERGED)
+    ham.createPotential(topology, pme_parameters=(5.0, 30, 32, 35), **kwargs, **{SYSTEM_KWARG: system})
+    settings = ham.generators["AmoebaMultipoleForce"].settings
+    assert (settings["alpha"], settings["grid"]) == (5.0, (30, 32, 35))
+
+    # Parameters set on the force are used as they are, and give OpenMM's energy.
+    force = [f for f in system.getForces() if isinstance(f, mm.AmoebaMultipoleForce)][0]
+    force.setPMEParameters(6.0, 27, 30, 32)
+    potential = ham.createPotential(topology, polarization_tolerance=1e-11, **kwargs, **{SYSTEM_KWARG: system})
+    settings = ham.generators["AmoebaMultipoleForce"].settings
+    assert (settings["alpha"], settings["grid"]) == (6.0, (27, 30, 32))
+    positions = _rattled(pdb)
+    box = np.eye(3) * 2.0
+    pairs = build_pairs(positions, box, ETHENE_CUTOFF + 0.05, potential.meta["cov_map"])
+    computed = dmff_energies(ham, potential, positions, box, pairs)["AmoebaMultipoleForce"]
+    assert computed == pytest.approx(OpenMMReference(system).energies(positions)["AmoebaMultipoleForce"], abs=TOL)
+
+
+def test_net_charge_under_pme_matches_openmm(tmp_path):
+    """A cell with a net charge gets the energy of the neutralising background, as in OpenMM."""
+    charged = ELECTROSTATICS_XML.replace('kz="1" c0="0.13"', 'kz="1" c0="0.23"')
+    assert charged != ELECTROSTATICS_XML
+    xml, pdb = _vdw_only(tmp_path, charged)
+    row = _multipole_row(xml, pdb, **CONVERGED)
+    assert row["diff"] == pytest.approx(0.0, abs=TOL)
+
+
+def test_energy_parts(ethene_boxes):
+    box = ethene_boxes[True]
+    positions = _rattled(box.pdb_path)
+    generator = box.ham.generators["AmoebaMultipoleForce"]
+    args = (jnp.array(positions), jnp.array(box.box), jnp.array(box.pairs(positions)), box.ham.paramset.parameters)
+    permanent, polarization = generator.energy_parts(*args)
+    assert float(polarization) < 0.0
+    assert float(permanent + polarization) == pytest.approx(
+        box.openmm(positions)["AmoebaMultipoleForce"], abs=TOL
+    )
+
+
+def test_quadrupoles_are_kept_traceless(ethene):
+    """
+    OpenMM refuses a quadrupole with a trace. The energy uses the traceless
+    part, and that is what is written back to the XML.
+    """
+    xml, pdb = ethene
+    topology = app.PDBFile(pdb).topology
+    ham = AmoebaHamiltonian(xml)
+    quadrupole = np.array(ham.paramset.parameters["AmoebaMultipoleForce"]["quadrupole"])
+    quadrupole[:, 0] += 1e-4                       # q11 alone: a trace OpenMM would reject
+    ham.paramset.parameters["AmoebaMultipoleForce"]["quadrupole"] = jnp.array(quadrupole)
+    system = ham.createSystem(topology)            # written to XML and read by OpenMM
+    force = [f for f in system.getForces() if isinstance(f, mm.AmoebaMultipoleForce)][0]
+    values = force.getMultipoleParameters(0)[2].value_in_unit(unit.nanometer**2 * unit.elementary_charge)
+    assert values[0] + values[4] + values[8] == pytest.approx(0.0, abs=1e-18)
+    ham.createPotential(topology, **{SYSTEM_KWARG: system})     # the cross-check accepts it
+
+
+def test_local_frame_of_a_chiral_centre_follows_the_mirror_image():
+    """
+    A z-then-x frame with a y atom is chiral. Mirroring the molecule has to
+    mirror the lab-frame dipole, which needs the sign of the local y
+    components to follow the handedness.
+    """
+    positions = jnp.array([[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [-0.03, 0.09, 0.0], [-0.03, -0.04, 0.08]])
+    dipole = jnp.array([[0.3, 0.7, -0.2]] + [[0.0, 0.0, 0.0]] * 3)
+    quadrupole = jnp.zeros((4, 3, 3)).at[0].set(jnp.array([[0.1, 0.2, 0.3], [0.2, -0.3, 0.4], [0.3, 0.4, 0.2]]))
+    frames = (
+        jnp.array([mm.AmoebaMultipoleForce.ZThenX] + [mm.AmoebaMultipoleForce.NoAxisType] * 3),
+        jnp.array([1, -1, -1, -1]), jnp.array([2, -1, -1, -1]), jnp.array([3, -1, -1, -1]),
+    )
+    mirror = jnp.array([1.0, 1.0, -1.0])
+    d, q = multipole.lab_frame(positions, dipole, quadrupole, *frames)
+    d_mirror, q_mirror = multipole.lab_frame(positions * mirror, dipole, quadrupole, *frames)
+    assert np.allclose(d_mirror[0], d[0] * mirror, atol=1e-12)
+    assert np.allclose(q_mirror[0], q[0] * mirror[:, None] * mirror[None, :], atol=1e-12)
+    assert abs(float(d[0, 2])) > 0.05          # the dipole does stick out of the mirror plane
+    # Without a y atom the frame is not chiral and the mirror image is not followed.
+    achiral = frames[:3] + (jnp.array([-1, -1, -1, -1]),)
+    d_plain, _ = multipole.lab_frame(positions, dipole, quadrupole, *achiral)
+    d_plain_mirror, _ = multipole.lab_frame(positions * mirror, dipole, quadrupole, *achiral)
+    assert np.allclose(d_plain_mirror[0], d_plain[0], atol=1e-12)
+
+
+def test_bspline_weights():
+    frac = jnp.linspace(0.0, 0.999, 7)
+    weights = pme.bspline_weights(frac)                 # (7, 3, order)
+    assert weights.shape == (7, 3, pme.PME_ORDER)
+    assert np.allclose(weights[:, 0].sum(axis=1), 1.0, atol=1e-13)      # a partition of unity
+    assert np.allclose(weights[:, 1].sum(axis=1), 0.0, atol=1e-13)
+    assert np.allclose(weights[:, 2].sum(axis=1), 0.0, atol=1e-13)
+    # The derivative rows are the derivatives of the value row.
+    h = 1e-6
+    numeric = (pme.bspline_weights(frac + h)[:, 0] - pme.bspline_weights(frac - h)[:, 0]) / (2 * h)
+    assert np.allclose(weights[1:-1, 1], numeric[1:-1], atol=1e-8)
+
+
+def test_bspline_moduli():
+    for size in (24, 25):
+        moduli = pme.bspline_moduli(size)
+        assert moduli.shape == (size,) and moduli[0] == pytest.approx(1.0)
+        assert np.all(moduli > 0.0)
+
+
+def test_multipoles_given_by_class_are_refused(tmp_path):
+    xml = tmp_path / "ethene.xml"
+    xml.write_text(ETHENE_XML.replace('<Polarize type="3"', '<Polarize class="3"'))
+    with pytest.raises(NotImplementedError, match="class"):
+        AmoebaHamiltonian(str(xml))
+
+
+# ---------------------------------------------------------------------------
 # Safety checks
 # ---------------------------------------------------------------------------
 
@@ -545,11 +777,19 @@ def test_periodicity_has_to_agree(tmp_path):
         ham.createPotential(topology, nonbondedMethod=app.NoCutoff, **{SYSTEM_KWARG: system})
 
 
-def test_missing_multipoles_are_announced():
-    """Until the electrostatics exist, the potential says that it is incomplete."""
-    topology = app.PDBFile(ELECTROLYTE_PDB).topology
-    with pytest.warns(UserWarning, match="AmoebaMultipoleForce"):
-        AmoebaHamiltonian(ELECTROLYTE_XML).createPotential(topology)
+def test_potential_is_the_total_energy_without_warning(electrolyte_boxes):
+    """The sum of the DMFF terms is the potential energy of the OpenMM System."""
+    box = electrolyte_boxes[True]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        box.ham.createPotential(
+            box.topology, nonbondedMethod=box.method, nonbondedCutoff=box.cutoff * unit.nanometer,
+            **{SYSTEM_KWARG: box.system},
+        )
+    positions = _rattled(box.pdb_path)
+    reference = box.openmm(positions)
+    total = float(jax.jit(box.total(positions))(box.ham.paramset.parameters))
+    assert total == pytest.approx(sum(reference.values()), abs=TOL)
 
 
 def test_unsupported_amoeba_force_is_refused(tmp_path):

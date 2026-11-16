@@ -4,7 +4,6 @@ A DMFF Hamiltonian for AMOEBA force fields.
 
 import os
 import tempfile
-import warnings
 
 import openmm as mm
 import openmm.app as app
@@ -24,10 +23,15 @@ SUPPORTED_FORCES = (
     "AmoebaPiTorsionForce",
     "PeriodicTorsionForce",
     "AmoebaVdwForce",
+    "AmoebaMultipoleForce",
 )
 
-#: OpenMM forces that are part of AMOEBA but not computed yet.
-PENDING_FORCES = ("AmoebaMultipoleForce",)
+#: Keywords of ``createPotential`` that are handed to ``ForceField.createSystem``
+#: when the OpenMM System is built there.
+_SYSTEM_OPTIONS = (
+    "useDispersionCorrection", "vdwCutoff", "polarization", "ewaldErrorTolerance",
+    "mutualInducedTargetEpsilon", "mutualInducedMaxIterations",
+)
 
 _COUNTERS = (
     "getNumBonds", "getNumAngles", "getNumTorsions", "getNumParticles", "getNumMultipoles",
@@ -45,21 +49,19 @@ def _number_of_terms(force):
 
 def unsupported_forces(system):
     """
-    Sort the forces of an AMOEBA System that the DMFF potential leaves out.
-
-    Returns ``(pending, unknown)``: names of forces with terms that are known
-    but not implemented yet, and of forces this module does not know at all.
-    Forces without terms and the centre-of-mass motion remover are ignored.
+    Names of the forces of a System that the DMFF potential cannot compute
+    (Urey-Bradley, torsion-torsion, implicit solvent ...). Forces without
+    terms and the centre-of-mass motion remover are ignored.
     """
-    pending, unknown = [], []
+    unknown = []
     for force in system.getForces():
         name = force.getName()
         if name in SUPPORTED_FORCES or isinstance(force, mm.CMMotionRemover):
             continue
         if _number_of_terms(force) == 0:
             continue
-        (pending if name in PENDING_FORCES else unknown).append(name)
-    return pending, unknown
+        unknown.append(name)
+    return unknown
 
 
 class AmoebaHamiltonian(Hamiltonian):
@@ -106,7 +108,8 @@ class AmoebaHamiltonian(Hamiltonian):
     def createPotential(self, topdata, nonbondedMethod=app.NoCutoff,
                         nonbondedCutoff=1.0 * unit.nanometer, **kwargs):
         """
-        DMFF potential of the AMOEBA terms.
+        DMFF potential of the AMOEBA force field. The sum of its terms is the
+        potential energy of the OpenMM System.
 
         Parameters
         ----------
@@ -119,7 +122,12 @@ class AmoebaHamiltonian(Hamiltonian):
             from the same parameters and topology.
         useDispersionCorrection : bool, optional
             Long-range correction of the van der Waals energy (default True).
-            Only used when the System is built here.
+        polarization, ewaldErrorTolerance, vdwCutoff : optional
+            Settings of ``ForceField.createSystem`` (``polarization`` is
+            ``"mutual"`` by default, or ``"direct"``). Only used when the
+            System is built here.
+        pme_parameters, polarization_tolerance, polarization_max_iterations
+            See :class:`~imolcraft.trainer.amoeba.generators.AmoebaMultipoleGenerator`.
         **kwargs
             Passed on to the generators.
 
@@ -132,22 +140,17 @@ class AmoebaHamiltonian(Hamiltonian):
             raise TypeError("AmoebaHamiltonian.createPotential needs an openmm.app.Topology.")
         system = kwargs.get(SYSTEM_KWARG)
         if system is None:
+            options = {key: kwargs[key] for key in _SYSTEM_OPTIONS if key in kwargs}
+            options.setdefault("useDispersionCorrection", True)
             system = self.createSystem(
-                topdata, nonbondedMethod=nonbondedMethod, nonbondedCutoff=nonbondedCutoff,
-                useDispersionCorrection=kwargs.get("useDispersionCorrection", True),
+                topdata, nonbondedMethod=nonbondedMethod, nonbondedCutoff=nonbondedCutoff, **options
             )
             kwargs[SYSTEM_KWARG] = system
-        pending, unknown = unsupported_forces(system)
+        unknown = unsupported_forces(system)
         if unknown:
             raise NotImplementedError(
                 "The OpenMM System has terms that the DMFF potential cannot compute: "
                 + ", ".join(unknown)
-            )
-        if pending:
-            warnings.warn(
-                "The DMFF potential does not include " + ", ".join(pending)
-                + " (not implemented yet), so its sum is not the total AMOEBA energy.",
-                stacklevel=2,
             )
         return super().createPotential(
             topdata, nonbondedMethod=nonbondedMethod, nonbondedCutoff=nonbondedCutoff, **kwargs

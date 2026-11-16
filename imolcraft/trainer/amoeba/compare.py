@@ -7,16 +7,21 @@ OpenMM is the reference: the same force field and coordinates are evaluated
 by OpenMM (every force in a Context of its own) and by the DMFF potential,
 and the two are listed side by side.
 
-Expect agreement to rounding (1e-9 kJ/mol or better) with one exception. On
-the Reference platform the van der Waals energy of a dense box differs by
-about 1e-3 kJ/mol per 4400 atoms, because that platform applies the cutoff to
-the atoms and DMFF, like the CUDA and OpenCL platforms, to the interaction
-sites of the hydrogens (see :mod:`imolcraft.trainer.amoeba.vdw`).
+Expect agreement to 1e-6 kJ/mol or better, with two exceptions.
+
+* OpenMM stops the iteration of the induced dipoles early
+  (``mutualInducedTargetEpsilon``, 1e-5 by default), so its
+  ``AmoebaMultipoleForce`` energy is not fully converged: about 1e-4 kJ/mol
+  per 40 atoms. ``--epsilon 1e-10`` removes the difference.
+* On the Reference platform the van der Waals energy of a dense box differs
+  by about 1e-3 kJ/mol per 4400 atoms, because that platform applies the
+  cutoff to the atoms and DMFF, like the CUDA and OpenCL platforms, to the
+  interaction sites of the hydrogens (see :mod:`imolcraft.trainer.amoeba.vdw`).
 """
 
 import argparse
-import warnings
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import openmm as mm
@@ -212,6 +217,9 @@ def dmff_energies(hamiltonian, potential, positions, box, pairs, params=None):
     """
     Energy of every term of the DMFF potential in kJ/mol, by the name of the
     OpenMM force it reproduces.
+
+    The functions are compiled with ``jax.jit`` and kept on their generator,
+    so a second call with a pair list of the same length is fast.
     """
     params = hamiltonian.paramset.parameters if params is None else params
     positions, box, pairs = jnp.array(positions), jnp.array(box), jnp.array(pairs)
@@ -220,8 +228,11 @@ def dmff_energies(hamiltonian, potential, positions, box, pairs, params=None):
         components = getattr(generator, "components", None)
         if components is None:
             components = {name: potential.dmff_potentials[name]}
+        compiled = generator.__dict__.setdefault("_compiled_components", {})
         for force_name, function in components.items():
-            energies[force_name] = float(function(positions, box, pairs, params))
+            if compiled.get(force_name, (None, None))[0] is not function:
+                compiled[force_name] = (function, jax.jit(function))
+            energies[force_name] = float(compiled[force_name][1](positions, box, pairs, params))
     return energies
 
 
@@ -254,7 +265,13 @@ def compare_with_openmm(ffxml, pdb, nonbondedMethod=app.PME, nonbondedCutoff=0.9
     verbose : bool
         Print the table.
     **system_kwargs
-        Further arguments of ``ForceField.createSystem`` (``polarization`` ...).
+        Further arguments of ``ForceField.createSystem``: ``polarization``
+        (``"mutual"`` or ``"direct"``), ``ewaldErrorTolerance``,
+        ``mutualInducedTargetEpsilon``, ``mutualInducedMaxIterations`` ...
+        OpenMM stops the iteration of the induced dipoles at
+        ``mutualInducedTargetEpsilon`` (1e-5 by default), which leaves its
+        energy about 1e-4 kJ/mol per 40 atoms away from the converged one
+        that DMFF computes; ask for 1e-10 to compare the two closely.
 
     Returns
     -------
@@ -283,12 +300,10 @@ def compare_with_openmm(ffxml, pdb, nonbondedMethod=app.PME, nonbondedCutoff=0.9
         pdb.topology, nonbondedMethod=nonbondedMethod, nonbondedCutoff=cutoff,
         useDispersionCorrection=useDispersionCorrection, **system_kwargs,
     )
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")   # the missing terms are listed in the table instead
-        potential = hamiltonian.createPotential(
-            pdb.topology, nonbondedMethod=nonbondedMethod, nonbondedCutoff=cutoff,
-            **{SYSTEM_KWARG: system},
-        )
+    potential = hamiltonian.createPotential(
+        pdb.topology, nonbondedMethod=nonbondedMethod, nonbondedCutoff=cutoff,
+        **{SYSTEM_KWARG: system},
+    )
 
     reference = openmm_energies(system, positions, box if periodic else None, platform, skip)
     pairs = build_pairs(
@@ -334,12 +349,22 @@ def main(argv=None):
     parser.add_argument("--no-dispersion-correction", action="store_true")
     parser.add_argument("--skip", nargs="*", default=[], metavar="FORCE",
                         help="OpenMM forces not to evaluate, e.g. AmoebaMultipoleForce")
+    parser.add_argument("--polarization", default=None, choices=["mutual", "direct"],
+                        help="polarization of the AmoebaMultipoleForce (OpenMM's default: mutual)")
+    parser.add_argument("--epsilon", type=float, default=None,
+                        help="convergence of OpenMM's induced dipoles (mutualInducedTargetEpsilon)")
     args = parser.parse_args(argv)
+    extra = {}
+    if args.polarization is not None:
+        extra["polarization"] = args.polarization
+    if args.epsilon is not None:
+        extra.update(mutualInducedTargetEpsilon=args.epsilon, mutualInducedMaxIterations=1000)
     compare_with_openmm(
         args.ffxml, args.pdb,
         nonbondedMethod=app.NoCutoff if args.nocutoff else app.PME,
         nonbondedCutoff=args.cutoff, platform=args.platform,
         useDispersionCorrection=not args.no_dispersion_correction, skip=args.skip,
+        **extra,
     )
 
 

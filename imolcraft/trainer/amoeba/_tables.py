@@ -59,6 +59,8 @@ class ParamTable:
         parameter (for example a sorted pair for a bond). Entries with the
         same canonical key *and* the same values are one parameter written
         twice: the later ones follow the first (see :attr:`rep`).
+    key_defaults : dict, optional
+        Value of a key attribute an entry leaves out.
 
     Attributes
     ----------
@@ -75,15 +77,18 @@ class ParamTable:
         same canonical key and values.
     """
 
-    def __init__(self, ffinfo, force, tag, key_attrs, value_attrs, canonical=None):
+    def __init__(self, ffinfo, force, tag, key_attrs, value_attrs, canonical=None, key_defaults=None):
         self.force, self.tag = force, tag
+        key_defaults = key_defaults or {}
         self.key_attrs, self.value_attrs = tuple(key_attrs), tuple(value_attrs)
         section = ffinfo["Forces"].get(force)
         nodes = section["node"] if section is not None else []
         self.meta = section["meta"] if section is not None else {}
         self.node_index = [i for i, node in enumerate(nodes) if node["name"] == tag]
         self.attribs = [nodes[i]["attrib"] for i in self.node_index]
-        self.keys = [tuple(a[k] for k in self.key_attrs) for a in self.attribs]
+        self.keys = [
+            tuple(a[k] if k in a else key_defaults[k] for k in self.key_attrs) for a in self.attribs
+        ]
         self.values = {
             v: np.array([float(a[v]) for a in self.attribs], dtype=float)
             for v in self.value_attrs
