@@ -126,6 +126,34 @@ file changes, so it moves the minor number.
   OpenMM on a Poltype2 electrolyte box and on a made-up ethene force field,
   the derivatives against finite differences of OpenMM, and that changed
   parameters written back to XML give the same energies in OpenMM.
+- **Training AMOEBA force fields.** `ThermodynamicTrainer` (and the
+  `BaseTrainer` underneath) recognises an AMOEBA force field by its sections
+  and reads it with `AmoebaHamiltonian`; several AMOEBA files are joined with
+  `merge_amoeba_xml`. Any parameter of the AMOEBA sections can be named in
+  `opt_fftypes`, for example `AmoebaVdwForce/epsilon`,
+  `AmoebaVdwForce/pair_sigma` or `AmoebaMultipoleForce/polarizability`.
+  The residue charges of a fixed-charge force field do not apply
+  (`nums_ffxml` is not used); when `AmoebaMultipoleForce/c0` is optimized,
+  the charge of every molecule is kept at its initial value by projecting
+  each step (`imolcraft.trainer.amoeba.training.MolecularCharges`). The van
+  der Waals sizes and well depths, the polarizabilities and the Thole
+  factors get lower bounds by default. The sampling blocks may give
+  `polarization` (`mutual` or `direct`) and `mutualInducedTargetEpsilon`;
+  the energies of the sampled frames come from OpenMM with the settings of
+  the MD (`AmoebaSampleState`, since DMFF's `OpenMMSampleState` leaves the
+  AMOEBA vdW correction always on), and the DMFF potential uses the PME
+  mesh the OpenMM platform of the MD chooses, so the two differ by a
+  constant plus noise of about 1e-3 kT on a 4400-atom box. `SumTrainer`
+  refuses AMOEBA force fields for now, and the scan trainers are not tested
+  with them yet.
+- `ThermodynamicTrainer(frames_per_batch=)` and
+  `loss_thermodynamicperturbation(frames_per_batch=)` evaluate the energies
+  of the sampled frames that many at a time, recomputing a batch in the
+  backward pass, so the memory of the derivative no longer grows with the
+  number of frames (`imolcraft.trainer.batch_energy`). The default is 8 for
+  an AMOEBA force field and, as before, all frames at once for a
+  fixed-charge one. In batches the coordinates are taken in double
+  precision, where DMFF keeps the single precision of the xtc file.
 
 ### Fixed
 

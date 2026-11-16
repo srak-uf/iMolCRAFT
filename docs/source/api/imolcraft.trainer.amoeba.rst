@@ -44,6 +44,14 @@ imolcraft.trainer.amoeba.pme module
    :show-inheritance:
    :undoc-members:
 
+imolcraft.trainer.amoeba.training module
+----------------------------------------
+
+.. automodule:: imolcraft.trainer.amoeba.training
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 imolcraft.trainer.amoeba.valence module
 ---------------------------------------
 

@@ -759,16 +759,17 @@ def _shells(bonded, depth):
     return shells
 
 
-def pme_parameters(system, force):
+def pme_parameters(system, force, platform="Reference", properties=None):
     """
     Ewald coefficient (1/nm) and mesh size ``(alpha, nx, ny, nz)`` of an
     ``AmoebaMultipoleForce``.
 
-    The ones set on the force if there are any; otherwise the ones OpenMM's
-    Reference platform derives from the error tolerance and the cell of the
-    System. A GPU platform may round the mesh up to another size: pass the
-    values of the platform that produced the trajectory to ``createPotential``
-    (``pme_parameters=``), or set them on the force, to get the same energies.
+    The ones set on the force if there are any; otherwise the ones the OpenMM
+    ``platform`` derives from the error tolerance and the cell of the System.
+    A GPU platform may round the mesh up to another size than the Reference
+    platform: pass the values of the platform that produces the trajectory to
+    ``createPotential`` (``pme_parameters=``), or set them on the force, to
+    get the same energies.
     """
     alpha, nx, ny, nz = force.getPMEParameters()
     if alpha != 0.0:
@@ -779,7 +780,9 @@ def pme_parameters(system, force):
     bare.setDefaultPeriodicBoxVectors(*system.getDefaultPeriodicBoxVectors())
     copy = mm.XmlSerializer.deserialize(mm.XmlSerializer.serialize(force))
     bare.addForce(copy)
-    context = mm.Context(bare, mm.VerletIntegrator(0.001), mm.Platform.getPlatformByName("Reference"))
+    context = mm.Context(
+        bare, mm.VerletIntegrator(0.001), mm.Platform.getPlatformByName(platform), dict(properties or {})
+    )
     alpha, nx, ny, nz = copy.getPMEParametersInContext(context)
     return float(alpha), int(nx), int(ny), int(nz)
 
@@ -971,6 +974,9 @@ class AmoebaMultipoleGenerator(_AmoebaGenerator):
             return permanent + polarization
 
         self.energy_parts = parts
+        #: Index of the ``<Multipole>`` entry of every atom (used to keep the
+        #: charge of each molecule fixed when the charges are optimized).
+        self.entry_of_atom = np.asarray(mp_node)
         self.components = {"AmoebaMultipoleForce": energy}
         return self._finish(kwargs)
 
