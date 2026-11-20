@@ -285,10 +285,20 @@ class Crafter:
 
     def _read_amoeba_structure(self, basedir):
         """Check the AMOEBA molecule entries and resolve their files."""
-        if self.structure.get("type") != "liquid":
+        kind = self.structure.get("type")
+        if kind not in ("liquid", "crystal"):
             raise NotImplementedError(
-                f"fftype: {AMOEBA_FFTYPE} builds liquids only; structure.type is "
-                f"{self.structure.get('type')!r}."
+                f"fftype: {AMOEBA_FFTYPE} builds liquids and crystals; structure.type is "
+                f"{kind!r}."
+            )
+        if kind == "crystal":
+            if "cif" not in self.structure:
+                raise ValueError("structure.type crystal needs structure.cif.")
+            self.structure["cif"] = _resolve_path(self.structure["cif"], basedir, "CIF file")
+        if "molecules" not in self.structure:
+            raise ValueError(
+                f"fftype: {AMOEBA_FFTYPE} needs structure.molecules: the Poltype2 "
+                "result or ion of every kind of molecule."
             )
         self.structure["molecules"] = [
             _amoeba_molecule(entry, i, basedir)
@@ -529,7 +539,10 @@ class Crafter:
         With ``fftype: amoeba`` no :meth:`prep` is needed: the force field is
         ``amoeba.xml``, merged from the ``MOL_{i}/MOL_{i}.xml`` of every
         molecule, and the residues of the packed box are named after the
-        ``resname`` of their molecule. ``system.xml`` then holds the AMOEBA
+        ``resname`` of their molecule. For a crystal the molecules of the CIF
+        are matched to the entries of ``structure.molecules`` by their
+        elements and bonds (the order of the entries and of the atoms does
+        not matter), and the supercell is built as for a fixed-charge crystal. ``system.xml`` then holds the AMOEBA
         forces with OpenMM's default polarization (mutual); the MD settings
         of :class:`~imolcraft.calculator.omm.OpenMMCalculator` choose it again
         when the box is sampled from ``amoeba.xml``.
@@ -539,7 +552,11 @@ class Crafter:
 
         # create structure
         if self.structure["type"] == "crystal":
+            if self.is_amoeba:
+                self._read_crystal_molecules()
             pdb = self._build_crystal_pdb()
+            if self.is_amoeba:
+                self._name_amoeba_crystal_residues(pdb.topology)
         elif self.structure["type"] == "liquid":
             pdb = self._build_liquid_pdb()
             if self.is_amoeba:
@@ -589,6 +606,79 @@ class Crafter:
                 pdb, [[bond[0], bond[1]] for bond in pdb_b.bonds]
             )
         return pdb
+
+    def _read_crystal_molecules(self):
+        """Find the molecules of the CIF (without the QM of :meth:`from_crystal`)."""
+        atoms = read(self.structure["cif"])
+        wrapper = asemol_wrapper(atoms)
+        self.atoms_unwrap = wrapper.unwrap_molecules()
+        self.molatoms, self.molecule_list, self.networkX = wrapper.get_ase_molecules(out_nX=True)
+
+    @staticmethod
+    def _amoeba_molecule_graph(molecule):
+        """Graph of an AMOEBA molecule: its atoms with their elements, and its bonds."""
+        graph = nx.Graph()
+        pdb = PDBFile(molecule["pdb"])
+        for atom in pdb.topology.atoms():
+            graph.add_node(atom.index, element=atom.element.symbol)
+        graph.add_edges_from(molecule["bonds"])
+        return graph
+
+    @staticmethod
+    def _residue_graph(residue):
+        """Graph of a residue of the supercell, from the bonds found in it."""
+        graph = nx.Graph()
+        atoms = {atom.index for atom in residue.atoms()}
+        for atom in residue.atoms():
+            graph.add_node(atom.index, element=atom.element.symbol)
+        for bond in residue.bonds():
+            if bond[0].index in atoms and bond[1].index in atoms:
+                graph.add_edge(bond[0].index, bond[1].index)
+        return graph
+
+    def _name_amoeba_crystal_residues(self, topology):
+        """
+        Name every residue of the supercell after the ``structure.molecules``
+        entry whose molecule it is.
+
+        The CIF reader names the kinds of molecule ``M0``, ``M1``, ...; each
+        kind is matched to the one entry with the same elements and bonds.
+        Raises ValueError when a kind matches no entry or several entries.
+        """
+        same = nx.algorithms.isomorphism.categorical_node_match("element", None)
+        graphs = [self._amoeba_molecule_graph(m) for m in self.amoeba_molecules]
+        kinds = {}
+        for residue in topology.residues():
+            kinds.setdefault(residue.name, []).append(residue)
+        names = {}
+        for kind, residues in kinds.items():
+            graph = self._residue_graph(residues[0])
+            hits = [
+                m["resname"] for m, g in zip(self.amoeba_molecules, graphs)
+                if nx.is_isomorphic(graph, g, node_match=same)
+            ]
+            formula = "".join(sorted(nx.get_node_attributes(graph, "element").values()))
+            if len(hits) != 1:
+                raise ValueError(
+                    f"The CIF molecule {kind} ({formula}, {len(residues)} in the supercell) "
+                    f"matches {len(hits)} entries of structure.molecules "
+                    f"({hits or 'none'}); every kind of molecule needs exactly one."
+                )
+            for residue in residues:
+                if not nx.is_isomorphic(self._residue_graph(residue), graph, node_match=same):
+                    raise RuntimeError(
+                        f"Residue {residue.index} ({kind}) has other bonds than the "
+                        "first molecule of its kind; check the CIF for disorder."
+                    )
+            names[kind] = hits[0]
+        unused = {m["resname"] for m in self.amoeba_molecules} - set(names.values())
+        if unused:
+            print(f"build: structure.molecules {sorted(unused)} are not in the CIF and are left out.")
+        for kind, residues in kinds.items():
+            for residue in residues:
+                residue.name = names[kind]
+        counts = {names[k]: len(r) for k, r in kinds.items()}
+        print(f"build: crystal supercell with {counts}")
 
     def _name_amoeba_residues(self, topology):
         """Name the packed residues after their molecule, which packmol places in order."""

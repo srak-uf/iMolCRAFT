@@ -98,6 +98,13 @@ file changes, so it moves the minor number.
   turns on by itself. Like `rigidWater`, both are OpenMM-only: GROMACS
   accepts their defaults and refuses other values. Checkpoint records gain
   the two keys; older records restore with the defaults.
+- **AMOEBA crystals from the Crafter.** `structure.type: crystal` now works
+  with `forcefield.fftype: amoeba`: the CIF is read as for a GAFF crystal,
+  every kind of molecule found in it is matched to the `structure.molecules`
+  entry (a Poltype2 result or an ion) with the same elements and bonds, and
+  the supercell of `repeat` copies keeps the geometry of the CIF, with its
+  residues named after the entries. A kind of molecule without exactly one
+  matching entry stops the build. No QM is run.
 - **AMOEBA liquids from the Crafter.** With `forcefield.fftype: amoeba`,
   `structure.molecules` lists Poltype2 results (`{key: final.key, xyz:
   final.xyz}`) and monatomic ions of a complete Tinker parameter file

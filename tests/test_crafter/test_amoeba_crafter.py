@@ -285,7 +285,9 @@ def test_get_ffxml_writes_the_merged_force_field(ions_prm, tmp_path, monkeypatch
       {"key": "fsa_amoeba.key", "xyz": "fsa_amoeba.xyz", "resname": "A"}], {}, ValueError,
      "share a resname"),
     ([{"key": "ec_amoeba.key", "xyz": "ec_amoeba.xyz"}], {"type": "crystal"},
-     NotImplementedError, "liquids only"),
+     ValueError, "needs structure.cif"),
+    ([{"key": "ec_amoeba.key", "xyz": "ec_amoeba.xyz"}], {"type": "glass"},
+     NotImplementedError, "liquids and crystals"),
 ])
 def test_amoeba_yaml_is_checked(tmp_path, molecules, structure, error, match):
     ymlfile = _write_yaml(tmp_path, molecules)
@@ -295,6 +297,87 @@ def test_amoeba_yaml_is_checked(tmp_path, molecules, structure, error, match):
         open(ymlfile, "w").write(yaml.safe_dump(data))
     with pytest.raises(error, match=match):
         Crafter(ymlfile)
+
+
+# -- crystals --------------------------------------------------------------------------
+
+#: Residue names of the 40-atom electrolyte box and the made-up ion standing in
+#: for its Li+ (same element, so the CIF molecule matches it).
+_BOX_PDB = os.path.join(DATA, "amoeba_electrolyte.pdb")
+
+
+def _write_cif(path):
+    """The electrolyte box (Li+, FSI-, three EC in a 3 nm cell) as a CIF file."""
+    from ase.io import read, write
+
+    atoms = read(_BOX_PDB)
+    atoms.pbc = True
+    write(str(path), atoms, format="cif")
+    return atoms
+
+
+def _crystal_yaml(tmp_path, molecules, repeat):
+    _write_cif(tmp_path / "box.cif")
+    ymlfile = _write_yaml(tmp_path, molecules)
+    data = yaml.safe_load(open(ymlfile))
+    data["structure"] = {"type": "crystal", "cif": "box.cif", "repeat": repeat,
+                         "molecules": molecules}
+    open(ymlfile, "w").write(yaml.safe_dump(data))
+    return ymlfile
+
+
+def test_crafter_builds_an_amoeba_crystal(ions_prm, tmp_path, monkeypatch):
+    """
+    The molecules of a CIF are matched to the Poltype2 results and ions by
+    their elements and bonds, whatever the order of the entries; the
+    supercell gets the residue names of the entries and an AMOEBA System.
+    """
+    molecules = [_MOLECULES[2], _MOLECULES[0], _MOLECULES[1]]      # EC, ion, FSI
+    ymlfile = _crystal_yaml(tmp_path, molecules, repeat=[1, 1, 2])
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+    monkeypatch.chdir(workdir)
+
+    craft = Crafter(ymlfile)
+    craft.build()
+
+    topology = app.PDBFile("supercell_bonds.pdb").topology
+    counts = {}
+    for residue in topology.residues():
+        counts[residue.name] = counts.get(residue.name, 0) + 1
+    assert counts == {"FSI": 2, "M1": 6, "X": 2}
+    assert topology.getNumAtoms() == 80
+    assert topology.getUnitCellDimensions()[2].value_in_unit(unit.nanometer) == pytest.approx(6.0, abs=1e-3)
+
+    system = XmlSerializer.deserialize(open("system.xml").read())
+    multipoles = next(f for f in system.getForces() if isinstance(f, AmoebaMultipoleForce))
+    charges = {
+        r.name: round(sum(multipoles.getMultipoleParameters(a.index)[0].value_in_unit(
+            unit.elementary_charge) for a in r.atoms()), 6)
+        for r in topology.residues()
+    }
+    assert charges == {"FSI": -1.0, "M1": 0.0, "X": 1.0}
+
+    # the molecules keep the geometry of the CIF: the energy of every
+    # intramolecular term is twice that of the original box
+    crystal = _energies(system, app.PDBFile("supercell_bonds.pdb").positions)
+    box = app.PDBFile(_BOX_PDB)
+    original = _energies(
+        app.ForceField(os.path.join(DATA, "amoeba_electrolyte.xml")).createSystem(
+            box.topology, nonbondedMethod=app.PME, polarization="direct"
+        ),
+        box.positions,
+    )
+    for name in ("AmoebaBondForce", "AmoebaAngleForce", "AmoebaInPlaneAngleForce",
+                 "AmoebaStretchBendForce", "AmoebaOutOfPlaneBendForce", "PeriodicTorsionForce"):
+        assert crystal[name] == pytest.approx(2 * original[name], rel=1e-6, abs=1e-6), name
+
+
+def test_crystal_molecule_without_an_entry_is_refused(ions_prm, tmp_path, monkeypatch):
+    ymlfile = _crystal_yaml(tmp_path, [_MOLECULES[0], _MOLECULES[1]], repeat=[1, 1, 1])
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ValueError, match=r"matches 0 entries"):
+        Crafter(ymlfile).build()
 
 
 def test_tinker_entries_need_fftype_amoeba(tmp_path):

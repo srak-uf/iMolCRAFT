@@ -1,8 +1,8 @@
-# Crafter: Polarizable AMOEBA Liquids from Poltype2
+# Crafter: Polarizable AMOEBA Liquids and Crystals from Poltype2
 
 ## Overview
 
-With `forcefield.fftype: amoeba` the Crafter builds a liquid box with the polarizable AMOEBA force field instead of GAFF. The parameters of each molecule come from a [Poltype2](https://github.com/TinkerTools/poltype2) run (its `final.key` and `final.xyz`), and monatomic ions such as Li⁺ are taken from a complete Tinker parameter file such as `amoebabio18.prm`. No QM is run by iMolCRAFT: Poltype2 has already fitted the multipoles and torsions, so `prep()` is not needed.
+With `forcefield.fftype: amoeba` the Crafter builds a liquid box or a crystal supercell with the polarizable AMOEBA force field instead of GAFF. The parameters of each molecule come from a [Poltype2](https://github.com/TinkerTools/poltype2) run (its `final.key` and `final.xyz`), and monatomic ions such as Li⁺ are taken from a complete Tinker parameter file such as `amoebabio18.prm`. No QM is run by iMolCRAFT: Poltype2 has already fitted the multipoles and torsions, so `prep()` is not needed.
 
 The Crafter converts every molecule to an OpenMM ForceField XML file, merges them into one `amoeba.xml`, packs the box with packmol exactly as for a GAFF liquid, and writes the OpenMM system. The box is then sampled with OpenMM ({class}`~imolcraft.calculator.omm.OpenMMCalculator` or `software: openmm`). GROMACS has no AMOEBA, and the GROMACS exporter refuses such a system.
 
@@ -52,6 +52,23 @@ time; iMolCRAFT does not ship them. Check the license of the parameter files
 before you redistribute the generated files.
 ```
 
+### Crystals
+
+For a crystal, give the CIF as for a GAFF crystal (see {doc}`crystal`) and list every kind of molecule of the CIF in `molecules`:
+
+```yaml
+structure:
+  type: crystal
+  cif: ordered_Li(FSA)(C2)2_233K.cif
+  repeat: [2, 2, 2]
+  molecules:
+    - {key: FSA/final.key, xyz: FSA/final.xyz, resname: FSI}
+    - {key: SN/final.key, xyz: SN/final.xyz, resname: SN}
+    - {prm: amoebail22.prm, atom: Li+, resname: LI}
+```
+
+The Crafter finds the molecules of the CIF as it does for GAFF and matches each kind to the entry with the same elements and bonds, so neither the order of the entries nor the order of the atoms has to agree with the CIF. A kind of molecule that matches no entry, or several, stops the build with an error naming its formula; an entry that is not in the CIF is left out with a message. The supercell keeps the geometry of the CIF and its residues are named after the `resname` of their entry. `nmols`, `density_kgm3` and the other packing keys do not apply.
+
 ### Output Files
 
 | File | Content |
@@ -60,7 +77,7 @@ before you redistribute the generated files.
 | `MOL_{i}/MOL_{i}.pdb` | One molecule with the bonds of the Tinker xyz, written with {func}`~imolcraft.crafter.amoeba.tinker2pdb`; packmol places it as it is |
 | `MOL_{i}/MOL_{i}.key`, `MOL_{i}.xyz` | For an ion only: the key holding the settings and the parameters of the ion, and a one-atom xyz ({func}`~imolcraft.crafter.amoeba.extract_tinker_ion`) |
 | `amoeba.xml` | All molecules in one force field ({func}`~imolcraft.crafter.amoeba.merge_amoeba_xml`) |
-| `supercell.pdb`, `supercell_bonds.pdb` | The packed box, without and with CONECT records; residues are named after `resname` |
+| `supercell.pdb`, `supercell_bonds.pdb` | The packed box (a liquid) or the supercell (a crystal; only `supercell_bonds.pdb`), with CONECT records in the latter; residues are named after `resname` |
 | `system.xml` | Serialized OpenMM `System` with the AMOEBA forces (PME, OpenMM's default mutual polarization) |
 
 `get_ffxml()` writes the `MOL_{i}/` files and `amoeba.xml` without packing a box.
@@ -109,7 +126,7 @@ The torsion, pi-torsion and stretch-bend units of the Poltype2 files are folded 
 
 ## Limitations
 
-- Liquids only; `structure.type: crystal` is refused.
+- A crystal has to be ordered: every molecule of a kind needs the same bonds (a disordered CIF stops the build).
 - The force-field trainer (DMFF) cannot optimize AMOEBA parameters yet.
 - GROMACS cannot run AMOEBA, so `software: gromacs` and the GROMACS exporter are not available for these boxes; use the Tinker exporter instead.
 - Terms Poltype2 does not produce for small molecules (`tortors`, `strtors`, `angtors`, `ureybrad`, ...) and AMOEBA+ charge penetration are refused by the converter.
