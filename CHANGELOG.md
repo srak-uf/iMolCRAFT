@@ -98,6 +98,47 @@ file changes, so it moves the minor number.
   turns on by itself. Like `rigidWater`, both are OpenMM-only: GROMACS
   accepts their defaults and refuses other values. Checkpoint records gain
   the two keys; older records restore with the defaults.
+- **AMOEBA crystals from the Crafter.** `structure.type: crystal` now works
+  with `forcefield.fftype: amoeba`: the CIF is read as for a GAFF crystal,
+  every kind of molecule found in it is matched to the `structure.molecules`
+  entry (a Poltype2 result or an ion) with the same elements and bonds, and
+  the supercell of `repeat` copies keeps the geometry of the CIF, with its
+  residues named after the entries. A kind of molecule without exactly one
+  matching entry stops the build. No QM is run.
+- **AMOEBA liquids from the Crafter.** With `forcefield.fftype: amoeba`,
+  `structure.molecules` lists Poltype2 results (`{key: final.key, xyz:
+  final.xyz}`) and monatomic ions of a complete Tinker parameter file
+  (`{prm: amoebabio18.prm, atom: Li+}`, the atom given by symbol or type
+  number), each with an optional `resname`; `forcefield.header` optionally
+  names the header of the Poltype2 keys, and `geoopt` / `charge` may be left
+  out. `build()` needs no `prep()`: it converts every molecule
+  (`MOL_{i}/MOL_{i}.xml`), merges them into `amoeba.xml`, writes a
+  one-molecule PDB from each Tinker xyz (`MOL_{i}/MOL_{i}.pdb`), packs the
+  box with packmol as for GAFF liquids, with the bonds of the Tinker files,
+  names the residues after their molecule and writes `system.xml`. `prep()`
+  only writes the molecule files, and crystals are refused. New functions in
+  `imolcraft.crafter.amoeba`: `extract_tinker_ion(prmfile, atom, outkey,
+  outxyz)` writes a self-contained key (the settings of the file plus the
+  `atom`, `vdw`, `multipole`, `polarize` and self `vdwpr` lines of the ion,
+  dropping and printing pair terms with other classes) and a one-atom xyz;
+  `tinker2pdb(keyfile, xyzfile, outpdb, resname, header)` writes a molecule
+  with its elements and CONECT records. `read_tinker_xyz` also returns each
+  atom's `position`, and the Tinker readers skip reference text whose
+  quotation spans lines, as amoebabio18 has. `pdb2packmol` takes the bonds
+  of each species as `bonds=` instead of guessing them. A new manual page,
+  "Crafter: Polarizable AMOEBA Liquids from Poltype2", describes the YAML.
+- **Tinker export of AMOEBA boxes.** `exporter(pdb, None, filename,
+  fmt="tinker", ffxml="amoeba.xml")` writes `filename.prm` (the whole force
+  field, self-contained), `filename.xyz` (Tinker atom types and bonds, no box
+  line) and `filename.key` (`parameters filename.prm`, the box, and run
+  settings for Tinker-HP / Tinker9: RESPA, Bussi thermostat, Monte Carlo
+  barostat, PME with a grid of 1.2 points per Angstrom, 9 Angstrom cutoffs,
+  `polar-eps 1e-5`), so the box of the Crafter runs with `dynamic9`. The
+  settings are `imolcraft.crafter.amoeba.TINKER_RUN_SETTINGS` and can be
+  replaced with `settings=`. The function behind it is
+  `imolcraft.crafter.amoeba.xml2tinker(pdb, ffxml, filename, settings)`.
+  `exporter` gains the keyword arguments `ffxml` and `settings`, used by
+  `fmt="tinker"` only.
 - **The AMOEBA energy in DMFF.** The new package
   `imolcraft.trainer.amoeba` registers DMFF generators for the sections of an
   AMOEBA ForceField XML: `AmoebaBondForce`, `AmoebaAngleForce` (plain and
@@ -157,6 +198,10 @@ file changes, so it moves the minor number.
 
 ### Fixed
 
+- `pdb2packmol` (and so the liquid Crafter) no longer writes packmol input
+  that packmol cannot read when a PDB atom name plus its index exceeds the
+  four columns of the name field (`H10` -> `H1010`); such a name falls back
+  to the element symbol and the index (`H10`).
 - The GROMACS exporter (`exporter(..., "gmx")`, and through it
   `GMXCalculator`) refuses an AMOEBA System with a `NotImplementedError`.
   parmed does not read the AMOEBA forces, so the topology came out with zero
