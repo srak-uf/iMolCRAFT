@@ -116,7 +116,7 @@ file changes, so it moves the minor number.
   one-molecule PDB from each Tinker xyz (`MOL_{i}/MOL_{i}.pdb`), packs the
   box with packmol as for GAFF liquids, with the bonds of the Tinker files,
   names the residues after their molecule and writes `system.xml`. `prep()`
-  only writes the molecule files, and crystals are refused. New functions in
+  only writes the molecule files. New functions in
   `imolcraft.crafter.amoeba`: `extract_tinker_ion(prmfile, atom, outkey,
   outxyz)` writes a self-contained key (the settings of the file plus the
   `atom`, `vdw`, `multipole`, `polarize` and self `vdwpr` lines of the ion,
@@ -162,8 +162,8 @@ file changes, so it moves the minor number.
   (`platform`, `platform_properties`, `--precision`): DMFF is given the PME
   mesh that platform uses, which a GPU platform rounds up. Not supported: extrapolated
   polarization, and the terms Poltype2 does not write
-  (`AmoebaUreyBradleyForce`, torsion-torsion, ...), which are refused. The
-  Trainer does not use the package yet. Tests check every term against
+  (`AmoebaUreyBradleyForce`, torsion-torsion, ...), which are refused.
+  Tests check every term against
   OpenMM on a Poltype2 electrolyte box and on a made-up ethene force field,
   the derivatives against finite differences of OpenMM, and that changed
   parameters written back to XML give the same energies in OpenMM.
