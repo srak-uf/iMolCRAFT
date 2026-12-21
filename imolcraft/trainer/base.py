@@ -28,7 +28,9 @@ from matplotlib.ticker import MaxNLocator
 _NAN_RECOVERY_SCALE = 0.0001
 
 #: Lower bounds per ``Force/parameter`` name (DMFF units: nm, kJ/mol); a
-#: Lennard-Jones sigma must stay clear of zero and epsilon non-negative.
+#: Lennard-Jones sigma must stay clear of zero and epsilon non-negative. An
+#: AMOEBA force field gets
+#: :data:`imolcraft.trainer.amoeba.training.AMOEBA_PARAM_FLOORS` instead.
 DEFAULT_PARAM_FLOORS = {
     "NonbondedForce/sigma": 1e-3,
     "NonbondedForce/epsilon": 0.0,
@@ -220,6 +222,22 @@ def enforce_param_floors(ffparams, previous, floors):
     return corrected, report
 
 
+def _is_amoeba(ffxml_list) -> bool:
+    """
+    Whether the force field files are AMOEBA ones. A mix of AMOEBA and
+    fixed-charge files is refused.
+    """
+    from imolcraft.trainer.amoeba.training import is_amoeba_xml
+
+    kinds = {is_amoeba_xml(ffxml) for ffxml in ffxml_list}
+    if len(kinds) > 1:
+        raise ValueError(
+            "The force field files mix AMOEBA and fixed-charge force fields: "
+            f"{list(ffxml_list)}"
+        )
+    return kinds.pop()
+
+
 def plot_learning_curve(epochs, losses, label: str) -> None:
     """Write the loss history on linear, log-y and log-log axes."""
     for prefix, xscale, yscale in (
@@ -298,6 +316,17 @@ class BaseTrainer:
             naming something the force field does not carry is ignored.
         restart_xml : str, optional
             Path to the XML file for restarting the training.
+
+        Notes
+        -----
+        An AMOEBA force field (the ``amoeba.xml`` of the Crafter) is detected
+        from its sections. It is read with
+        :class:`~imolcraft.trainer.amoeba.AmoebaHamiltonian`, several files
+        are joined with :func:`~imolcraft.crafter.amoeba.merge_amoeba_xml`,
+        and the residue charges of a fixed-charge force field do not apply:
+        ``nums_ffxml`` is not used, and when ``AmoebaMultipoleForce/c0`` is
+        optimized the charge of every molecule is kept at its initial value
+        (:class:`~imolcraft.trainer.amoeba.training.MolecularCharges`).
         """
         if isinstance(ffxml_list, str):
             self.ffxml_list = [ffxml_list]
@@ -317,13 +346,22 @@ class BaseTrainer:
         else:
             self.label = label
 
-        xmlfile = merge_xml(self.ffxml_list, f"{self.label}.xml")
+        self.is_amoeba = _is_amoeba(self.ffxml_list)
+        if self.is_amoeba:
+            from imolcraft.crafter.amoeba import merge_amoeba_xml
+            xmlfile = merge_amoeba_xml(self.ffxml_list, f"{self.label}.xml")
+        else:
+            xmlfile = merge_xml(self.ffxml_list, f"{self.label}.xml")
 
         if restart_xml is not None:
             print(f"Restarting training from {restart_xml}...")
             xmlfile = restart_xml
         self.ffxml = xmlfile
-        self.ff = Hamiltonian(self.ffxml)
+        if self.is_amoeba:
+            from imolcraft.trainer.amoeba import AmoebaHamiltonian
+            self.ff = AmoebaHamiltonian(self.ffxml)
+        else:
+            self.ff = Hamiltonian(self.ffxml)
         self.num_vsites = check_vsite(self.ffxml)
         self._epoch = 0
 
@@ -346,15 +384,32 @@ class BaseTrainer:
         self.opt_fftypes = opt_fftypes
 
         ffparams = self.ff.getParameters().parameters
-        self.rescharges, self.natoms_list = get_rescharges_from_residues(
-            self.ff, ratio=self.nums_ffxml
-        )
-        self.ffparams = get_chgparams_from_rescharges(ffparams, self.rescharges)
+        self.molecular_charges = None
+        if self.is_amoeba:
+            # the charges are parameters of the multipole entries, not of the
+            # residue templates
+            self.rescharges, self.natoms_list = None, None
+            self.ffparams = ffparams
+            if "AmoebaMultipoleForce/c0" in opt_fftypes:
+                from imolcraft.trainer.amoeba.training import MolecularCharges
+                self.molecular_charges = MolecularCharges(
+                    self.pdb.topology,
+                    self.ff.generators["AmoebaMultipoleForce"].entry_of_atom,
+                    ffparams["AmoebaMultipoleForce"]["c0"],
+                )
+        else:
+            self.rescharges, self.natoms_list = get_rescharges_from_residues(
+                self.ff, ratio=self.nums_ffxml
+            )
+            self.ffparams = get_chgparams_from_rescharges(ffparams, self.rescharges)
 
         self.loss_fn = loss_fn
         # resolved against the parameter tree, which is what says whether a
         # bound applies at all, and kept as given for the checkpoint
         self.param_floors_given = param_floors
+        if param_floors is None and self.is_amoeba:
+            from imolcraft.trainer.amoeba.training import AMOEBA_PARAM_FLOORS
+            param_floors = AMOEBA_PARAM_FLOORS
         self.param_floors = _resolve_param_floors(self.ffparams, param_floors)
         self.lr, self.clip = _broadcast_lr_clip(lr, clip, opt_fftypes)
         self.optimizer_algo = optimizer_algo
@@ -514,6 +569,25 @@ class BaseTrainer:
                 "Held at the values of the previous step. Repeated warnings mean "
                 "lr or clip is too large for this parameter."
             )
+        if getattr(self, "molecular_charges", None) is not None:
+            self.ffparams = self.molecular_charges.apply(self.ffparams)
+
+    def _params_to_ff(self) -> None:
+        """
+        Put the current parameters into the Hamiltonian, so that
+        ``renderXML`` writes them. For an AMOEBA force field the parameter
+        tree is the Hamiltonian's own; a fixed-charge one also needs the
+        residue charges written into the templates.
+        """
+        if self.is_amoeba:
+            self.ff.getParameters().parameters = self.ffparams
+            return
+        self.ff = update_ffinfo_from_params(self.ff, self.ffparams)
+        self.rescharges = update_rescharges_from_params(
+            self.rescharges, self.ffparams
+        )
+        self.ff = update_ffinfo_from_rescharges(self.ff, self.rescharges)
+        self.ff.getParameters().parameters = self.ffparams
 
     def before_step(self) -> None:
         """
@@ -589,9 +663,12 @@ class SumTrainer(BaseTrainer):
                  param_floors: Optional[dict] = None,
                  restart_xml: Optional[str] = None
                  ):
+        if getattr(trainer1, "is_amoeba", False) or getattr(trainer2, "is_amoeba", False):
+            raise NotImplementedError("SumTrainer does not support AMOEBA force fields yet.")
         self.trainer1 = trainer1
         self.trainer2 = trainer2
         self.weight = weight
+        self.is_amoeba = False
         self.ffparams = jax.tree_util.tree_map(
                             lambda x, y: jnp.concatenate((x, y), axis=0),
                             self.trainer1.ffparams,
@@ -749,12 +826,7 @@ class SumTrainer(BaseTrainer):
         )
 
     def after_step(self) -> None:
-        self.ff = update_ffinfo_from_params(self.ff, self.ffparams)
-        self.rescharges = update_rescharges_from_params(
-            self.rescharges, self.ffparams
-        )
-        self.ff = update_ffinfo_from_rescharges(self.ff, self.rescharges)
-        self.ff.getParameters().parameters = self.ffparams
+        self._params_to_ff()
         os.makedirs("xmlfiles", exist_ok=True)
         self.ff.renderXML(f"xmlfiles/epoch_{self.label}-{self._epoch+1}.xml")
         self.ffxml = f"xmlfiles/epoch_{self.label}-{self._epoch+1}.xml"

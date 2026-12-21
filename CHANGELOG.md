@@ -61,9 +61,151 @@ file changes, so it moves the minor number.
   (`outOfPlane`) interleaved in one box.
 - `imolcraft.io.exporter_lmp.write_lammps(topology, system, positions,
   filename)` writes a data file from in-memory OpenMM objects.
+- **AMOEBA force fields from Poltype2.** `imolcraft.crafter.amoeba.tinker2xml
+  (keyfile, xyzfile, outxml, resname, header)` turns the
+  `final.key` / `final.xyz` of a Poltype2 run into an OpenMM ForceField XML
+  file (bonds, angles, stretch-bend, out-of-plane bend, torsions,
+  pi-torsions, buffered 14-7 vdW, multipoles and polarization). The header
+  named on the `parameters` line is looked up next to the key file when the
+  path Poltype2 wrote does not exist, or is given as `header=`.
+  `merge_amoeba_xml(ffxml_list, outxml)` joins the files of several
+  molecules into one, since OpenMM 8.5 cannot load several AMOEBA XML files
+  into one `ForceField`. Poltype2 starts the type numbers of every molecule
+  at 401, so a file whose types or classes clash with the earlier ones is
+  renumbered on the way in (401 -> 501, ...), and the shift is printed.
+  Terms the converter does not handle
+  (`tortors`, `strtors`, `angtors`, non-zero `chgpen`, ...) and multipole
+  scale factors other than the ones OpenMM fixes are refused instead of
+  dropped. Tests on the FSI anion check the result term by term against
+  `openmm.app.TinkerFiles` (without cutoff and under PME with mutual
+  polarization) and against the energies of Tinker's `analyze`. Ethylene
+  carbonate (in-plane and out-of-plane bends, a vdW reduction factor,
+  intramolecular polarization) is checked against TinkerFiles and Tinker's
+  `minimize`, and a cation / FSI / EC box, converted molecule by molecule
+  and merged (also with EC typed 401 like FSI, so it has to be renumbered),
+  against TinkerFiles reading all parameters at once. The element of
+  an atom type comes from its atomic number, since the symbol field of a
+  Tinker `atom` line is a label such as `Li+`.
+- **AMOEBA force fields in OpenMM MD.** `OpenMMCalculator` (and
+  `MDCalculator` / the sampling blocks with `software: openmm`) takes two
+  settings for polarizable force fields: `polarization` (`mutual`,
+  `extrapolated` or `direct`, default `mutual`) and
+  `mutualInducedTargetEpsilon` (default 1e-5), OpenMM's own defaults. They
+  are passed to `createSystem` only when the force field carries AMOEBA
+  multipoles, and are refused with a `ValueError` for a fixed-charge force
+  field when changed from their defaults. `dispcorr` now also switches the
+  long-range correction of the AMOEBA vdW force, which OpenMM otherwise
+  turns on by itself. Like `rigidWater`, both are OpenMM-only: GROMACS
+  accepts their defaults and refuses other values. Checkpoint records gain
+  the two keys; older records restore with the defaults.
+- **AMOEBA crystals from the Crafter.** `structure.type: crystal` now works
+  with `forcefield.fftype: amoeba`: the CIF is read as for a GAFF crystal,
+  every kind of molecule found in it is matched to the `structure.molecules`
+  entry (a Poltype2 result or an ion) with the same elements and bonds, and
+  the supercell of `repeat` copies keeps the geometry of the CIF, with its
+  residues named after the entries. A kind of molecule without exactly one
+  matching entry stops the build. No QM is run.
+- **AMOEBA liquids from the Crafter.** With `forcefield.fftype: amoeba`,
+  `structure.molecules` lists Poltype2 results (`{key: final.key, xyz:
+  final.xyz}`) and monatomic ions of a complete Tinker parameter file
+  (`{prm: amoebabio18.prm, atom: Li+}`, the atom given by symbol or type
+  number), each with an optional `resname`; `forcefield.header` optionally
+  names the header of the Poltype2 keys, and `geoopt` / `charge` may be left
+  out. `build()` needs no `prep()`: it converts every molecule
+  (`MOL_{i}/MOL_{i}.xml`), merges them into `amoeba.xml`, writes a
+  one-molecule PDB from each Tinker xyz (`MOL_{i}/MOL_{i}.pdb`), packs the
+  box with packmol as for GAFF liquids, with the bonds of the Tinker files,
+  names the residues after their molecule and writes `system.xml`. `prep()`
+  only writes the molecule files. New functions in
+  `imolcraft.crafter.amoeba`: `extract_tinker_ion(prmfile, atom, outkey,
+  outxyz)` writes a self-contained key (the settings of the file plus the
+  `atom`, `vdw`, `multipole`, `polarize` and self `vdwpr` lines of the ion,
+  dropping and printing pair terms with other classes) and a one-atom xyz;
+  `tinker2pdb(keyfile, xyzfile, outpdb, resname, header)` writes a molecule
+  with its elements and CONECT records. `read_tinker_xyz` also returns each
+  atom's `position`, and the Tinker readers skip reference text whose
+  quotation spans lines, as amoebabio18 has. `pdb2packmol` takes the bonds
+  of each species as `bonds=` instead of guessing them. A new manual page,
+  "Crafter: Polarizable AMOEBA Liquids from Poltype2", describes the YAML.
+- **Tinker export of AMOEBA boxes.** `exporter(pdb, None, filename,
+  fmt="tinker", ffxml="amoeba.xml")` writes `filename.prm` (the whole force
+  field, self-contained), `filename.xyz` (Tinker atom types and bonds, no box
+  line) and `filename.key` (`parameters filename.prm`, the box, and run
+  settings for Tinker-HP / Tinker9: RESPA, Bussi thermostat, Monte Carlo
+  barostat, PME with a grid of 1.2 points per Angstrom, 9 Angstrom cutoffs,
+  `polar-eps 1e-5`), so the box of the Crafter runs with `dynamic9`. The
+  settings are `imolcraft.crafter.amoeba.TINKER_RUN_SETTINGS` and can be
+  replaced with `settings=`. The function behind it is
+  `imolcraft.crafter.amoeba.xml2tinker(pdb, ffxml, filename, settings)`.
+  `exporter` gains the keyword arguments `ffxml` and `settings`, used by
+  `fmt="tinker"` only.
+- **The AMOEBA energy in DMFF.** The new package
+  `imolcraft.trainer.amoeba` registers DMFF generators for the sections of an
+  AMOEBA ForceField XML: `AmoebaBondForce`, `AmoebaAngleForce` (plain and
+  in-plane angles), `AmoebaStretchBendForce`, `AmoebaOutOfPlaneBendForce`,
+  `AmoebaPiTorsionForce`, `AmoebaVdwForce` (buffered 14-7, hydrogen
+  reduction, combining rules, `<Pair>` values, taper and long-range
+  correction) and `AmoebaMultipoleForce` (permanent multipoles and mutual or
+  direct polarization, without a cutoff or with PME). With DMFF's own
+  torsion term they give the potential energy of the OpenMM System as a JAX
+  function that is differentiable with respect to every parameter, the
+  polarizabilities and Thole factors included. `AmoebaHamiltonian` is used
+  like `dmff.Hamiltonian`; the terms each atom takes part in, the local
+  frames, the polarization groups and the Ewald settings are read from the
+  OpenMM System of the same force field, and every parameter found in the
+  XML is compared with the one OpenMM assigned. The reciprocal-space sum
+  follows OpenMM's (fifth-order splines, the same mesh), so the energy
+  agrees with OpenMM to rounding at any Ewald tolerance and not just to the
+  accuracy of the mesh. `compare_with_openmm(ffxml, pdb)` (also
+  `python -m imolcraft.trainer.amoeba.compare`) lists the energy of every
+  term from OpenMM and from DMFF side by side, on any OpenMM platform
+  (`platform`, `platform_properties`, `--precision`): DMFF is given the PME
+  mesh that platform uses, which a GPU platform rounds up. Not supported: extrapolated
+  polarization, and the terms Poltype2 does not write
+  (`AmoebaUreyBradleyForce`, torsion-torsion, ...), which are refused.
+  Tests check every term against
+  OpenMM on a Poltype2 electrolyte box and on a made-up ethene force field,
+  the derivatives against finite differences of OpenMM, and that changed
+  parameters written back to XML give the same energies in OpenMM.
+- **Training AMOEBA force fields.** `ThermodynamicTrainer` (and the
+  `BaseTrainer` underneath) recognises an AMOEBA force field by its sections
+  and reads it with `AmoebaHamiltonian`; several AMOEBA files are joined with
+  `merge_amoeba_xml`. Any parameter of the AMOEBA sections can be named in
+  `opt_fftypes`, for example `AmoebaVdwForce/epsilon`,
+  `AmoebaVdwForce/pair_sigma` or `AmoebaMultipoleForce/polarizability`.
+  The residue charges of a fixed-charge force field do not apply
+  (`nums_ffxml` is not used); when `AmoebaMultipoleForce/c0` is optimized,
+  the charge of every molecule is kept at its initial value by projecting
+  each step (`imolcraft.trainer.amoeba.training.MolecularCharges`). The van
+  der Waals sizes and well depths, the polarizabilities and the Thole
+  factors get lower bounds by default. The sampling blocks may give
+  `polarization` (`mutual` or `direct`) and `mutualInducedTargetEpsilon`;
+  the energies of the sampled frames come from OpenMM with the settings of
+  the MD (`AmoebaSampleState`, since DMFF's `OpenMMSampleState` leaves the
+  AMOEBA vdW correction always on), and the DMFF potential uses the PME
+  mesh the OpenMM platform of the MD chooses, so the two differ by a
+  constant plus noise of about 1e-3 kT on a 4400-atom box. `SumTrainer`
+  refuses AMOEBA force fields for now, and the scan trainers are not tested
+  with them yet.
+- `ThermodynamicTrainer(frames_per_batch=)` and
+  `loss_thermodynamicperturbation(frames_per_batch=)` evaluate the energies
+  of the sampled frames that many at a time, recomputing a batch in the
+  backward pass, so the memory of the derivative no longer grows with the
+  number of frames (`imolcraft.trainer.batch_energy`). The default is 8 for
+  an AMOEBA force field and, as before, all frames at once for a
+  fixed-charge one. In batches the coordinates are taken in double
+  precision, where DMFF keeps the single precision of the xtc file.
 
 ### Fixed
 
+- `pdb2packmol` (and so the liquid Crafter) no longer writes packmol input
+  that packmol cannot read when a PDB atom name plus its index exceeds the
+  four columns of the name field (`H10` -> `H1010`); such a name falls back
+  to the element symbol and the index (`H10`).
+- The GROMACS exporter (`exporter(..., "gmx")`, and through it
+  `GMXCalculator`) refuses an AMOEBA System with a `NotImplementedError`.
+  parmed does not read the AMOEBA forces, so the topology came out with zero
+  charges and no vdW or angle terms and GROMACS ran it without complaint.
 - Examples that no longer ran or silently optimized nothing:
   `examples/crafter/pf6` (import typo, no density for the default packing
   mode), `examples/trainer/distance` (`NonbondedForce/charges` and a missing

@@ -14,6 +14,7 @@ from dmff.mbar import (
 from jax import vmap
 from jax.scipy.special import kl_div
 
+from .batch_energy import batched_input_energy_function, batched_trajectory_energy_function
 from .properties import DISTRIBUTION_TARGETS, SCALAR_TARGETS
 
 #: Weighting schemes accepted by :func:`mse_energy`.
@@ -192,27 +193,41 @@ def loss_energy(
 
 
 def _mbar_weights(
-    ffparams, efunc, cov_map, rc, ens, Temperature_K, estimator, pressure
+    ffparams, efunc, cov_map, rc, ens, Temperature_K, estimator, pressure,
+    frames_per_batch=None,
 ):
     """
     MBAR weights of the sampled frames under the current parameters.
 
     Once the estimator holds its input energies, the cheaper direct route can
-    be taken instead of recomputing them from the trajectory.
+    be taken instead of recomputing them from the trajectory. With
+    ``frames_per_batch`` the frames are evaluated that many at a time (see
+    :mod:`imolcraft.trainer.batch_energy`) instead of all at once.
     """
     if estimator._input is None:
-        energy_function = buildTrajEnergyFunction(
-            # efunc, cov_map, rc, ensemble=ens, useFreud=True, pressure=pressure
-            efunc, cov_map, rc, ensemble=ens, useFreud=False, useRS=True,
-            pressure=pressure,
-        )
+        if frames_per_batch is None:
+            energy_function = buildTrajEnergyFunction(
+                # efunc, cov_map, rc, ensemble=ens, useFreud=True, pressure=pressure
+                efunc, cov_map, rc, ensemble=ens, useFreud=False, useRS=True,
+                pressure=pressure,
+            )
+        else:
+            energy_function = batched_trajectory_energy_function(
+                efunc, cov_map, rc, ensemble=ens, pressure=pressure,
+                frames_per_batch=frames_per_batch,
+            )
         return estimator.estimate_weight(
             TargetState(Temperature_K, energy_function),
             parameters=ffparams,
             return_input=True,
         )
 
-    energy_function = buildInputEnergyFunction(efunc, ensemble=ens, pressure=pressure)
+    if frames_per_batch is None:
+        energy_function = buildInputEnergyFunction(efunc, ensemble=ens, pressure=pressure)
+    else:
+        energy_function = batched_input_energy_function(
+            efunc, ensemble=ens, pressure=pressure, frames_per_batch=frames_per_batch
+        )
     return estimator.estimate_weight(
         TargetState(Temperature_K, energy_function), parameters=ffparams, direct=True
     )
@@ -242,10 +257,16 @@ def loss_thermodynamicperturbation(
     pressure: float = 1.0,
     losstype_distribfn: str = "wrightfactor",
     charge_penalty: Optional[dict] = None,
+    frames_per_batch: Optional[int] = None,
 ):
     """
     Reweighted deviation of the predicted thermodynamic targets from their
     reference values.
+
+    ``frames_per_batch`` evaluates the energies of the frames that many at a
+    time, which bounds the memory of the derivative; None (the default)
+    evaluates all frames at once. The trainer passes it for AMOEBA force
+    fields. ``charge_penalty`` applies to fixed-charge force fields only.
 
     Returns
     -------
@@ -256,7 +277,8 @@ def loss_thermodynamicperturbation(
 
     ens = "npt" if ensemble in _NPT_ENSEMBLES else ensemble
     weight, utarget = _mbar_weights(
-        ffparams, efunc, cov_map, rc, ens, Temperature_K, estimator, pressure
+        ffparams, efunc, cov_map, rc, ens, Temperature_K, estimator, pressure,
+        frames_per_batch=frames_per_batch,
     )
 
     process = psutil.Process(os.getpid())
