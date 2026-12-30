@@ -84,7 +84,7 @@ moves the minor number.
 - The Crafter uses the geometry Gaussian optimized when `geoopt.software` is
   `g16`. It kept the input geometry with the optimized energy, so partial
   charges and QM dihedral scans started from the structure before the
-  optimization. **Charges of such force fields change.** Conformers that reused
+  optimization. **Charges of such force fields can change.** Conformers that reused
   the result of a similar one, and `software: psi4`, were right.
 - `DihedralCalculator.do_ffscan` with `ini_geom="FF"` scans every dihedral at
   the angles of its own QM scan. With `angles="QM"` or `None`, one call over

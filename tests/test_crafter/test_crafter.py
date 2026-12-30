@@ -210,7 +210,9 @@ def test_g16_optstructure_is_the_optimized_geometry(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "opt.log").write_text(G16_OPT_LOG)
     g16 = tmp_path / "g16"
-    g16.write_text(f"#!/bin/sh\necho run >> {tmp_path}/runs\ncat {tmp_path}/opt.log\n")
+    g16.write_text(
+        f'#!/bin/sh\necho run >> "{tmp_path}/runs"\ncat "{tmp_path}/opt.log"\n'
+    )
     g16.chmod(0o755)
     monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
 
