@@ -103,7 +103,7 @@ trainer = DistanceTrainer(
 | `relax_steps` | int | `20` | The force-field geometries are relaxed again every `relax_steps` epochs |
 | `opt_fftypes` | list | charge, sigma, epsilon of `NonbondedForce` | Parameters to optimize. `VirtualSite/...` weights can be added for a force field with virtual sites |
 | `lr` | float or list | `0.01` | Learning rate |
-| `clip` | float or list | `0.1` | Largest update per step. `lr` and `clip` are either both numbers or both lists with one value per entry of `opt_fftypes` |
+| `clip` | float or list | `0.1` | Largest update per step. `lr` and `clip` each take one number or a list with one value per entry of `opt_fftypes` |
 | `optimizer_algo` | str | `"adam"` | optax optimizer |
 | `label` | str | names and counts joined, e.g. `SN1_Li1` | Prefix of the output files |
 | `param_floors` | dict | LJ floors | Lower bounds, as in {doc}`thermodyn_perturb` |
