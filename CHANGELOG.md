@@ -72,6 +72,11 @@ moves the minor number.
 
 ### Fixed
 
+- `ThermodynamicTrainer` evaluates the energy in the same way after a restart
+  and for a list of sampling blocks as for a single block, without `jax.jit`
+  around the potential. On a GPU the jitted energies scattered by about
+  1.4 kJ/mol per frame against the plain ones and against OpenMM, and a
+  restarted run had fewer effective samples than before the restart.
 - Virtual-site weights are no longer exchanged between molecules when the
   force field is written back to XML. DMFF kept them in the order in which the
   molecules first appear in the box, iMolCRAFT writes them in the order of the
