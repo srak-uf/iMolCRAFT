@@ -54,7 +54,10 @@ The data file is written for an input script with `units real`,
 `atom_style full`, `bond_style harmonic`, `angle_style harmonic`,
 `dihedral_style fourier` and `improper_style cvff`. The pair style,
 `special_bonds` (the exclusions and the 1-4 scaling of the force field) and
-kspace are not part of a data file and are left to the input script.
+kspace are not part of a data file and are left to the input script. The
+file holds one epsilon and sigma per atom type, which OpenMM combines by the
+Lorentz-Berthelot rules, so the input script also needs
+`pair_modify mix arithmetic`; the LAMMPS default is `geometric`.
 
 Terms with equal parameters share one atom / bond / angle / dihedral / improper
 type, and atom types are also split by molecular species. Molecule IDs are the
