@@ -696,8 +696,7 @@ class SumTrainer(BaseTrainer):
         self.label = f"{self.trainer1.label}_{self.trainer2.label}"
 
         if restart_xml is None:
-            # what the trainers use now, which may have come from a restart_xml
-            self.ffxml = merge_xml([trainer1.ffxml, trainer2.ffxml], f"{self.label}.xml")
+            self.ffxml = merge_xml(self.ffxml_list, f"{self.label}.xml")
         else:
             # not merged as well: that would overwrite a restart file of this name
             print(f"Restarting training from {restart_xml}...")
@@ -918,7 +917,7 @@ class SumTrainer(BaseTrainer):
             Force field XML to take everything from that is not a parameter,
             instead of the force field saved in the checkpoint. The parameters
             are those of the checkpoint. Which atoms are equivalent is then
-            found from the charges of this file, else taken from the trainers.
+            found from the charges of this file, else taken from the checkpoint.
 
         Returns
         -------
@@ -958,8 +957,11 @@ class SumTrainer(BaseTrainer):
         )
 
         if own_xml:
-            # not found again from the trained charges, which may have come close
-            trainer.rescharges = copy.deepcopy(trainer1.rescharges + trainer2.rescharges)
+            # not found again from the trained charges, which may have come close;
+            # older checkpoints do not have them, but the trainers do
+            trainer.rescharges = dump_dict.get("rescharges") or copy.deepcopy(
+                trainer1.rescharges + trainer2.rescharges
+            )
         trainer.ffparams = dump_dict["ffparams"]
         trainer.opt_state = dump_dict["opt_state"]
         trainer._sync_force_field()
@@ -991,6 +993,7 @@ class SumTrainer(BaseTrainer):
                     "ffparams": self.ffparams,
                     "opt_state": self.opt_state,
                     "ffinfo": self.ff.ffinfo,
+                    "rescharges": self.rescharges,
                     "epoch": self._epoch,
                     "losses": self.losses,
                     "epochs": self.epochs,
