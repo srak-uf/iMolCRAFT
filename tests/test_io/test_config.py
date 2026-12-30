@@ -46,6 +46,12 @@ def test_known_keys_raise_no_warning():
         config.warn_unknown_keys({"type": "resp"}, ("type", "software"), "a section")
 
 
+def test_a_section_that_is_not_a_mapping_has_no_key_to_check():
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        config.warn_unknown_keys(["type", {}], ("type",), "a section")
+
+
 @pytest.mark.parametrize("kind", config.TEMPLATES)
 def test_a_template_is_a_yaml_mapping(kind):
     assert isinstance(yaml.safe_load(config.template(kind)), dict)

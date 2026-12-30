@@ -48,13 +48,15 @@ DEFAULT_SCALAR_METRIC = "relerr"
 #: Sections of the YAML file.
 YAML_SECTIONS = ("sampling", "targets", "validation")
 
-#: Keys of the sampling section: what the trainer reads itself, and the
-#: settings of the MD.
-SAMPLING_KEYS = ("init_structure", "neff") + tuple(MDCalculator.SETTINGS)
-
 #: MD settings the trainer takes as arguments of its own, overriding whatever
 #: a sampling block says.
 TRAINER_ARGUMENTS = ("device", "md_log", "md_logfile")
+
+#: Keys of the sampling section: what the trainer reads itself, and the
+#: settings of the MD it does not take as arguments.
+SAMPLING_KEYS = ("init_structure", "neff") + tuple(
+    name for name in MDCalculator.SETTINGS if name not in TRAINER_ARGUMENTS
+)
 
 
 def parser_dmffyaml(yaml_file):
@@ -102,8 +104,12 @@ def parser_dmffyaml(yaml_file):
         if key not in data["sampling"]:
             data["sampling"][key] = default_params["sampling"][key]
 
-    warn_unknown_keys(data["sampling"], SAMPLING_KEYS, "the sampling section")
     overridden = sorted(set(data["sampling"]) & set(TRAINER_ARGUMENTS))
+    warn_unknown_keys(
+        {key: None for key in data["sampling"] if key not in overridden},
+        SAMPLING_KEYS,
+        "the sampling section",
+    )
     if overridden:
         warnings.warn(
             f"{', '.join(overridden)} in the sampling section: not read from "

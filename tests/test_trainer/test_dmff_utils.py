@@ -152,6 +152,14 @@ def test_parser_dmffyaml_reports_a_setting_the_trainer_takes_as_an_argument(tmp_
         dmff_utils.parser_dmffyaml(yml)
 
 
+def test_parser_dmffyaml_does_not_suggest_an_argument_of_the_trainer(tmp_path):
+    """Writing device instead of devic would have no effect either"""
+    yml = _edited_dmff_yaml(tmp_path, "    neff: 30\n", "    neff: 30\n    devic: CUDA\n")
+    with pytest.warns(UserWarning, match="'devic'") as record:
+        dmff_utils.parser_dmffyaml(yml)
+    assert not any("'device'" in str(w.message) for w in record)
+
+
 def test_parser_dmffyaml_requires_the_weight_of_a_distribution(tmp_path):
     """Reported when the file is parsed rather than when the trainer is set up"""
     yml = _edited_dmff_yaml(
@@ -184,9 +192,7 @@ def test_the_trainer_template_is_parsed_without_a_warning(tmp_path):
 def test_the_trainer_template_lists_every_sampling_key_with_its_default(tmp_path):
     """The template cannot fall behind the settings of the MD calculators"""
     sampling = yaml.safe_load(template("trainer"))["sampling"]
-    assert set(sampling) == (
-        set(dmff_utils.SAMPLING_KEYS) - set(dmff_utils.TRAINER_ARGUMENTS)
-    )
+    assert set(sampling) == set(dmff_utils.SAMPLING_KEYS)
 
     # what a key takes when left out: the default of the parser where it has
     # one, that of the calculator otherwise

@@ -283,6 +283,8 @@ def test_from_yaml_reports_a_level_of_theory_outside_charge_params(tmp_path):
     ("  software: psi4\ncharge:", "  software: psi4\n  opt: maxcycle=256\ncharge:",
      r"the geoopt section \(software psi4\).*'opt'"),
     ("  type: crystal\n", "  type: cristal\n", "structure.type is 'cristal'"),
+    # not hashable, which made the check itself fail
+    ("  type: crystal\n", "  type: [crystal]\n", r"structure.type is \['crystal'\]"),
 ])
 def test_from_yaml_reports_an_unknown_key(tmp_path, old, new, message):
     with pytest.warns(UserWarning, match=message):
@@ -359,3 +361,19 @@ def test_the_crafter_template_is_read_without_a_warning(tmp_path):
         warnings.simplefilter("error", UserWarning)
         crafter = Crafter(str(tmp_path / "craft_params.yml"))
     assert crafter.structure["type"] == "crystal"
+
+
+def test_the_liquid_block_of_the_crafter_template_is_read_without_a_warning(tmp_path):
+    """It replaces the crystal section, as the template says"""
+    text = template("crafter")
+    head = text[:text.index("# A crystal")]
+    block = text[text.index("# structure:\n"):]
+    liquid = "".join(line.removeprefix("# ") for line in block.splitlines(True))
+    (tmp_path / "craft_params.yml").write_text(head + liquid)
+    for name in ("Li.pdb", "BF4.pdb", "SL.pdb"):
+        (tmp_path / name).touch()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        crafter = Crafter(str(tmp_path / "craft_params.yml"))
+    assert crafter.structure["type"] == "liquid"
+    assert len(crafter.structure["molecules"]) == 3

@@ -286,7 +286,8 @@ class Crafter:
         warn_unknown_keys(charge, CHARGE_KEYS, "the charge section")
         warn_unknown_keys(forcefield, FORCEFIELD_KEYS, "the forcefield section")
         structure_type = structure.get("type")
-        if structure_type in STRUCTURE_KEYS:
+        # a list of the names, so that a type that cannot be hashed is reported too
+        if structure_type in list(STRUCTURE_KEYS):
             warn_unknown_keys(
                 structure,
                 STRUCTURE_KEYS[structure_type],

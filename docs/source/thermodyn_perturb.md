@@ -653,7 +653,7 @@ A key it does not know is reported with a warning, together with the key that
 was probably meant, in the `sampling` section, in every target and validation
 block and at the top level of the file:
 
-    UserWarning: Unknown in the sampling section and ignored: 'temprature_K' (did you mean 'temperature_K'?).
+    UserWarning: Unknown keys in the sampling section: 'temprature_K' (did you mean 'temperature_K'?).
 
 `device`, `md_log` and `md_logfile` are reported as well when they appear in
 the `sampling` section: the trainer takes them as arguments and does not read

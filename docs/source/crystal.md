@@ -73,7 +73,7 @@ Relative paths in `structure` are resolved against the directory of the YAML fil
 A key inside a section that nothing reads is reported with a warning when the file is loaded, together with the key that was probably meant:
 
 ```text
-UserWarning: Unknown in the forcefield section and ignored: 'charge_scale_ions' (did you mean 'charge_scale_ion'?).
+UserWarning: Unknown keys in the forcefield section: 'charge_scale_ions' (did you mean 'charge_scale_ion'?).
 ```
 
 The `geoopt` section is exempt with `software: g16`, where any other key is handed to Gaussian. A `structure.type` other than `crystal` or `liquid` is reported the same way.

@@ -34,28 +34,30 @@ def warn_unknown_keys(given, known, where):
 
     Parameters
     ----------
-    given : iterable
-        Keys found in the section.
+    given : dict
+        The section as read. Anything else has no key to check and is left to
+        whoever uses it.
     known : iterable of str
         Keys the section may carry.
     where : str
         The section as the message should name it, e.g.
         ``"the sampling section"``.
     """
+    if not isinstance(given, dict):
+        return
     known = sorted(known)
     unknown = sorted(str(key) for key in set(given) - set(known))
     if not unknown:
         return
 
-    described = []
-    for key in unknown:
-        close = difflib.get_close_matches(key, known, n=1)
-        described.append(
-            f"{key!r} (did you mean {close[0]!r}?)" if close else repr(key)
-        )
-    message = f"Unknown in {where} and ignored: {', '.join(described)}."
+    guesses = {key: difflib.get_close_matches(key, known, n=1) for key in unknown}
+    described = [
+        f"{key!r} (did you mean {close[0]!r}?)" if close else repr(key)
+        for key, close in guesses.items()
+    ]
+    message = f"Unknown keys in {where}: {', '.join(described)}."
     # the whole list only when a guess is missing, where it is the one hint left
-    if any("did you mean" not in entry for entry in described):
+    if not all(guesses.values()):
         message += f" Valid keys are: {', '.join(known)}."
     warnings.warn(message, stacklevel=2)
 
