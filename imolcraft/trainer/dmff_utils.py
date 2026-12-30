@@ -825,12 +825,26 @@ def regroup_charges(ff, rescharges):
     which is right for the force field a training starts from. During the training
     two groups of one atom type can come close and would then become one for good,
     so a restart has to keep the groups it had.
+
+    A force field they do not fit, with other atoms in their places or different
+    charges within a group, is grouped by its own charges.
     """
-    charges = [
-        float(atom["charge"])
-        for residue in ff.ffinfo["Residues"]
-        for atom in residue["particles"]
-    ]
+    residues = ff.ffinfo["Residues"]
+    fits = len(residues) == len(rescharges)
+    for residue, groups in zip(residues, rescharges):
+        atoms = residue["particles"]
+        members = [(t, g["index"]) for t in groups for g in groups[t].values()]
+        fits = fits and sum(len(index) for _, index in members) == len(atoms)
+        fits = fits and all(
+            atoms[i]["type"] == t
+            and np.isclose(float(atoms[index[0]]["charge"]), float(atoms[i]["charge"]), atol=1e-3)
+            for t, index in members
+            for i in index
+        )
+    if not fits:
+        print("The groups of equivalent atoms do not fit the force field; using its charges")
+        return get_rescharges_from_residues(ff)
+    charges = [float(atom["charge"]) for residue in residues for atom in residue["particles"]]
     return update_rescharges_from_params(
         copy.deepcopy(rescharges), {"NonbondedForce": {"charge": charges}}
     )

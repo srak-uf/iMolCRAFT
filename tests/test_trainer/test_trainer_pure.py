@@ -1,5 +1,6 @@
 """Regression tests for trainer parts needing no external program or long MD"""
 import os
+import re
 
 import jax.numpy as jnp
 import numpy as np
@@ -2684,3 +2685,34 @@ def test_restarts_keep_groups_of_atoms_whose_charges_came_close(
         np.testing.assert_allclose(_charge(leaf)[[0, 4]], [0.05, 0.0505], atol=1e-7)
     np.testing.assert_allclose(
         _joint_xml(restored)["NonbondedForce"]["charge"], _charge(joint), atol=1e-7)
+
+
+@pytest.mark.parametrize("change", ["order", "charges"])
+def test_groups_that_do_not_fit_a_force_field_are_not_forced_on_it(
+    sum_trainer_env, tmp_path, change
+):
+    """A restart_xml may list the atoms differently or part equivalent ones"""
+    from dmff import Hamiltonian
+    from imolcraft.trainer.base import SumTrainer
+
+    options = {"opt_fftypes": ["NonbondedForce/charge"]}
+    make = lambda: (sum_trainer_env("t1"), sum_trainer_env("t2"))
+    with open(SumTrainer(*make(), **options).ffxml) as handle:
+        lines = handle.readlines()
+    first = {name: next(i for i, line in enumerate(lines) if f'name="{name}"' in line)
+             for name in ("C1", "H1")}
+    if change == "order":
+        lines[first["C1"]], lines[first["H1"]] = lines[first["H1"]], lines[first["C1"]]
+        at = first["H1"]
+    else:
+        at = first["C1"]
+    lines[at] = re.sub(r'charge="[^"]+"', 'charge="0.25"', lines[at])
+    (tmp_path / "edited.xml").write_text("".join(lines))
+    given = [float(atom["charge"]) for residue in Hamiltonian("edited.xml").ffinfo["Residues"]
+             for atom in residue["particles"]]
+    assert given.count(0.25) == 1
+
+    trainer = SumTrainer(*make(), restart_xml="edited.xml", **options)
+    np.testing.assert_allclose(_charge(trainer), given, atol=1e-7)
+    np.testing.assert_allclose(
+        _joint_xml(trainer)["NonbondedForce"]["charge"], given, atol=1e-7)
