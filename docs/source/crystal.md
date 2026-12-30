@@ -76,7 +76,15 @@ A key inside a section that nothing reads is reported with a warning when the fi
 UserWarning: Unknown keys in the forcefield section: 'charge_scale_ions' (did you mean 'charge_scale_ion'?).
 ```
 
-The `geoopt` section is exempt with `software: g16`, where any other key is handed to Gaussian. A `structure.type` other than `crystal` or `liquid` is reported the same way.
+The `geoopt` section is exempt with `software: g16`, where any other key is handed to Gaussian.
+
+A value no step can work with is refused when the file is loaded, before any QM calculation starts. An unknown `software`, `charge.type`, `fftype`, `iontype` or `structure.type`, `am1bcc` together with `software: psi4`, a charge scale that is not a number and a `repeat` that is not three positive integers raise a `ValueError` naming the key and the values it takes:
+
+```text
+ValueError: charge.software is 'gaussian'; valid values are 'g16', 'psi4'.
+```
+
+`fftype` and `cif` are required, since `build()` reads them; a file without one raises a `KeyError`. A key of `geoopt` or `charge` that is left out is not asked for: `charge.type` and `charge.software` have defaults (`resp`, `g16`), and `geoopt.software` is missed by `prep()` only when it optimizes. A section that is not a mapping (left empty, say, for `prep(do_opt=False)`) is not looked into.
 
 A commented template of the file is printed by
 

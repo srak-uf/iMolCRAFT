@@ -133,6 +133,8 @@ LAMMPS is not installed by `env.yml`. See {doc}`exporter` for details.
 
 Only these four combinations are implemented. With the defaults (`cell` / `density`) `density_kgm3` is required.
 
+The section is checked when the file is loaded, before any QM calculation starts: any other pair of `fixed_property` and `priority_property`, a `nmols` that is not one positive integer per entry of `molecules`, a `cell_A` that is not three positive lengths and a `density_kgm3` that is not a positive number raise a `ValueError`, and a key the pair needs but the file lacks (`cell_A`, `density_kgm3`, besides `molecules` and `nmols`) a `KeyError`. See {doc}`crystal` for the checks of the other sections.
+
 ## Usage Example: Liquid System to MD Simulation
 
 ### Step 1: Prepare the configuration file and the molecules
