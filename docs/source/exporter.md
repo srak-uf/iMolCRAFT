@@ -74,7 +74,8 @@ These systems are refused with a `NotImplementedError`:
   and `rigidWater=False`),
 - nonbonded exceptions between atoms more than three bonds apart,
 - nonbonded exceptions that one `special_bonds` setting cannot reproduce, such
-  as a 1-4 scaling that differs from pair to pair.
+  as a 1-4 scaling that differs from pair to pair or lies outside the range
+  from 0 to 1.
 
 ## Example
 
