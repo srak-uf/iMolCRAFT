@@ -6,6 +6,11 @@ on:
         - dev
         - main
     types: [opened, reopened, synchronize]
+    # No test reads these. A pull request that changes anything else as well
+    # still runs everything.
+    paths-ignore:
+        - "docs/**"
+        - "*.md"
   # A pull request reads its own caches and those of its base and the default
   # branch, so the environment has to be built once on one of these. The
   # schedule does it for the new key of every week (Monday, UTC). GitHub only
