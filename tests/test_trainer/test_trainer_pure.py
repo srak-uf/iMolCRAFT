@@ -2229,6 +2229,61 @@ def test_a_checkpoint_written_before_the_choice_restores_as_openmm(
     assert restored.md_calculators[0].backend.pressure_bar == 1.0
 
 
+# ------------------------------------------- virtual-site weights and the XML
+def test_vsite_weights_go_back_to_the_molecule_they_came_from(tmp_path):
+    """
+    The XML lists BF4- first, the box sulfolane: writing parameters nobody has
+    changed back into the force field must leave its weights as they are.
+    """
+    pytest.importorskip("dmff")
+    from dmff import Hamiltonian
+    from openmm import app
+
+    data = os.path.join(TESTS, "data")
+
+    def weights(ff):
+        return {
+            (residue["name"], site["siteName"]): (
+                float(site["weight1"]), float(site["weight2"])
+            )
+            for residue in ff.ffinfo["Residues"] for site in residue["vsites"]
+        }
+
+    ffxml = os.path.join(data, "vsite_mix_sl_bf4.xml")
+    ff = Hamiltonian(ffxml)
+    ff.createPotential(app.PDBFile(os.path.join(data, "vsite_mix_block.pdb")).topology)
+    ff = dmff_utils.update_ffinfo_from_params(ff, ff.getParameters().parameters)
+    ff.renderXML(str(tmp_path / "written.xml"))
+
+    expected = weights(Hamiltonian(ffxml))
+    written = weights(Hamiltonian(str(tmp_path / "written.xml")))
+    assert len(set(expected.values())) == 2
+    assert written.keys() == expected.keys()
+    for site, values in expected.items():
+        assert written[site] == pytest.approx(values), site
+
+
+def test_sum_trainer_keeps_the_virtual_site_weights(thermo_trainer_env):
+    import jax
+    from imolcraft.trainer.base import SumTrainer
+
+    first, second = (
+        thermo_trainer_env([_sampling_block()], ffxml=VSITE_FFXML, label=label)
+        for label in ("a", "b")
+    )
+    joint = SumTrainer(first, second, opt_fftypes=["VirtualSite/vsite_w2_type_2"])
+    assert jax.tree_util.tree_structure(joint.ffparams) == (
+        jax.tree_util.tree_structure(joint.ffparams_mapping)
+    )
+    np.testing.assert_allclose(
+        joint.ffparams["VirtualSite"]["vsite_w2_type_2"],
+        np.concatenate([
+            trainer.ffparams["VirtualSite"]["vsite_w2_type_2"]
+            for trainer in (first, second)
+        ]),
+    )
+
+
 # ---------------------------------- GROMACS trajectories before the reweighting
 def _two_molecule_pdb(path, cell):
     """Two copies of the test molecule, 0.6 nm apart, in the given cell (nm)"""
