@@ -226,11 +226,18 @@ class _ScanTrainerMixin:
         return path
 
     def _push_params_to_ff(self) -> None:
-        """Write the optimized parameters back into the Hamiltonian."""
+        """
+        Write the optimized parameters back into the Hamiltonian.
+
+        Equivalent atoms get their mean charge there, and ``ffparams`` takes
+        the same means, as in the ThermodynamicTrainer. Otherwise the next
+        loss would be measured with charges that no XML file holds.
+        """
         self.ff = update_ffinfo_from_params(self.ff, self.ffparams)
         self.rescharges = update_rescharges_from_params(self.rescharges, self.ffparams)
         self.ff = update_ffinfo_from_rescharges(self.ff, self.rescharges)
         self.ff.getParameters().parameters = _ffparams_without_charge(self.ffparams)
+        self.ffparams = get_chgparams_from_rescharges(self.ffparams, self.rescharges)
 
 
 class DistanceTrainer(_ScanTrainerMixin, BaseTrainer):

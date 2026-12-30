@@ -453,6 +453,41 @@ def test_loop_xml_filenames_carry_the_label():
         assert "loop-" not in after_step, cls.__name__
 
 
+def test_scan_trainers_keep_the_mean_charge_of_equivalent_atoms(sum_trainer_env):
+    """
+    The XML files carry the mean charge of equivalent atoms. The parameters
+    used to keep one charge per atom, so the next loss was measured with a
+    force field no file held.
+    """
+    import openmm.app as app
+
+    from imolcraft.trainer.trainer import _ScanTrainerMixin
+
+    base = type(sum_trainer_env("probe"))
+
+    class ScanDummy(_ScanTrainerMixin, base):
+        pass
+
+    trainer = sum_trainer_env("scan")
+    trainer.__class__ = ScanDummy
+    charges = trainer.ffparams["NonbondedForce"]["charge"]
+    # the two carbons (atoms 0 and 4) are equivalent; move one of them
+    trainer.ffparams["NonbondedForce"]["charge"] = charges.at[0].add(0.02)
+    total = float(trainer.ffparams["NonbondedForce"]["charge"].sum())
+
+    trainer._push_params_to_ff()
+
+    after = trainer.ffparams["NonbondedForce"]["charge"]
+    assert float(after[0]) == pytest.approx(float(charges[0]) + 0.01, abs=1e-7)
+    assert float(after[4]) == pytest.approx(float(after[0]), abs=1e-7)
+    assert float(after.sum()) == pytest.approx(total, abs=1e-6)
+
+    trainer.ff.renderXML("scan.xml")
+    (template,) = app.ForceField("scan.xml")._templates.values()
+    in_xml = [atom.parameters["charge"] for atom in template.atoms]
+    assert in_xml == pytest.approx([float(q) for q in after], abs=1e-6)
+
+
 def _decreasing_loss_trainer_cls(losses):
     """Sub-trainer that returns the given loss sequence in order"""
     import jax

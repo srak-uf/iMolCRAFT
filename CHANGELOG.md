@@ -90,6 +90,19 @@ fixes and backwards-compatible additions moves the patch number.
   surface as a bare `KeyError` once the trainer was set up.
 - `Crafter` names the sections its YAML file lacks instead of raising a bare
   `KeyError` for the first of them.
+- **`DihedralTrainer` and `DistanceTrainer` fit the force field they write.**
+  The XML files of a trainer carry the mean charge of equivalent atoms (same
+  atom type and same initial charge). The `ThermodynamicTrainer` puts these
+  means back into its parameters after every step; the two scan trainers did
+  not, so each atom kept its own charge there and the loss was measured with
+  charges that `{label}_best.xml` and `xmlfiles/loop_{label}-{epoch}.xml` do
+  not hold. They now take the means after every step as well, which leaves
+  the net charge as it is. **This changes the result of a fit that optimizes
+  `NonbondedForce/charge`** on a molecule with equivalent atoms, also as a
+  sub-trainer of a `SumTrainer`: the charges of equivalent atoms can no
+  longer drift apart. A fit of other parameters is unaffected. A checkpoint
+  of a `DihedralTrainer` written before this is restored with the charges it
+  holds, which are averaged at the end of the first step.
 
 ## [0.5.0] — 2026-12-31
 
