@@ -1,5 +1,4 @@
 import os
-import subprocess
 import tempfile
 
 import networkx as nx
@@ -17,6 +16,8 @@ from openmm.unit import (
     picosecond,
     picoseconds,
 )
+
+from imolcraft.external import run_shell
 
 #: Default Gaussian settings of a relaxed distance scan.
 _DEFAULT_QMPARAMS = {
@@ -199,7 +200,7 @@ class DistanceCalculator:
                 comfile = os.path.join(self.directory, f"{label}.com")
                 logfile = os.path.join(self.directory, f"{label}.log")
                 cmd = f"g16 < {comfile}  > {logfile}"
-                output = subprocess.getoutput(cmd)
+                output = run_shell(cmd)
                 print(f"g16distance -- {g16.label}")
                 print(cmd)
                 print(output)

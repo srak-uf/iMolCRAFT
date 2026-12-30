@@ -1,6 +1,5 @@
 import copy
 import os
-import subprocess
 import tempfile
 
 from ase.calculators.gaussian import Gaussian
@@ -20,6 +19,7 @@ from openff.toolkit import Quantity
 from openff.toolkit.topology import Molecule
 from rdkit import Chem
 
+from imolcraft.external import run_shell
 from imolcraft.io.mol2 import read_mol2, write_mol2
 from imolcraft.io.rdkit import atoms2rdkit
 
@@ -153,7 +153,7 @@ class ChargeCalculator:
                 f"-c bcc -nc {self.charge} -pf y -dr no"
             )
             print(cmd_antech)
-            print(subprocess.getoutput(cmd_antech))
+            print(run_shell(cmd_antech))
 
         self.mol2file = output_mol2
         return _charges_from_mol2(self.mol2file)
@@ -172,7 +172,7 @@ class ChargeCalculator:
         logfile = os.path.join(self.directory, f"{self.label}_resp.log")
         cmd = f"g16 < {comfile}  > {logfile}"
         print(cmd)
-        _ = subprocess.getoutput(cmd)
+        run_shell(cmd)
         return g16calculator.label
 
     def _get_resp(self):
@@ -188,9 +188,10 @@ class ChargeCalculator:
         )
         print(cmd_antech)
 
-        # antechamber occasionally fails to produce the mol2, so retry
+        # antechamber occasionally fails to produce the mol2, so retry: the
+        # run is judged by that file and not by its exit code
         for _ in range(_ANTECHAMBER_ATTEMPTS):
-            output = subprocess.getoutput(cmd_antech)
+            output = run_shell(cmd_antech, check=False)
             if os.path.exists(output_mol2):
                 print(output)
                 self.mol2file = output_mol2

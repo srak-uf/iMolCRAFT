@@ -6,6 +6,8 @@ from ase.calculators.calculator import Calculator, all_changes
 from ase.calculators.singlepoint import SinglePointCalculator
 from ase.io import write
 
+from imolcraft.external import run_shell
+
 #: Psi4 input template. ``task`` is the driver call, which differs between a
 #: geometry optimization and a single point.
 _PSI4_INPUT_TEMPLATE = """
@@ -79,9 +81,7 @@ class Psi4GeoOptimizer(Calculator):
         self.generate_input(inputfile)
 
         print(f"psi4 {inputfile}  {outputfile}")
-        os_value = os.system(f"psi4 {inputfile}  {outputfile}")
-        if os_value != 0:
-            raise RuntimeError(f"Psi4 optimization failed with exit code {os_value}")
+        run_shell(f"psi4 {inputfile}  {outputfile}")
 
         _clean_psi4output(outputfile)
         data = cclib.ccopen(outputfile).parse()
