@@ -6,17 +6,50 @@ on:
         - dev
         - main
     types: [opened, reopened, synchronize]
+  # A pull request can only read the caches of its base branch, so the
+  # environment has to be built once on dev for the others to find it.
+  push:
+    branches:
+        - dev
   workflow_dispatch:
 
-jobs:
-  pytest:
-    runs-on: ubuntu-latest
+# A newer push makes the run of the previous one pointless
+concurrency:
+  group: pytest-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+jobs:
+  env:
+    runs-on: ubuntu-latest
+    outputs:
+      key: ${{ steps.key.outputs.key }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Install Python
+      # env.yml installs three packages from the tip of a branch and leaves
+      # most versions open. The commits are part of the key, so a push to DMFF
+      # is tested right away, and the week makes the rest at most 7 days old.
+      - name: Compute the cache key
+        id: key
+        run: |
+          set -euo pipefail
+          tips=$(for repo in jax-md/jax-md srak-uf/DMFF srak-uf/openff-recharge; do
+            git ls-remote "https://github.com/$repo.git" HEAD
+          done)
+          hash=$( { cat env.yml; echo "$tips"; date -u +%G-%V; } | sha256sum | cut -c1-24)
+          echo "key=imc-cpu-${{ runner.os }}-$hash" >> "$GITHUB_OUTPUT"
+
+      - name: Look for the environment
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: /home/runner/miniconda3/envs/imc_cpu
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+
+      - name: Build the environment
+        if: steps.cache.outputs.cache-hit != 'true'
         uses: conda-incubator/setup-miniconda@v3
         with:
           activate-environment: imc_cpu
@@ -25,16 +58,43 @@ jobs:
           channels: conda-forge
           environment-file: env.yml
           auto-activate-base: false
-      
+
+      - name: Save the environment
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /home/runner/miniconda3/envs/imc_cpu
+          key: ${{ steps.key.outputs.key }}
+
+  pytest:
+    needs: env
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [analyzer, calculator, crafter, io, trainer]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Install conda
+        uses: conda-incubator/setup-miniconda@v3
+        with:
+          activate-environment: imc_cpu
+          auto-activate-base: false
+
+      - name: Restore the environment
+        uses: actions/cache/restore@v4
+        with:
+          path: /home/runner/miniconda3/envs/imc_cpu
+          key: ${{ needs.env.outputs.key }}
+          fail-on-cache-miss: true
+
       - name: Install iMolCRAFT
         shell: bash -el {0}
         run: pip install '.[test]'
 
       - name: Run tests
         shell: bash -el {0}
-        run: |
-          pytest tests/test_analyzer -m "not g16"
-          pytest tests/test_calculator -m "not g16"
-          pytest tests/test_crafter -m "not g16"
-          pytest tests/test_io -m "not g16"
-          pytest tests/test_trainer -m "not g16"
+        run: pytest tests/test_${{ matrix.suite }} -m "not g16" --durations=10
