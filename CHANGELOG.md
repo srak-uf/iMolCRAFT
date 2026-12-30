@@ -141,6 +141,12 @@ moves the minor number.
   outside `opt_fftypes` differentiate into NaN or Inf (e.g. the zero-epsilon
   Lennard-Jones type of a virtual site); those entries are set to zero and the
   step uses the real gradient.
+- A step whose loss or gradients stay NaN or Inf perturbs the parameters at
+  random, as documented. The values of the parameters themselves were used as
+  gradients, so every such step moved each optimized parameter by about `lr`
+  towards zero. The perturbation is now drawn anew every epoch; it was the same
+  each time, which alone would add up to a steady drift. Runs without the
+  "Skipping this step" warning are not affected.
 - `zeropoint="auto"`, the default of `loss_energy` and `mse_energy`, removes the
   mean deviation between the force field and the QM energies as documented. It
   left the offset in place and only scaled the residuals by `1 - 1/N`, so

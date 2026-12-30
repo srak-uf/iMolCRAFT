@@ -25,7 +25,7 @@ import matplotlib.pyplot as plt
 from matplotlib.ticker import MaxNLocator
 
 
-#: Relative size of the random nudge applied when the loss turns NaN or Inf.
+#: Size of the random gradients used when the loss turns NaN or Inf.
 _NAN_RECOVERY_SCALE = 0.0001
 
 #: Lower bounds per ``Force/parameter`` name (DMFF units: nm, kJ/mol); a
@@ -100,15 +100,20 @@ def tree_is_finite(tree) -> bool:
     return all(bool(jnp.all(jnp.isfinite(leaf))) for leaf in leaves)
 
 
-def _nan_recovery_gradients(ffparams):
+def _nan_recovery_gradients(ffparams, epoch):
     """
-    Replace the gradients by a small random nudge, so that a step whose loss
-    or gradients came out NaN or Inf moves on from a different point.
+    Small random gradients, so that a step whose loss or gradients came out NaN
+    or Inf moves on from a different point.
+
+    They are drawn anew every epoch. Adam scales a gradient of any size to a
+    step of about lr, so the same draw again and again would push the
+    parameters steadily in one direction.
     """
-    return jax.tree_util.tree_map(
-        lambda x: x
-        + _NAN_RECOVERY_SCALE * jax.random.normal(jax.random.PRNGKey(1), shape=x.shape),
-        ffparams,
+    leaves, treedef = jax.tree_util.tree_flatten(ffparams)
+    keys = jax.random.split(jax.random.PRNGKey(epoch), len(leaves))
+    return treedef.unflatten(
+        _NAN_RECOVERY_SCALE * jax.random.normal(key, shape=x.shape)
+        for key, x in zip(keys, leaves, strict=True)
     )
 
 
@@ -158,7 +163,7 @@ def _zero_nonfinite_entries(grads, leaves: List[Tuple[str, ...]]):
     return jax.tree_util.tree_map_with_path(clean, grads)
 
 
-def _guard_gradients(loss, grads, ffparams, opt_fftypes):
+def _guard_gradients(loss, grads, ffparams, opt_fftypes, epoch):
     """
     The gradients to step with.
 
@@ -173,7 +178,7 @@ def _guard_gradients(loss, grads, ffparams, opt_fftypes):
         _is_optimized(keys, opt_fftypes) for keys in nonfinite
     ):
         print("Warning: Loss or gradients are NaN or Inf. Skipping this step.")
-        return _nan_recovery_gradients(ffparams)
+        return _nan_recovery_gradients(ffparams, epoch)
     if not nonfinite:
         return grads
     names = ", ".join("/".join(keys) for keys in nonfinite)
@@ -544,10 +549,14 @@ class BaseTrainer:
         self.loss, grads = self.get_loss_gradients()
         _print_memory("grad obtained....")
         self.loss, grads = self._retry_invalid_loss(self.loss, grads)
-        grads = _guard_gradients(self.loss, grads, self.ffparams, self.opt_fftypes)
+        grads = _guard_gradients(
+            self.loss, grads, self.ffparams, self.opt_fftypes, self._epoch
+        )
         grads = self._do_modify("after_grad", grads)
         # a NaN out of the hook would stay in the optimizer state for good
-        grads = _guard_gradients(0.0, grads, self.ffparams, self.opt_fftypes)
+        grads = _guard_gradients(
+            0.0, grads, self.ffparams, self.opt_fftypes, self._epoch
+        )
         _print_memory("grad modify....")
         updates, self.opt_state = self.optimizer.update(grads, self.opt_state)
         self._apply_update(updates)
@@ -775,7 +784,9 @@ class SumTrainer(BaseTrainer):
         print(f"{name}: {loss}")
         loss, grads = trainer._retry_invalid_loss(loss, grads)
         trainer.loss = loss
-        grads = _guard_gradients(loss, grads, trainer.ffparams, self._stepped_fftypes)
+        grads = _guard_gradients(
+            loss, grads, trainer.ffparams, self._stepped_fftypes, trainer._epoch
+        )
         return loss, trainer._do_modify("after_grad", grads)
 
     def get_loss_gradients(self):
@@ -805,9 +816,13 @@ class SumTrainer(BaseTrainer):
         """
         self._stepped_fftypes = self.opt_fftypes
         self.loss, grads = self.get_loss_gradients()
-        grads = _guard_gradients(self.loss, grads, self.ffparams, self.opt_fftypes)
+        grads = _guard_gradients(
+            self.loss, grads, self.ffparams, self.opt_fftypes, self._epoch
+        )
         grads = self._do_modify("after_grad", grads)
-        grads = _guard_gradients(0.0, grads, self.ffparams, self.opt_fftypes)
+        grads = _guard_gradients(
+            0.0, grads, self.ffparams, self.opt_fftypes, self._epoch
+        )
         updates, self.opt_state = self.optimizer.update(grads, self.opt_state)
         self._apply_update(updates)
 
