@@ -95,8 +95,11 @@ fixes and backwards-compatible additions moves the patch number.
   starts from, and `fit()` took the snapshot after the update, so the file
   and `best_params` held the parameters one step later than `best_loss` and
   `best_epoch` say: those of `xmlfiles/epoch_{label}-{best_epoch + 1}.xml`.
-  They are now the ones of `xmlfiles/epoch_{label}-{best_epoch}.xml`. The
-  trainers fitting a scan write no such files and are corrected alike.
+  They are now the ones of `xmlfiles/epoch_{label}-{best_epoch}.xml`, or of
+  the initial force field when `best_epoch` is 0, in a run that was not
+  restarted. The trainers fitting a scan write no such files and are
+  corrected alike. As before, the file carries the mean charge of equivalent
+  atoms where `best_params` of a scan trainer holds one charge per atom.
   `best_loss` and `best_epoch` are unchanged. A checkpoint
   written before this keeps the `best_params` it holds until a smaller loss
   replaces them.
