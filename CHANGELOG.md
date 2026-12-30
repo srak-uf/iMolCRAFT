@@ -81,6 +81,15 @@ moves the minor number.
   only have their ring carbons renamed from `c3` to `c5`, with the same
   parameters; BF4, PF6, FSA, TFSA, DMC, monoglyme and succinonitrile do not
   change. `gaff-1.x` is not affected.
+- `DihedralCalculator.do_ffscan` with `ini_geom="FF"` scans every dihedral at
+  the angles of its own QM scan. With `angles="QM"` or `None`, one call over
+  several dihedrals took the angles of the first for all of them.
+  `DihedralTrainer` makes that call every `relax_steps` steps, so fits of two
+  or more dihedrals compared force field and QM energies at different angles
+  from the first rescan on. **Such fits change**, the more the further the QM
+  grids are apart. In the DMC example (9.4 degrees) the fitted curves stay
+  almost the same, while the loss no longer levels off at 0.31. Fits of a
+  single dihedral, and scans whose QM grids are the same, are not affected.
 - `ThermodynamicTrainer` rejoins the molecules of a GROMACS trajectory, virtual
   sites included, before it enters MBAR. GROMACS wraps every atom into the box
   on its own, while the OpenMM reference energy takes the 1-4 pairs and
