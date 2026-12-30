@@ -154,62 +154,77 @@ class TestDihedralTrainer:
         assert trainer.losses[-1] < trainer.losses[0], "Training did not reduce loss"
 
 
+DATA = os.path.join(os.path.dirname(__file__), "..", "data")
+#: What Crafter builds in test_crafter_builds_the_supercell_of_the_trainer_test
+SUPERCELL_PDB = os.path.join(DATA, "supercell_bonds.pdb")
+
+
+@pytest.mark.qm
+def test_crafter_builds_the_supercell_of_the_trainer_test(tmp_path, monkeypatch):
+    """Geometry optimization, RESP charges and build give the committed cell"""
+    monkeypatch.chdir(tmp_path)
+    atoms = Atoms("NCCCCNHHHH",
+                  positions=[
+                      [7.465626200000001, 6.932280800000000, 3.863675340000000],
+                      [8.141680800000000, 7.499489400000000, 3.125223730000001],
+                      [8.961653999999999, 8.221501200000001, 2.180166530000001],
+                      [9.919498800000000, 9.179346000000001, 2.846733470000001],
+                      [10.641510600000000, 9.999319200000000, 1.901676270000001],
+                      [11.208719200000001, 10.675373799999999, 1.163224660000000],
+                      [9.413715630000000, 9.759253299999999, 3.452771510000000],
+                      [10.556731660000001, 8.665000270000000, 3.383053430000000],
+                      [8.381746700000001, 8.727284370000000, 1.574128489999999],
+                      [9.475999730000000, 7.584268339999999, 1.643846570000000]
+                  ],
+                  cell=[40, 40, 40],
+                  pbc=True)
+    write("sn.cif", atoms)
+    cr = Crafter()
+    cr.params_geoopt = {}
+    cr.params_geoopt['basis'] = '6-31g'
+    cr.params_geoopt['method'] = 'hf'
+    cr.params_geoopt['software'] = 'psi4'
+    cr.params_charge = {}
+    cr.params_charge['type'] = 'resp'
+    cr.params_charge['basis'] = '6-31g'
+    cr.params_charge['method'] = 'hf'
+    cr.params_charge['software'] = 'psi4'
+    cr.params_ff = {}
+    cr.params_ff['fftype'] = 'gaff-2.11'
+    cr.structure = {}
+    cr.structure['type'] = 'crystal'
+    cr.structure['repeat'] = [1, 1, 1]
+    cr.structure['cif'] = "sn.cif"
+    cr.prep()
+    cr.build()
+
+    built, committed = PDBFile("supercell_bonds.pdb"), PDBFile(SUPERCELL_PDB)
+    assert [a.name for a in built.topology.atoms()] == [
+        a.name for a in committed.topology.atoms()
+    ]
+    assert [(a.index, b.index) for a, b in built.topology.bonds()] == [
+        (a.index, b.index) for a, b in committed.topology.bonds()
+    ]
+    assert built.getPositions(asNumpy=True)._value == pytest.approx(
+        committed.getPositions(asNumpy=True)._value
+    )
+    assert built.topology.getUnitCellDimensions() == (
+        committed.topology.getUnitCellDimensions()
+    )
+
+
 @pytest.mark.tp
 class TestThermodynamicTrainer:
-    @pytest.fixture
-    def setup(self):
-        atoms = Atoms("NCCCCNHHHH",
-                      positions=[
-                          [7.465626200000001, 6.932280800000000, 3.863675340000000],
-                          [8.141680800000000, 7.499489400000000, 3.125223730000001],
-                          [8.961653999999999, 8.221501200000001, 2.180166530000001],
-                          [9.919498800000000, 9.179346000000001, 2.846733470000001],
-                          [10.641510600000000, 9.999319200000000, 1.901676270000001],
-                          [11.208719200000001, 10.675373799999999, 1.163224660000000],
-                          [9.413715630000000, 9.759253299999999, 3.452771510000000],
-                          [10.556731660000001, 8.665000270000000, 3.383053430000000],
-                          [8.381746700000001, 8.727284370000000, 1.574128489999999],
-                          [9.475999730000000, 7.584268339999999, 1.643846570000000]
-                      ],
-                      cell=[40, 40, 40],
-                      pbc=True)
-        write("sn.cif", atoms)
-        cr = Crafter()
-        cr.params_geoopt = {}
-        cr.params_geoopt['basis'] = '6-31g'
-        cr.params_geoopt['method'] = 'hf'
-        cr.params_geoopt['software'] = 'psi4'
-        cr.params_charge = {}
-        cr.params_charge['type'] = 'resp'
-        cr.params_charge['basis'] = '6-31g'
-        cr.params_charge['method'] = 'hf'
-        cr.params_charge['software'] = 'psi4'
-        cr.params_ff = {}
-        cr.params_ff['fftype'] = 'gaff-2.11'
-        cr.structure = {}
-        cr.structure['type'] = 'crystal'
-        cr.structure['repeat'] = [1, 1, 1]
-        cr.structure['cif'] = "sn.cif"
-        cr.prep()
-        cr.build()
-
-        self.ffxml = os.path.join(
-                    os.path.dirname(__file__),
-                    "..",
-                    "data",
-                    "vsite_average2.xml"
-                )
-
-    def test_setup(self, setup):
+    def test_setup(self):
         lossfn = partial(
             loss_thermodynamicperturbation, losstype_distribfn="wrightfactor"
         )
         self.trainer = ThermodynamicTrainer(
-                            ffxml_list=[self.ffxml],
+                            ffxml_list=[os.path.join(DATA, "vsite_average2.xml")],
                             nums_ffxml=[1],
-                            pdbfile="supercell_bonds.pdb",
+                            pdbfile=SUPERCELL_PDB,
                             loss_fn=lossfn,
-                            sampling_params={'init_structure': 'supercell_bonds.pdb',
+                            sampling_params={'init_structure': SUPERCELL_PDB,
                                              'ensemble': 'nvt',
                                              'dt_fs': 1.0,
                                              'rcut_nm': 1.2,
