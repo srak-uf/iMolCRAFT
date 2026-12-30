@@ -131,6 +131,15 @@ file changes, so it moves the minor number.
   outside `opt_fftypes` differentiate into NaN or Inf (e.g. the zero-epsilon
   Lennard-Jones type of a virtual site); those entries are set to zero and the
   step uses the real gradient.
+- `zeropoint="auto"`, the default of `loss_energy` and `mse_energy`, removes the
+  mean deviation between the force field and the QM energies as documented. It
+  left the offset in place and only scaled the residuals by `1 - 1/N`, so
+  dihedral and distance fits were driven by the difference between the two zeros
+  of energy. **Fits and losses that used the default change**, so the minor
+  number moves; `zeropoint="qmmin"`, which the examples use, and
+  `zeropoint=None` do not change. A checkpoint from a fit with the default holds
+  losses on the old scale, `best_loss` included, so start such a fit again
+  instead of resuming it.
 
 ### Removed
 

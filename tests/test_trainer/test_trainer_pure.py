@@ -47,12 +47,25 @@ def test_squared_error_qmmin_anchors_at_the_qm_minimum():
     assert se[jnp.argmin(e_qm)] == pytest.approx(0.0)
 
 
-def test_squared_error_is_zero_for_a_constant_offset():
-    """auto absorbs the mean offset, so a constant shift is not an error"""
+def test_squared_error_auto_removes_the_mean_deviation():
     e_qm = jnp.array([0.0, 1.0, 2.0, 3.0])
-    se = _squared_error(e_qm + 5.0, e_qm, "auto")
-    assert jnp.allclose(se, jnp.square(5.0 - 5.0 / len(e_qm) * 1.0) * 0 + se)
-    assert jnp.all(se >= 0)
+    e_ff = e_qm + jnp.array([4.0, 6.0, 5.0, 5.0])
+    se = _squared_error(e_ff, e_qm, "auto")
+    assert jnp.allclose(se, jnp.array([1.0, 1.0, 0.0, 0.0]))
+
+
+@pytest.mark.parametrize("weight_scheme", ["uniform", "boltzmann"])
+@pytest.mark.parametrize("zeropoint", ["auto", "qmmin"])
+def test_mse_energy_ignores_a_constant_offset(weight_scheme, zeropoint):
+    """Force field and QM energies have unrelated zeros of energy"""
+    e_qm = jnp.array([0.0, 1.0, 3.0, 2.0])
+    e_ff = jnp.array([0.5, 1.2, 2.6, 2.4])
+    plain, shifted = (
+        mse_energy(e, e_qm, weight_scheme=weight_scheme, zeropoint=zeropoint)
+        for e in (e_ff, e_ff - 500.0)
+    )
+    assert float(plain) > 0
+    assert float(shifted) == pytest.approx(float(plain), rel=1e-3)
 
 
 @pytest.mark.parametrize("weight_scheme", ["uniform", "boltzmann"])
