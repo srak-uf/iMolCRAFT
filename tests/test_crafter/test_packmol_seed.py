@@ -66,9 +66,11 @@ def test_the_same_seed_gives_the_same_box(capsys):
     other = _pack("other.pdb", seed=8)
     assert _printed_seed(capsys) == 8
     assert other != first
-    # not the same molecules in another order either
+    # not the same molecules in another order either: each column sorted by
+    # itself is the same for any order of the same atoms
     assert not np.allclose(
-        ase.io.read("first.pdb").positions, ase.io.read("other.pdb").positions
+        np.sort(ase.io.read("first.pdb").positions, axis=0),
+        np.sort(ase.io.read("other.pdb").positions, axis=0),
     )
 
 
