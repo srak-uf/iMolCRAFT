@@ -22,9 +22,12 @@ moves the minor number.
   instead of importing all of them up front, and `cclib` and the OpenFF
   toolkit are loaded by the functions that need them.
   `python -m imolcraft.trainer.selection` starts in a fraction of a second.
-  Every public name is still importable from where it was. Names of other
-  packages that happened to be importable from here, never meant as API, are
-  gone: `cclib` from `imolcraft.calculator` and its `dihedral` and
+  Every public name is still importable from where it was. A star import
+  (`from imolcraft.trainer import *`) no longer brings in the submodules
+  themselves (`base`, `trainer`, `selection`, ...), which it did as a side
+  effect; import them by name (`from imolcraft.trainer import base`). Names
+  of other packages that happened to be importable from here, never meant as
+  API, are gone: `cclib` from `imolcraft.calculator` and its `dihedral` and
   `psi4geoopt`, `Molecule` from `imolcraft.io` and its `mol2`, and `Molecule`,
   `Quantity` and `unit` from `imolcraft.crafter.ffxml`. Importing
   `imolcraft.crafter` or `imolcraft.trainer` still switches JAX to 64 bit, now
@@ -58,6 +61,10 @@ moves the minor number.
   `from_checkpoint`), and the API reference gains
   `imolcraft.calculator.gmx` / `md` / `omm` and `imolcraft.provenance`. The
   overview figure is replaced.
+- The exporter page of the manual describes the virtual sites the GROMACS
+  exporter writes and the LAMMPS data file as it is written now: the styles
+  it is meant for, how types and molecule IDs are assigned, and the systems
+  that are refused.
 
 ### Added
 
@@ -92,13 +99,18 @@ moves the minor number.
 - `ThermodynamicTrainer.setup` keeps the optimizer state of a trainer restored
   with `from_checkpoint(..., setup=False)`. It was initialized again, so the
   run went on without its Adam momenta. `SumTrainer` was not affected.
-  A restart with another `optimizer_algo`, other `opt_fftypes` or a force field
-  with other parameters starts a new optimizer instead of failing at the first
-  step.
+  A recorded optimizer state that does not fit the optimizer of the restart,
+  in its structure or in the shape of an entry (another `optimizer_algo`, other
+  `opt_fftypes`, a force field with another number of parameters), is replaced
+  by a new one instead of failing at the first step. A state that fits is kept,
+  whatever the values of the parameters.
 - `ThermodynamicTrainer.from_checkpoint` and `SumTrainer.from_checkpoint` keep
   the groups of equivalent atoms of the run. They were found again from the
   trained charges, so two groups of one atom type whose charges had come within
-  0.001 e became one and stayed so for the rest of the run.
+  0.001 e became one and stayed so for the rest of the run. The checkpoint of
+  `SumTrainer` (`train_state_{label}.pkl`) gains the key `rescharges` for this,
+  as that of `ThermodynamicTrainer` already had. A checkpoint written without
+  it is still read; its groups are found from the charges as before.
 - `ThermodynamicTrainer` evaluates the energy in the same way after a restart
   and for a list of sampling blocks as for a single block, without `jax.jit`
   around the potential. On a GPU the jitted energies scattered by about
