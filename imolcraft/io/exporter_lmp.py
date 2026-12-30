@@ -24,6 +24,7 @@ grow with the number of molecules; atom types are also split by molecular
 species.
 """
 
+import math
 from pathlib import Path
 
 import numpy
@@ -38,6 +39,13 @@ _CVFF_PERIODICITIES = (0, 1, 2, 3, 4, 6)
 
 #: Energy unit of LAMMPS ``units real``; lengths are in Angstrom.
 _KCAL = unit.kilocalorie_per_mole
+
+#: Relative tolerance of the exception check. Two values closer than this
+#: differ by less than one unit in the last of the ten significant digits the
+#: data file is written with (see _fmt), so the file could not tell them
+#: apart. The 1-4 exceptions OpenMM computes from the particle parameters are
+#: off by round-off only (some 1e-16), which is far inside it.
+_RTOL = 1e-10
 
 
 def exporter_lmp(pdb, system, filename):
@@ -264,21 +272,94 @@ def _check_supported(system):
             "Some constraints have no bond term; create the system with "
             "constraints=None and rigidWater=False."
         )
-    # Exclusions and 1-4 scaling become special_bonds in the input script,
-    # which only reaches pairs at most three bonds apart.
+    # Exclusions and 1-4 scaling become special_bonds in the input script
+    _check_exceptions(nonbonded[0], bonded)
+
+
+def _check_exceptions(nonbonded, bonded):
+    """
+    Refuse exceptions that one ``special_bonds`` setting cannot reproduce.
+
+    ``special_bonds`` scales the Coulomb and the LJ interaction of all 1-2
+    pairs by one factor each, likewise of all 1-3 and of all 1-4 pairs, with
+    the LJ parameters of a pair mixed from those of its atoms
+    (Lorentz-Berthelot). A pair counts by its shortest path along the bonds,
+    e.g. as 1-3 when a ring also makes it 1-4. OpenMM stores the scaled
+    interaction of each such pair as an exception and computes a pair without
+    one in full, i.e. with factors 1.
+
+    ``bonded`` is the set of bonded atom pairs (frozensets).
+    """
+    # Number of bonds between any two atoms at most three bonds apart
     neighbors = {}
     for p1, p2 in map(tuple, bonded):
         neighbors.setdefault(p1, set()).add(p2)
         neighbors.setdefault(p2, set()).add(p1)
-    for i in range(nonbonded[0].getNumExceptions()):
-        p1, p2 = nonbonded[0].getExceptionParameters(i)[:2]
-        near = {p1}  # atoms at most three bonds from p1
-        for _ in range(3):
-            near |= {j for k in near for j in neighbors.get(k, ())}
-        if p2 not in near:
+    separation = {}  # {(p1, p2) with p1 < p2: 1, 2 or 3}
+    for start in neighbors:
+        seen, shell = {start}, {start}
+        for n_bonds in (1, 2, 3):
+            shell = {j for k in shell for j in neighbors[k]} - seen
+            seen |= shell
+            separation.update({(start, j): n_bonds for j in shell if j > start})
+
+    md = unit.md_unit_system  # e, nm and kJ/mol, as OpenMM stores them
+    exceptions = {}  # {(p1, p2) with p1 < p2: [chargeProd, sigma, epsilon]}
+    for i in range(nonbonded.getNumExceptions()):
+        p1, p2, *parameters = nonbonded.getExceptionParameters(i)
+        pair = (min(p1, p2), max(p1, p2))
+        # (an exception of an atom with itself changes nothing)
+        if p1 != p2 and pair not in separation:
             raise NotImplementedError(
                 f"The nonbonded exception between atoms {p1} and {p2} is not "
                 "within three bonds, so special_bonds cannot reproduce it."
+            )
+        exceptions[pair] = [v.value_in_unit_system(md) for v in parameters]
+    particles = {  # {atom: [charge, sigma, epsilon]}
+        i: [v.value_in_unit_system(md) for v in nonbonded.getParticleParameters(i)]
+        for i in neighbors
+    }
+
+    # {(number of bonds, interaction): (factor, p1, p2)} of the first pair
+    # that fixes the factor. The pairs are taken in atom order, so that the
+    # same pair is reported on every run.
+    factors = {}
+    for (p1, p2), n_bonds in sorted(separation.items()):
+        (q1, sigma1, eps1), (q2, sigma2, eps2) = particles[p1], particles[p2]
+        # The unscaled interaction: what OpenMM computes for a pair without
+        # an exception and LAMMPS for a factor of 1
+        full = (q1 * q2, (sigma1 + sigma2) / 2, math.sqrt(eps1 * eps2))
+        charge_prod, sigma, epsilon = exceptions.get((p1, p2), full)
+        for interaction, value, unscaled in (
+            ("Coulomb", charge_prod, full[0]),
+            ("Lennard-Jones", epsilon, full[2]),
+        ):
+            if unscaled == 0.0:
+                # Zero times any factor is zero: the pair does not tell the
+                # factor, and no factor gives it an interaction in LAMMPS.
+                if value != 0.0:
+                    raise NotImplementedError(
+                        f"The nonbonded exception between atoms {p1} and {p2} "
+                        f"has a {interaction} interaction although the "
+                        "parameters of the two atoms give none, so "
+                        "special_bonds cannot reproduce it."
+                    )
+                continue
+            # 0.0 rather than the -0.0 an exclusion of unlike charges gives
+            factor = value / unscaled if value else 0.0
+            first = factors.setdefault((n_bonds, interaction), (factor, p1, p2))
+            if not math.isclose(factor, first[0], rel_tol=_RTOL):
+                raise NotImplementedError(
+                    f"The {interaction} interaction of the 1-{n_bonds + 1} pair "
+                    f"of atoms {p1} and {p2} is scaled by {factor:.12g}, that "
+                    f"of atoms {first[1]} and {first[2]} by {first[0]:.12g}; "
+                    "one special_bonds setting cannot reproduce both."
+                )
+        if epsilon != 0.0 and not math.isclose(sigma, full[1], rel_tol=_RTOL):
+            raise NotImplementedError(
+                f"The nonbonded exception between atoms {p1} and {p2} has a "
+                f"sigma of {sigma:.12g} nm, not the mean {full[1]:.12g} nm of "
+                "the two atoms, so special_bonds cannot reproduce it."
             )
 
 
