@@ -41,19 +41,16 @@ def lazy_exports(package, exports):
         if name.startswith("_"):
             raise missing
         if name in origin:
-            value = getattr(import_module(f"{package}.{origin[name]}"), name)
-        else:
-            try:
-                return import_module(f"{package}.{name}")
-            except ModuleNotFoundError as err:
-                if err.name != f"{package}.{name}":
-                    raise
-            found = star_names()
-            if name not in found:
-                raise missing
-            value = found[name]
-        setattr(sys.modules[package], name, value)
-        return value
+            return getattr(import_module(f"{package}.{origin[name]}"), name)
+        try:
+            return import_module(f"{package}.{name}")
+        except ModuleNotFoundError as err:
+            if err.name != f"{package}.{name}":
+                raise
+        found = star_names()
+        if name not in found:
+            raise missing
+        return found[name]
 
     def __dir__():
         return sorted(set(vars(sys.modules[package])) | set(origin))

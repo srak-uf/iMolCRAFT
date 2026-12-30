@@ -11,14 +11,20 @@ import imolcraft.calculator
 import imolcraft.trainer
 
 
-def _loaded_after(statement, modules):
-    """Which of ``modules`` a fresh interpreter has loaded after ``statement``"""
-    code = f"{statement}\nimport sys\nprint([m for m in {modules!r} if m in sys.modules])"
+def _run(code):
+    """Last line a fresh interpreter prints for ``code``"""
     out = subprocess.run(
         [sys.executable, "-c", code], capture_output=True, text=True, check=True,
         cwd=os.path.dirname(os.path.dirname(imolcraft.__file__)),
     )
-    return out.stdout.strip().splitlines()[-1]
+    return (out.stdout.strip().splitlines() or [""])[-1]
+
+
+def _loaded_after(statement, modules):
+    """Which of ``modules`` a fresh interpreter has loaded after ``statement``"""
+    return _run(
+        f"{statement}\nimport sys\nprint([m for m in {modules!r} if m in sys.modules])"
+    )
 
 
 @pytest.mark.parametrize("statement, unwanted", [
@@ -47,6 +53,37 @@ def test_star_import_still_gives_the_public_names():
     exec("from imolcraft.trainer import *", namespace)
     assert namespace["ThermodynamicTrainer"] is imolcraft.trainer.ThermodynamicTrainer
     assert "select_epoch" in namespace
+
+
+def test_star_import_of_crafter_gives_the_crafter_only():
+    namespace = {}
+    exec("from imolcraft.crafter import *", namespace)
+    assert set(namespace) - {"__builtins__"} == {"Crafter"}
+
+
+def test_a_patched_submodule_does_not_stick_to_the_package(monkeypatch):
+    from imolcraft.calculator import distance
+
+    original = distance.DistanceCalculator
+    with monkeypatch.context() as patch:
+        patch.setattr(distance, "DistanceCalculator", object())
+        assert imolcraft.calculator.DistanceCalculator is not original
+    assert imolcraft.calculator.DistanceCalculator is original
+
+
+def test_the_selection_alone_reads_a_checkpoint_in_double_precision(tmp_path):
+    """Without dmff JAX is in 32 bit mode, which must not round the losses"""
+    path = tmp_path / "train_state_x.pkl"
+    write = (
+        "import jax, pickle; jax.config.update('jax_enable_x64', True); "
+        f"pickle.dump({{'losses': [jax.numpy.array(0.1)], 'epochs': [0], "
+        f"'validation_history': [{{'epoch': 0}}]}}, open({str(path)!r}, 'wb'))"
+    )
+    read = (
+        "from imolcraft.trainer.selection import load_history; "
+        f"print(load_history({str(path)!r})['losses'][0] == 0.1)"
+    )
+    assert _run(write) == "" and _run(read) == "True"
 
 
 def test_a_name_missing_from_the_table_is_found_in_the_submodules():

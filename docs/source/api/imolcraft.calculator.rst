@@ -72,6 +72,3 @@ Module contents
 ---------------
 
 .. automodule:: imolcraft.calculator
-   :members:
-   :show-inheritance:
-   :undoc-members:

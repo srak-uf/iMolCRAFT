@@ -40,6 +40,3 @@ Module contents
 ---------------
 
 .. automodule:: imolcraft.crafter
-   :members:
-   :show-inheritance:
-   :undoc-members:
