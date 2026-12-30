@@ -1292,6 +1292,41 @@ def test_replicas_in_a_container_of_another_kind_are_left_unchecked(make_trainer
         trainer.setup()
 
 
+class _NeverCompared(type):
+    """The class of a container that must not be asked what it equals"""
+
+    def __eq__(cls, other):
+        raise RuntimeError("the class of the container was compared")
+
+    __hash__ = type.__hash__
+
+
+def test_the_kind_of_a_container_is_told_without_asking_it(make_trainer):
+    """By identity, like the values of a block: a class may answer == itself"""
+
+    class Replicas(_ByIndexOnly, metaclass=_NeverCompared):
+        pass
+
+    replicas = Replicas([{"density_gcm3": {"gt": "0.4", "weight": "BAD"}}])
+    trainer = make_trainer(target_params=replicas)
+
+    trainer._check_inputs()
+
+    assert not replicas.walked
+
+
+def test_a_warning_made_an_error_gets_out_of_the_look_up_of_the_loss(monkeypatch):
+    """As python -b raises BytesWarning for a name given as bytes"""
+
+    class Warns(dict):
+        def __getitem__(self, name):
+            raise BytesWarning("Comparison between bytes and string")
+
+    monkeypatch.setattr(loss, "_DISTRIBUTION_LOSSES", Warns())
+    with pytest.raises(BytesWarning):
+        loss._distribution_loss(b"wrightfactor")
+
+
 @pytest.mark.parametrize("container", [list, tuple])
 def test_replicas_in_a_plain_list_are_checked(make_trainer, container):
     replicas = container([{"density_gcm3": {"gt": "0.4", "weight": "BAD"}}])

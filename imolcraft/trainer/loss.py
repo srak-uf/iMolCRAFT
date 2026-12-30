@@ -144,6 +144,9 @@ def _distribution_loss(losstype_distribfn):
     """The loss comparing two distributions that goes by this name."""
     try:
         return _DISTRIBUTION_LOSSES[losstype_distribfn]
+    except Warning:
+        # a warning the caller's filter turned into an error is the caller's
+        raise
     except Exception as error:
         # a name that is not there, or a value that cannot be a name at all
         raise ValueError(

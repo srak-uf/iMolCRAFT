@@ -1078,6 +1078,9 @@ class ThermodynamicTrainer(BaseTrainer):
         """
         try:
             openmm.Platform.getPlatformByName(self.device)
+        except Warning:
+            # a warning the caller's filter turned into an error is the caller's
+            raise
         except Exception as error:
             # a name OpenMM does not know, or a value that is no name at all
             platforms = [
@@ -1093,9 +1096,10 @@ class ThermodynamicTrainer(BaseTrainer):
 
         # the replicas are read by index, as setup() reads them, and out of a
         # plain list only: whatever else holds them is an object of another
-        # kind, which these checks do not walk
-        replicas = (self.target_params, self.validation_params)
-        if not all(type(each) in (list, tuple) for each in replicas):
+        # kind, which these checks do not walk. Its type is told by identity,
+        # as in the gate of the blocks, so that nothing of it is called
+        kinds = [type(each) for each in (self.target_params, self.validation_params)]
+        if not all(kind is list or kind is tuple for kind in kinds):
             return
         for idx in range(len(self.target_params)):
             try:
