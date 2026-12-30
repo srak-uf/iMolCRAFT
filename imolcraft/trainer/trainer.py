@@ -25,7 +25,7 @@ from ..trainer.dmff_utils import (
     plot_validation_curves,
     get_chgparams_from_rescharges,
 )
-from .loss import _NPT_ENSEMBLES, check_distribution_loss
+from .loss import _NPT_ENSEMBLES, _distribution_loss, standard_loss_settings
 from .properties import DISTRIBUTION_TARGETS
 from .base import (
     BaseTrainer,
@@ -1052,16 +1052,18 @@ class ThermodynamicTrainer(BaseTrainer):
 
     def _check_inputs(self) -> None:
         """
-        Refuse, before any MD has run, what would stop the run after it or
-        spoil its loss: a ``device`` OpenMM does not know, a distribution
-        loss that does not exist, and the targets and validation blocks
+        Refuse, before any MD has run, three kinds of mistakes that would
+        stop the run after it or spoil its loss: a ``device`` OpenMM does
+        not know, a ``losstype_distribfn`` preset on the standard loss that
+        names no loss while there is a distribution to compare, and the
+        targets and validation blocks
         :func:`~imolcraft.trainer.dmff_utils.check_property_blocks` refuses.
 
-        Once this has passed, :meth:`setup` raises nothing of its own before
-        its first MD starts: whatever it refuses there is refused here, which
-        is what lets a :class:`~imolcraft.trainer.base.SumTrainer` check both
-        of its trainers before either samples. A run that went through with
-        a correct fit before these checks existed still does.
+        These are the checks a :class:`~imolcraft.trainer.base.SumTrainer`
+        runs for both of its trainers before either samples. They cover what
+        is listed and no more: an MD or an analysis can still fail for a
+        reason they do not look at. A run that went through with a correct
+        fit before they existed still does.
 
         Here rather than in the constructor because the answers depend on
         the machine and on the files around, and a trainer rebuilt with
@@ -1082,24 +1084,30 @@ class ThermodynamicTrainer(BaseTrainer):
             ) from error
 
         for idx, targets in enumerate(self.target_params):
+            # None for a loss function of the user's own, which may make of
+            # the targets whatever it likes
+            settings = standard_loss_settings(self.loss_fn[idx])
             # the name is only read where there is a distribution to compare,
             # and an rdf / adf section without a block holds none
-            if any(targets.get(name) for name in DISTRIBUTION_TARGETS):
-                check_distribution_loss(self.loss_fn[idx])
+            if (
+                settings is not None
+                and "losstype_distribfn" in settings
+                and any(targets.get(name) for name in DISTRIBUTION_TARGETS)
+            ):
+                _distribution_loss(settings["losstype_distribfn"])
             check_property_blocks(
-                self.pdbfile_vsite[idx], targets, self.validation_params[idx]
+                self.pdbfile_vsite[idx],
+                targets,
+                self.validation_params[idx],
+                standard_loss=settings is not None,
             )
-            # setup() reads the references this way next; a target the loss
-            # does not know is read too, and was not looked at above
-            get_target_gt(targets)
 
     def setup(self) -> None:
         """
         Set up the trainer by running MD simulations and preparing MBAR estimator.
 
-        The inputs are checked first (:meth:`_check_inputs`) and the
-        references of the targets read, so that a mistake in them stops the
-        run here and not after the first MD.
+        The inputs are checked first (:meth:`_check_inputs`), so that the
+        mistakes listed there stop the run here and not after the first MD.
         """
         self._check_inputs()
         if self.num_vsites > 0 and any(
@@ -1113,8 +1121,6 @@ class ThermodynamicTrainer(BaseTrainer):
         self.estimator = MBAREstimator()
         if len(self.target_gt) == 0:
             has_target_gt = False
-            # read before the first MD, kept once the MD it goes with has run
-            target_gt = [get_target_gt(params) for params in self.target_params]
         else:
             has_target_gt = True
 
@@ -1125,7 +1131,7 @@ class ThermodynamicTrainer(BaseTrainer):
             self._update_validation(i, xtcfile)
 
             if has_target_gt is False:
-                self.target_gt.append(target_gt[i])
+                self.target_gt.append(get_target_gt(self.target_params[i]))
                 self.target_pred_frame.append(
                     get_target_pred_frame(
                         xtcfile, self.pdbfile_vsite[i], self.target_params[i]

@@ -312,28 +312,30 @@ def loss_thermodynamicperturbation(
     return loss, (utarget, weighted_results)
 
 
-def check_distribution_loss(loss_fn):
+def standard_loss_settings(loss_fn):
     """
-    Refuse a loss function whose ``losstype_distribfn`` names no loss, before
-    it is first called.
+    What ``loss_fn`` presets on :func:`loss_thermodynamicperturbation`, or
+    None when it is another function.
 
-    The first call waits for the first MD, and only a
-    :func:`functools.partial` of :func:`loss_thermodynamicperturbation` says
-    beforehand what it will be called with. Any other callable is left
-    alone and judged by its own call.
+    What the standard loss does with the targets is known before it is
+    called, and so is what it is called with when the settings are preset
+    with :func:`functools.partial`. Of any other callable, a lambda around
+    the standard loss included, nothing is known until it is called: it may
+    make of the targets whatever it likes.
 
     Parameters
     ----------
     loss_fn : callable
         Loss function as a trainer takes it.
+
+    Returns
+    -------
+    dict or None
+        The keywords preset on the standard loss, possibly none, or None.
     """
     keywords = {}
     while isinstance(loss_fn, functools.partial):
         # the outer partial is the one whose keywords win
         keywords = {**loss_fn.keywords, **keywords}
         loss_fn = loss_fn.func
-    if (
-        loss_fn is loss_thermodynamicperturbation
-        and "losstype_distribfn" in keywords
-    ):
-        _distribution_loss(keywords["losstype_distribfn"])
+    return keywords if loss_fn is loss_thermodynamicperturbation else None

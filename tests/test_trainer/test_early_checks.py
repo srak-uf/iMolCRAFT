@@ -1,7 +1,9 @@
 """
-A wrong trainer setting has to stop the run before the first MD starts, or at
-least be reported there, instead of after it or never.
+The trainer settings that are checked beforehand have to stop the run before
+the first MD starts, or at least be reported there, instead of after it or
+never. What ran with a correct fit before the checks existed has to run still.
 """
+import io
 import os
 import warnings
 from functools import partial
@@ -45,8 +47,8 @@ def _adf(gt, **settings):
 # -- targets and validation blocks ---------------------------------------------
 
 
-def test_scalar_targets_alone_are_not_looked_at():
-    """Nothing of them can be judged without a trajectory, the structure included"""
+def test_scalar_targets_alone_need_no_structure():
+    """Their keys and numbers are checked; no atom is asked for, so no file is read"""
     targets = {"density_gcm3": {"gt": 1.0, "weight": 1.0}}
     dmff_utils.check_property_blocks("no_such_file.pdb", targets, {})
 
@@ -174,6 +176,152 @@ def test_what_is_read_as_a_number_has_to_be_one(targets, validation, message):
         dmff_utils.check_property_blocks(VS_PDB, targets, validation)
 
 
+@pytest.mark.parametrize(
+    "block, message",
+    [
+        ({"gt": 0.4, "weight": "nan"}, "weight = 'nan' is not a finite number"),
+        ({"gt": 0.4, "weight": float("inf")}, "weight = inf is not a finite number"),
+        ({"gt": float("nan"), "weight": 1.0}, "gt = nan is not a finite number"),
+        ({"gt": 0, "weight": 1.0}, "gt = 0 cannot be a reference"),
+    ],
+)
+def test_the_standard_loss_needs_finite_numbers(block, message):
+    """Its value is NaN or Inf with any of them, and every step a random one"""
+    targets = {"density_gcm3": block}
+    with pytest.raises(ValueError, match=f"target density_gcm3: {message}"):
+        dmff_utils.check_property_blocks("unused.pdb", targets, {})
+    # what another loss function makes of them is its own business
+    dmff_utils.check_property_blocks("unused.pdb", targets, {}, standard_loss=False)
+
+
+def test_a_distribution_weight_has_to_be_finite_for_the_standard_loss(tmp_path):
+    targets = {"rdf": {"C-N": _rdf(_reference(tmp_path / "rdf.txt", 800),
+                                   weight=float("nan"))}}
+    with pytest.raises(ValueError, match="target rdf: C-N: weight = nan is not"):
+        dmff_utils.check_property_blocks(VS_PDB, targets, {})
+    dmff_utils.check_property_blocks(VS_PDB, targets, {}, standard_loss=False)
+
+
+def test_a_scalar_validation_reference_is_one_its_metric_can_use():
+    """The relative metrics divide by it; a NaN only makes its own record NaN"""
+    block = {"property": "density_gcm3", "gt": 0}
+    with pytest.raises(ValueError, match="validation target rho: gt = 0 cannot be"):
+        dmff_utils.check_property_blocks("unused.pdb", {}, {"rho": block})
+    for block in (
+        {"property": "density_gcm3", "gt": 0, "metric": "diff"},
+        {"property": "density_gcm3", "gt": float("nan")},
+    ):
+        dmff_utils.check_property_blocks("unused.pdb", {}, {"rho": block})
+
+
+# --- cutoffs and bin width, as the analysis computes with them
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"rcut12_A": "8.0"},
+        {"dr_A": "0.01"},
+        {"dr_A": 0},
+        {"dr_A": -0.01},
+        {"dr_A": 100.0},
+        {"rcut12_A": 0},
+        {"rcut12_A": -8.0, "dr_A": -0.01},
+        {"rcut12_A": float("nan")},
+        {"rcut12_A": float("inf")},
+        {"rcut12_A": None},
+    ],
+)
+def test_an_rdf_whose_bins_cannot_be_laid_out_is_refused(tmp_path, settings):
+    gt = _reference(tmp_path / "gt.txt", 800)
+    message = "x: rcut12_A = .* and dr_A = .* make no RDF"
+    with pytest.raises(ValueError, match=f"target rdf: {message}"):
+        dmff_utils.check_property_blocks(
+            VS_PDB, {"rdf": {"x": _rdf(gt, **settings)}}, {}
+        )
+    block = {"property": "rdf", **_rdf(gt, **settings)}
+    with pytest.raises(ValueError, match=f"validation target {message}"):
+        dmff_utils.check_property_blocks(VS_PDB, {}, {"x": block})
+
+
+@pytest.mark.parametrize("key", ["rcut12_A", "rcut23_A"])
+@pytest.mark.parametrize("value", ["2.0", None, 0, -1.0, float("nan")])
+def test_an_adf_cutoff_that_is_no_distance_is_refused(tmp_path, key, value):
+    """A string fails where it is converted, and nothing is closer than zero"""
+    gt = _reference(tmp_path / "gt.txt", 180)
+    message = f"x: {key} = .* is not a distance above zero"
+    with pytest.raises(ValueError, match=f"target adf: {message}"):
+        dmff_utils.check_property_blocks(
+            VS_PDB, {"adf": {"x": _adf(gt, **{key: value})}}, {}
+        )
+    block = {"property": "adf", **_adf(gt, **{key: value})}
+    with pytest.raises(ValueError, match=f"validation target {message}"):
+        dmff_utils.check_property_blocks(VS_PDB, {}, {"x": block})
+
+
+def test_cutoffs_the_analysis_computes_with_are_accepted(tmp_path):
+    """Integers, numpy numbers and an unbounded ADF cutoff all ran"""
+    targets = {
+        "rdf": {"x": _rdf(_reference(tmp_path / "rdf.txt", 8), rcut12_A=8, dr_A=1),
+                "y": _rdf(_reference(tmp_path / "y.txt", 400),
+                          rcut12_A=np.float64(8.0), dr_A=np.float32(0.02))},
+        "adf": {"x": _adf(_reference(tmp_path / "adf.txt", 180), rcut12_A=2,
+                          rcut23_A=float("inf"))},
+    }
+    dmff_utils.check_property_blocks(VS_PDB, targets, {})
+
+
+# --- a reference that is not the path of a file
+
+
+def _lines(nbins):
+    return "".join(f"{i} 1.0\n" for i in range(nbins))
+
+
+def test_a_reference_that_is_not_a_path_is_left_to_its_reader():
+    """
+    np.loadtxt takes an open file as well, which can be read once: reading
+    it here would leave nothing for the read the run is waiting for.
+    """
+    target, validated = io.StringIO(_lines(800)), io.StringIO(_lines(800))
+    dmff_utils.check_property_blocks(
+        VS_PDB,
+        {"rdf": {"C-N": _rdf(target)}},
+        {"g": {"property": "rdf", "elem1": "C", "elem2": "N", "rcut12_A": 8.0,
+               "gt": validated}},
+    )
+    # both are still there for get_target_gt and for the scoring
+    gt = dmff_utils.get_target_gt({"rdf": {"C-N": _rdf(target)}})
+    assert gt["rdf"]["C-N"]["gt"].shape == (800,)
+    score, _ = dmff_utils._score_distribution(
+        np.ones(800), {"gt": validated, "metric": "wrightfactor"}
+    )
+    assert score == pytest.approx(0.0)
+    # a list of lines is not a path either, whatever its length
+    dmff_utils.check_property_blocks(
+        VS_PDB, {"rdf": {"C-N": _rdf(_lines(5).splitlines())}}, {}
+    )
+
+
+def test_another_loss_function_decides_what_a_reference_has_to_hold(tmp_path):
+    """It gets the curve as it is read and may compare it on a grid of its own"""
+    targets = {"rdf": {"C-N": _rdf(_reference(tmp_path / "coarse.txt", 80))}}
+    with pytest.raises(ValueError, match="800 bins"):
+        dmff_utils.check_property_blocks(VS_PDB, targets, {})
+    dmff_utils.check_property_blocks(VS_PDB, targets, {}, standard_loss=False)
+    # that it can be read is asked either way
+    missing = {"rdf": {"C-N": _rdf("no_such_reference.txt")}}
+    with pytest.raises(FileNotFoundError, match="target rdf: C-N"):
+        dmff_utils.check_property_blocks(VS_PDB, missing, {}, standard_loss=False)
+
+
+def test_an_rdf_target_without_its_element_is_reported_for_another_loss(tmp_path):
+    """The standard loss is NaN with it; what another makes of a NaN curve is its own"""
+    targets = {"rdf": {"x": _rdf(_reference(tmp_path / "gt.txt", 800), elem2="Li")}}
+    with pytest.warns(UserWarning, match="target rdf: x: elem2 = 'Li' matches no atom"):
+        dmff_utils.check_property_blocks(VS_PDB, targets, {}, standard_loss=False)
+
+
 def test_a_number_written_as_a_string_is_one():
     """float() takes it, and that is how a reference and a weight are read"""
     dmff_utils.check_property_blocks(
@@ -194,6 +342,10 @@ def test_a_name_the_loss_does_not_know_is_left_alone():
         ({"fit_range": [0.5, 0.1]}, "validation target d: fit_range must satisfy"),
         ({"fit_range": 0.5}, "validation target d: "),
         ({"msd_type": "xyzz"}, "validation target d: msd_type must be one of"),
+        ({"step": 0}, "validation target d: Step size is zero"),
+        ({"step": "2"}, "validation target d: step is not an integer"),
+        ({"start": 1.5}, "validation target d: start is not an integer"),
+        ({"stop": "end"}, "validation target d: stop is not an integer"),
         ({"select": "elment C"}, "validation target d: select = 'elment C' is not"),
         ({"select": "element Li"},
          "validation target d: select = 'element Li' matches no atom"),
@@ -213,6 +365,16 @@ def test_a_diffusion_block_that_cannot_be_evaluated_is_refused(setting, message)
     block = {"property": "dself_cm2s", "select": "element C", **setting}
     with pytest.raises(ValueError, match=message):
         dmff_utils.check_property_blocks(VS_PDB, {}, {"d": block})
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [{"step": 2}, {"step": -1}, {"start": 10, "stop": None}, {"step": np.int64(3)}],
+)
+def test_frames_the_trajectory_may_hold_are_not_judged(setting):
+    """How many frames there will be cannot be told before the MD"""
+    block = {"property": "dself_cm2s", "select": "element C", **setting}
+    dmff_utils.check_property_blocks(VS_PDB, {}, {"d": block})
 
 
 @pytest.mark.parametrize(
@@ -321,29 +483,30 @@ def test_the_distribution_loss_is_not_read_without_a_distribution(monkeypatch):
     assert float(value) == pytest.approx(0.0)
 
 
-def test_a_partial_presetting_an_unknown_distribution_loss_is_refused():
-    typo = partial(loss.loss_thermodynamicperturbation, losstype_distribfn="x")
-    with pytest.raises(ValueError, match="Unknown losstype_distribfn: 'x'"):
-        loss.check_distribution_loss(typo)
-    # wrapped once more, the name still shows
-    with pytest.raises(ValueError, match="Unknown losstype_distribfn: 'x'"):
-        loss.check_distribution_loss(partial(typo, pressure=2.0))
+def test_the_settings_preset_on_the_standard_loss_can_be_read_beforehand():
+    standard = loss.loss_thermodynamicperturbation
+    assert loss.standard_loss_settings(standard) == {}
+    typo = partial(standard, losstype_distribfn="x")
+    assert loss.standard_loss_settings(typo) == {"losstype_distribfn": "x"}
+    # wrapped once more, the name still shows, and the outer partial wins
+    assert loss.standard_loss_settings(partial(typo, pressure=2.0)) == {
+        "losstype_distribfn": "x", "pressure": 2.0,
+    }
+    assert loss.standard_loss_settings(
+        partial(typo, losstype_distribfn="wrightfactor")
+    ) == {"losstype_distribfn": "wrightfactor"}
 
 
-def test_what_cannot_be_read_off_a_loss_function_is_left_to_its_call():
-    typo = partial(loss.loss_thermodynamicperturbation, losstype_distribfn="x")
+def test_nothing_is_known_of_another_loss_function_until_it_is_called():
+    standard = loss.loss_thermodynamicperturbation
     for loss_fn in (
-        loss.loss_thermodynamicperturbation,
-        partial(loss.loss_thermodynamicperturbation, losstype_distribfn="jsdivergence"),
-        partial(loss.loss_thermodynamicperturbation, pressure=2.0),
-        # the outer partial is the one that counts
-        partial(typo, losstype_distribfn="wrightfactor"),
         # somebody else's function means something of its own by the name
         partial(lambda *args, **kwargs: 0.0, losstype_distribfn="x"),
-        lambda *args, **kwargs: 0.0,
+        # a lambda may call the standard loss with anything, or not at all
+        lambda *args, **kwargs: standard(*args, **kwargs),
         None,
     ):
-        loss.check_distribution_loss(loss_fn)
+        assert loss.standard_loss_settings(loss_fn) is None
 
 
 # -- names of parameters -------------------------------------------------------
@@ -496,8 +659,7 @@ def test_valid_inputs_reach_the_md(make_trainer, tmp_path):
     )
     with pytest.raises(_MDStarted):
         trainer.setup()
-    # the references are kept only with the MD they go with, so that a setup
-    # whose MD failed can be run again
+    # nothing is kept from a setup whose MD failed, so that it can be run again
     assert trainer.target_gt == []
     with pytest.raises(_MDStarted):
         trainer.setup()
@@ -587,25 +749,53 @@ def test_a_validated_rdf_without_its_element_still_reaches_the_md(
 
 
 @pytest.mark.parametrize(
-    "targets, error",
+    "options, error",
     [
-        ({"density_gcm3": {"weight": "BAD", "gt": 0.4}}, ValueError),
-        ({"adf": {"x": {"elem1": "C", "elem2": "N", "elem3": "C", "rcut12_A": 2.0,
-                        "weight": 1.0, "gt": "unused.txt"}}}, KeyError),
-        # not a target of the loss, yet setup() reads its reference like one
-        ({"note": {"a": {"gt": "no_such.txt", "weight": 1.0}}}, FileNotFoundError),
+        ({"target_params": {"density_gcm3": {"weight": "BAD", "gt": 0.4}}}, ValueError),
+        ({"target_params": {"density_gcm3": {"weight": "nan", "gt": 0.4}}}, ValueError),
+        ({"target_params": {"adf": {"x": {"elem1": "C", "elem2": "N", "elem3": "C",
+                                          "rcut12_A": 2.0, "weight": 1.0,
+                                          "gt": "unused.txt"}}}}, KeyError),
+        ({"validation_params": {"d": {"property": "dself_cm2s",
+                                      "select": "element C", "step": 0}}}, ValueError),
     ],
 )
-def test_whatever_setup_refuses_is_refused_by_the_check_alone(
-    make_trainer, targets, error
-):
+def test_the_check_alone_refuses_what_setup_refuses(make_trainer, options, error):
     """A SumTrainer checks its second half with nothing but this, before any MD"""
-    trainer = make_trainer(target_params=targets)
+    trainer = make_trainer(**options)
     with pytest.raises(error):
         trainer._check_inputs()
     with pytest.raises(error):
         trainer.setup()
     assert make_trainer.started == []
+
+
+def test_a_loss_function_of_ones_own_gets_its_targets_unjudged(make_trainer, tmp_path):
+    """
+    What the standard loss cannot compute with, another may: a weight it never
+    reads, a reference on a grid of its own. Such a run went through before.
+    """
+    targets = {
+        "density_gcm3": {"weight": "nan", "gt": 0},
+        "rdf": {"C-N": _rdf(_reference(tmp_path / "coarse.txt", 80))},
+    }
+    own = make_trainer(loss_fn=lambda *args, **kwargs: 0.0, target_params=targets)
+    with pytest.raises(_MDStarted):
+        own.setup()
+    # the same targets under the standard loss, whose value would be NaN
+    standard = make_trainer(target_params=targets, label="early_standard")
+    with pytest.raises(ValueError, match="target density_gcm3: weight = 'nan'"):
+        standard.setup()
+    assert make_trainer.started == ["early"]
+
+
+def test_a_reference_given_as_an_open_file_is_still_there_for_setup(make_trainer):
+    """It can be read once, and that read is the one setup() makes after the MD"""
+    stream = io.StringIO(_lines(800))
+    trainer = make_trainer(target_params={"rdf": {"C-N": _rdf(stream)}})
+    with pytest.raises(_MDStarted):
+        trainer.setup()
+    assert stream.tell() == 0
 
 
 def test_a_sum_trainer_finds_a_mistake_in_its_second_half_before_any_md(make_trainer):
@@ -626,13 +816,33 @@ def test_a_sum_trainer_finds_a_mistake_in_its_second_half_before_any_md(make_tra
     assert make_trainer.started == ["half1"]
 
 
-def test_a_rebuilt_trainer_is_not_checked_until_it_is_set_up(make_trainer):
-    """from_checkpoint(setup=False) builds one to look at, wherever it runs"""
-    make_trainer(
+def test_a_trainer_rebuilt_from_a_checkpoint_is_not_checked_until_it_is_set_up(
+    make_trainer,
+):
+    """
+    from_checkpoint(setup=False) builds one to look at, on a machine without
+    the device and in a directory without the references of the run.
+    """
+    from imolcraft.trainer import ThermodynamicTrainer
+
+    trainer = make_trainer(
         device="GPU",
         target_params={"rdf": {"C-N": _rdf("no_such.txt")}},
         loss_fn=partial(loss.loss_thermodynamicperturbation, losstype_distribfn="x"),
     )
+    trainer.opt_state = None
+    trainer.write_checkpoint(1)
+
+    restored = ThermodynamicTrainer.from_checkpoint(
+        "train_state_early.pkl", setup=False
+    )
+    assert restored.device == "GPU"
+    assert restored.target_params == trainer.target_params
+    # setting it up is what asks for them
+    with pytest.raises(ValueError, match="device 'GPU' is not an OpenMM platform"):
+        restored.setup()
+    with pytest.raises(ValueError, match="device 'GPU' is not an OpenMM platform"):
+        ThermodynamicTrainer.from_checkpoint("train_state_early.pkl")
 
 
 def test_a_sum_trainer_checks_both_halves_before_it_sets_either_up():

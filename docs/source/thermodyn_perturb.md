@@ -663,38 +663,58 @@ is not checked.
 
 #### Checks before the first MD
 
-`setup()` checks its inputs before it starts the first MD, so that a mistake
-costs seconds instead of one sampling. The error names the block at fault,
-e.g. `target rdf: Li-O: elem2 = 'Ox' matches no atom of vs_supercell.pdb,
-whose elements are B, F, Li, O, S.` What is refused is what would stop the run
-after the MD or make its loss wrong:
+`setup()` checks the settings below before it starts the first MD, so that a
+mistake in one of them costs seconds instead of one sampling; a `SumTrainer`
+runs the same checks for both of its trainers before either samples. An error
+about a block names it, e.g. `target rdf: Li-O: elem2 = 'Ox' matches no atom
+of vs_supercell.pdb, whose elements are B, F, Li, O, S.`
+
+The tables are what is checked, not everything that can stop a run after its
+MD: what depends on the trajectory, such as how many frames an MSD fit is left
+with or whether any triplet lies within the cutoffs of an ADF, cannot be told
+beforehand. A run that went through with a correct fit before these checks
+existed still does.
 
 | Checked | Raises |
 | --- | --- |
 | `device` is an OpenMM platform of the installation. The energies the reweighting starts from are computed with OpenMM on it whichever software samples, so `software: gromacs` on a GPU needs `CUDA` or `OpenCL` as well, not `GPU`. | `ValueError` |
 | Every target and validation block has the keys its property takes, also when it was handed to the trainer as a dict and not read by `parser_dmffyaml`. | `KeyError` |
-| `weight` of every target, and `gt` of a scalar target or validation block, are numbers. | `ValueError` |
-| The `gt` file of every `rdf` / `adf` target and validation block can be read and has as many bins as the analysis gives: `int(rcut12_A / dr_A)` for an RDF, 180 for an ADF. | `FileNotFoundError`, `ValueError` |
-| `elem1`, `elem2` and `elem3` each match an atom of the structure. | `ValueError` |
-| `select` of a `dself_cm2s` block is a selection MDAnalysis can read and matches an atom; `msd_type`, `fit_range` and, where a block is scored, `metric` are valid. | `ValueError` |
-| `losstype_distribfn`, preset with `functools.partial`, is `"wrightfactor"` or `"jsdivergence"` when the replica has a block under `rdf` or `adf`. | `ValueError` |
+| `weight` of every target and `gt` of a scalar target are numbers. | `ValueError` |
+| `rcut12_A` and `dr_A` of an `rdf` block are finite numbers with `0 < dr_A <= rcut12_A`; `rcut12_A` and `rcut23_A` of an `adf` block are numbers above zero. A string such as `"2.0"` is not a number here. | `ValueError` |
+| The `gt` of an `rdf` / `adf` block given as the path of a file can be read; under a validation block it also has as many bins as the analysis gives, `int(rcut12_A / dr_A)` for an RDF and 180 for an ADF. A `gt` handed over as an open file or as lines is not read ahead. | `FileNotFoundError`, `ValueError` |
+| `elem1`, `elem2` and `elem3` of an `adf` block each match an atom of the structure. | `ValueError` |
+| `select` of a `dself_cm2s` block is a selection MDAnalysis can read and matches an atom; `msd_type` and `fit_range` are valid; `start`, `stop` and `step`, where given, are integers, `step` not zero. | `ValueError` |
+| The `metric` of a validation block is valid where the block is scored, and the `gt` of a scalar one is not zero under a metric that divides by it (`relerr`, `absrelerr`, `sqrelerr`). | `ValueError` |
 
-Once these have passed, `setup()` raises nothing of its own before the MD
-starts; a `SumTrainer` runs them for both of its trainers before either
-samples. A loss function wrapped in a lambda cannot be read beforehand: an
-unknown `losstype_distribfn` then raises when the loss is first evaluated,
-after the first MD.
+Four more are checked when the loss function is
+`loss_thermodynamicperturbation`, as it is or preset with `functools.partial`.
+With each of them the standard loss is NaN or Inf, which makes every step a
+random one, or wrong, or fails when it is first evaluated, after the first MD:
 
-Nothing a run goes through with is refused. Two such cases are reported with
-a `UserWarning` instead: an `rdf` validation block naming an element the
-structure lacks, whose record is NaN while the fit is untouched, and a
-`select` that matches nothing in the starting structure but asks MDAnalysis
-for a position (`prop z > 20`, `around 3 element O`), since it may match in
-the trajectory.
+| Checked for the standard loss | Raises |
+| --- | --- |
+| `weight` is finite, and the `gt` of a scalar target finite and not zero. | `ValueError` |
+| The `gt` file of an `rdf` / `adf` target has as many bins as the analysis gives. | `ValueError` |
+| `elem1` and `elem2` of an `rdf` target each match an atom; the RDF is NaN in every frame otherwise. | `ValueError` |
+| A preset `losstype_distribfn` is `"wrightfactor"` or `"jsdivergence"` when the replica has a block under `rdf` or `adf`. | `ValueError` |
 
-Two more things are reported with a `UserWarning` when the trainer is built:
-an entry of `opt_fftypes` that is not the name of a parameter, under which
-nothing is optimized, and a key of `param_floors` that is not one. The names
+A loss function of your own, a lambda around the standard one included, is
+handed its targets unjudged in these four respects, since it may make
+something else of them; an unknown `losstype_distribfn` then raises when the
+loss is first evaluated, after the first MD.
+
+Two cases a run goes through with are reported with a `UserWarning`: an `rdf`
+block naming an element the structure lacks where that is not refused (a
+validation block, whose record is NaN while the fit is untouched, or a target
+of a loss function of your own), and a `select` that matches nothing in the
+starting structure but asks MDAnalysis for a position (`prop z > 20`,
+`around 3 element O`), since it may match in the trajectory.
+
+Three things are told when the trainer is built. The `gt` of a scalar
+validation block that is not a number is refused there, with Python's own
+`could not convert string to float`. An entry of `opt_fftypes` that is not
+the name of a parameter, under which nothing is optimized, and a key of
+`param_floors` that is not one are reported with a `UserWarning`. The names
 are those of the parameter tree, `Force/parameter` (`NonbondedForce/sigma`);
 a force alone (`NonbondedForce`) names no parameter.
 

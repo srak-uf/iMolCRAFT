@@ -573,24 +573,34 @@ def plot_validation_curves(curves: dict, validation_params: dict,
     plt.close(fig)
 
 
-def check_property_blocks(pdbfile, target_params: dict, validation_params: dict):
+def check_property_blocks(
+    pdbfile, target_params: dict, validation_params: dict, standard_loss=True
+):
     """
     Refuse the target and validation blocks of one replica that cannot be
     compared with its trajectory, before the MD has written one.
 
-    Nothing looked at needs the trajectory: that a block carries the keys
-    its property takes, that what is read as a number is one, that a
-    reference file can be read and has as many bins as the distribution it
-    is compared with, that the settings of a diffusion coefficient are valid
-    and that the structure holds the atoms a block names. Left unchecked,
-    each of them shows only after the first MD, as an error of the analysis
-    or as a loss that is NaN from the first epoch on.
+    What is looked at needs no trajectory:
 
-    Only what stopped the run after its MD, or spoiled the loss, is refused.
-    The two things a run got through with a correct fit are reported with a
-    ``UserWarning`` instead: the RDF of a validation block naming an element
-    the structure lacks, whose record is NaN, and a ``select`` that reads
-    the coordinates and matches nothing yet.
+    - every block has the keys its property takes;
+    - ``weight`` and the ``gt`` of a scalar are numbers, and a scalar
+      reference is one its metric can be computed against;
+    - the cutoffs and the bin width of an ``rdf`` / ``adf`` block make a
+      distribution, and its ``gt``, when it is the path of a file, can be
+      read and has as many bins;
+    - ``elem1`` to ``elem3`` and ``select`` match an atom of the structure;
+    - ``msd_type``, ``fit_range``, ``start``, ``stop`` and ``step`` of a
+      ``dself_cm2s`` block are ones the analysis takes.
+
+    These are the settings covered, not a proof that the analysis after the
+    MD cannot fail: what depends on the trajectory, such as the number of
+    frames a fit is left with, cannot be told here.
+
+    Only what stops a run after its MD, or spoils the standard loss, is
+    refused. What a run goes through with is reported with a ``UserWarning``
+    instead: an RDF of an element the structure lacks, which is NaN in every
+    frame, where it is not a target of the standard loss, and a ``select``
+    that reads the coordinates and matches nothing yet.
 
     Parameters
     ----------
@@ -603,6 +613,14 @@ def check_property_blocks(pdbfile, target_params: dict, validation_params: dict)
     validation_params : dict
         Validation blocks of the replica, as :func:`parser_dmffyaml` returns
         them or as they were handed to the trainer.
+    standard_loss : bool, optional
+        Whether the targets go to
+        :func:`~imolcraft.trainer.loss.loss_thermodynamicperturbation`.
+        Its arithmetic asks more of a target than reading it does: a finite
+        ``weight``, a finite scalar reference other than zero, a reference
+        curve of as many bins as the distribution, and an RDF that is not
+        NaN. Another loss function may make something else of the targets,
+        so False leaves these alone. Default True.
 
     Raises
     ------
@@ -629,14 +647,13 @@ def check_property_blocks(pdbfile, target_params: dict, validation_params: dict)
         adf_topology = md.load_topology(pdbfile)
 
     for where, prop, block, is_target in blocks:
+        # what the arithmetic of the standard loss asks on top of the reading
+        for_loss = is_target and standard_loss
         try:
-            # what the loss and the scores convert with float()
             if is_target:
-                _number(block, "weight")
-            if PROPERTY_KINDS[prop] == "scalar" and (
-                is_target or block.get("gt") is not None
-            ):
-                _number(block, "gt")
+                _number(block, "weight", finite=for_loss)
+            if PROPERTY_KINDS[prop] == "scalar":
+                _check_scalar_reference(block, is_target, for_loss)
 
             for key in PROPERTY_KEYS[prop]:
                 if not key.startswith("elem"):
@@ -654,25 +671,25 @@ def check_property_blocks(pdbfile, target_params: dict, validation_params: dict)
                     f"{key} = {block[key]!r} matches no atom of {pdbfile}, "
                     f"whose elements are {', '.join(sorted(present))}."
                 )
-                if prop == "rdf" and not is_target:
+                if prop == "rdf" and not for_loss:
                     # the RDF of nothing is NaN in every frame rather than an
-                    # error; that spoils a loss, but of a validation only its
-                    # own record, and the run went on
-                    warnings.warn(
-                        f"{where}: {message} Its distance to the reference "
-                        "will be recorded as NaN."
-                    )
+                    # error; that spoils the standard loss, but of a
+                    # validation only its own record, and the run went on
+                    warnings.warn(f"{where}: {message} Its RDF is NaN in every frame.")
                 else:
                     raise ValueError(message)
 
             if PROPERTY_KINDS[prop] == "distribution":
-                if prop == "rdf":
-                    nbins = _rdf_nbins(
-                        block["rcut12_A"], block.get("dr_A", DEFAULT_RDF_DR_A)
-                    )
-                else:
-                    nbins = len(_ADF_BINS) - 1
-                _read_reference(block["gt"], nbins)
+                nbins = _distribution_nbins(prop, block)
+                # anything else np.loadtxt takes, an open file or a list of
+                # lines, may be gone once it is read and is left to its reader
+                if isinstance(block["gt"], (str, os.PathLike)):
+                    if is_target and not standard_loss:
+                        # as get_target_gt reads it; what its length has to
+                        # be is up to the loss
+                        np.loadtxt(block["gt"]).T[1]
+                    else:
+                        _read_reference(block["gt"], nbins)
 
             if prop == "dself_cm2s":
                 # a setting left out takes a default, which is valid
@@ -680,19 +697,90 @@ def check_property_blocks(pdbfile, target_params: dict, validation_params: dict)
                     _check_msd_type(block["msd_type"])
                 if "fit_range" in block:
                     _check_fit_range(block["fit_range"])
+                # MDAnalysis asks the trajectory which frames these mean, and
+                # one frame is enough to refuse what is no slice at all
+                universe.trajectory.check_slice_indices(
+                    block.get("start"), block.get("stop"), block.get("step")
+                )
                 _check_selection(universe, block["select"], pdbfile, where)
         except FileNotFoundError as error:
             raise FileNotFoundError(f"{where}: {error}") from error
-        except (ValueError, TypeError, ZeroDivisionError) as error:
+        except (ValueError, TypeError, IndexError, ArithmeticError) as error:
             raise ValueError(f"{where}: {error}") from error
 
 
-def _number(block, key):
-    """Refuse ``block[key]`` unless ``float()`` takes it, which is how it is read."""
+def _number(block, key, finite=False):
+    """
+    ``block[key]`` as ``float()`` reads it, refused unless it is a number
+    and, where the arithmetic it enters needs one, a finite one.
+    """
     try:
-        float(block[key])
+        value = float(block[key])
     except (TypeError, ValueError) as error:
         raise ValueError(f"{key} = {block[key]!r} is not a number.") from error
+    if finite and not math.isfinite(value):
+        raise ValueError(f"{key} = {block[key]!r} is not a finite number.")
+    return value
+
+
+def _check_scalar_reference(block, is_target, for_loss):
+    """
+    Refuse the ``gt`` of a scalar block that cannot be compared with.
+
+    A target always has one and reads it with ``float()``; the standard loss
+    then divides by it. A validation block may go without, and is scored
+    with its metric when it has one.
+    """
+    if is_target:
+        if _number(block, "gt", finite=for_loss) == 0 and for_loss:
+            raise ValueError(
+                f"gt = {block['gt']!r} cannot be a reference: the loss "
+                "divides the deviation by it."
+            )
+    elif block.get("gt") is not None:
+        _number(block, "gt")
+        try:
+            # what scoring raises depends on the block alone, not on the value
+            _score_scalar(1.0, block)
+        except ZeroDivisionError as error:
+            raise ValueError(
+                f"gt = {block['gt']!r} cannot be a reference for the metric "
+                f"{block.get('metric', DEFAULT_SCALAR_METRIC)}, which divides "
+                "by it."
+            ) from error
+
+
+def _distribution_nbins(prop, block):
+    """
+    Number of bins of the distribution an ``rdf`` / ``adf`` block describes,
+    refused when its cutoffs or its bin width are not ones the analysis can
+    compute with.
+    """
+    if prop == "adf":
+        for key in ("rcut12_A", "rcut23_A"):
+            try:
+                # as calc_adf_frame converts it; nothing is closer than zero
+                usable = block[key] / 10.0 > 0
+            except TypeError:
+                usable = False
+            if not usable:
+                raise ValueError(
+                    f"{key} = {block[key]!r} is not a distance above zero."
+                )
+        return len(_ADF_BINS) - 1
+
+    rcut, dr = block["rcut12_A"], block.get("dr_A", DEFAULT_RDF_DR_A)
+    try:
+        nbins = _rdf_nbins(rcut, dr)
+        usable = nbins >= 1 and rcut > 0
+    except (TypeError, ValueError, ArithmeticError):
+        usable = False
+    if not usable:
+        raise ValueError(
+            f"rcut12_A = {rcut!r} and dr_A = {dr!r} make no RDF: they have to "
+            "be finite numbers with 0 < dr_A <= rcut12_A."
+        )
+    return nbins
 
 
 def _check_selection(universe, select, pdbfile, where):

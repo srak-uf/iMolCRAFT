@@ -556,10 +556,10 @@ class BaseTrainer:
 
     def _check_inputs(self) -> None:
         """
-        Refuse what :meth:`setup` could only find out after its sampling.
+        Check the inputs before :meth:`setup` starts anything expensive.
 
-        Called before anything expensive starts; a trainer whose setup
-        samples overrides it. Nothing to check by default.
+        A trainer whose setup samples overrides it with the mistakes it can
+        tell beforehand; nothing is checked by default.
         """
         pass
 
@@ -806,8 +806,9 @@ class SumTrainer(BaseTrainer):
         An optimizer state restored by :meth:`from_checkpoint` is kept, so that
         the momenta of the previous run survive a restart.
 
-        Both halves are checked before either is set up, so that a mistake in
-        the second does not wait for the sampling of the first.
+        Both halves are checked before either is set up, so that a mistake
+        their checks find in the second does not wait for the sampling of the
+        first.
         """
         self._check_inputs()
         self.trainer1.setup()
