@@ -78,8 +78,15 @@ def test_a_patched_submodule_does_not_stick_to_the_package(monkeypatch):
     assert imolcraft.calculator.DistanceCalculator is original
 
 
+@pytest.mark.parametrize("before", ["", "import jax\n"])
+@pytest.mark.parametrize("module", ["trainer.selection", "trainer.properties", "crafter.asemol"])
+def test_jax_arrays_made_after_an_import_are_in_double_precision(module, before):
+    code = f"{before}import imolcraft.{module}\nimport jax\nprint(jax.numpy.array(0.1).dtype)"
+    assert _run(code) == "float64"
+
+
 def test_the_selection_alone_reads_a_checkpoint_in_double_precision(tmp_path):
-    """Without dmff JAX is in 32 bit mode, which must not round the losses"""
+    """dmff is not loaded here, and in 32 bit mode JAX would round the losses"""
     path = tmp_path / "train_state_x.pkl"
     write = (
         "import jax, pickle; jax.config.update('jax_enable_x64', True); "

@@ -1,7 +1,21 @@
 """Re-exports of a package that import their submodule on first use."""
 
+import os
 import sys
 from importlib import import_module
+
+
+def use_double_precision():
+    """
+    Switch JAX to 64 bit, as loading dmff does, without loading either.
+
+    A package that used to load dmff on import calls this, so that JAX arrays
+    made after the import keep their precision.
+    """
+    if "jax" in sys.modules:
+        sys.modules["jax"].config.update("jax_enable_x64", True)
+    else:  # read by JAX when it is imported
+        os.environ["JAX_ENABLE_X64"] = "True"
 
 
 def lazy_exports(package, exports):
