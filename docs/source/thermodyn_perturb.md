@@ -769,6 +769,9 @@ device; `label` is the exception, and an override cannot set a value back to
 `None`. `initial_ffxml=` restarts from another force-field file than
 `chkpoint_{label}.xml`. A recorded optimizer state that no longer fits (another
 `optimizer_algo` or `opt_fftypes`) is replaced by a fresh one, with a message.
+The checkpoint stores `lr` and `clip` as lists with one value per entry of
+`opt_fftypes`, so pass both again when the new `opt_fftypes` has another
+length.
 
 The checkpoint holds paths, not the files themselves. `chkpoint_{label}.xml`,
 the input force-field XML files, the PDB files and the RDF/ADF reference files
@@ -922,7 +925,7 @@ Other outputs of a run:
 | File | Content |
 | --- | --- |
 | `xmlfiles/{label}.xml` | The input force fields merged into one file |
-| `xmlfiles/epoch_{label}-{N}.xml` | Force field after `N` update steps, which is the one the loss of epoch `N` (counted from 0, as in `epochs`) is measured with |
+| `xmlfiles/epoch_{label}-{N}.xml` | Force field after `N` update steps, which is the one the loss of epoch `N` (counted from 0, as in `epochs`) is measured with in a run that was not restarted |
 | `{label}_best.xml` | Force field of the smallest finite loss (`best_epoch`, `best_params`, `best_loss`) |
 | `xtcfiles/{label}_sample_{i}.xtc` | Trajectory of replica `i` (GROMACS files go under `gmxfiles/`) |
 | `{label}_learning_curve.png` | Learning curve (also `logy_` and `logylogx_` variants) |

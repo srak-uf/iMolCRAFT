@@ -145,7 +145,7 @@ When a species has several optimized conformers, the charges are fitted on the o
 | `type` | str | `resp`, `am1bcc` | Charge model, default `resp`. `am1bcc` runs antechamber/sqm alone, without Gaussian, but is refused with `software: psi4` |
 | `software` | str | `psi4`, `g16` | QM software for the electrostatic potential. Any value other than `psi4`, and a missing key, takes the Gaussian path |
 | `params` | dict | `{method: hf, basis: 6-31g(d)}` | Optional level of theory of the RESP fit. With `psi4` give both `method` and `basis`; other keys are ignored. With `g16` the dictionary is merged over the defaults (`method: hf`, `basis: 6-31g(d)`, `pop: mk`, `ioplist: [6/33=2, 6/42=6]`) and handed to the ASE Gaussian calculator, so its other keywords (`mem`, `nprocshared`, ...) may be given too |
-| `keys` | list | `[MOL_0]` | Fit only these species. Default: all |
+| `keys` | list | `[MOL_0]` | Fit only these species. Default: all. `build()` needs the charges of every species, so it fails after a `prep()` that left some out |
 
 ```{note}
 `method` and `basis` written directly under `charge:` (as in older examples) are ignored, with a warning. Put them under `charge.params`.

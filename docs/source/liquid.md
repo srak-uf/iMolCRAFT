@@ -191,7 +191,7 @@ craft.save_crafter("liquid_system.pkl")
 
 `save_crafter()` pickles the whole object (charges, settings and `mol_info` of every species) and also writes `MOL_{i}/mol_info.pkl` for each species. Both are stamped with the iMolCRAFT version and the git commit that wrote them.
 
-The pickle does not replace the files on disk: `build()` reads `MOL_{i}/MOL_{i}_resp.mol2` and the PDB files of `structure.molecules` again, by the paths stored at `prep()` time. Resume in the same working directory, with the `MOL_{i}/` directories in place.
+The pickle does not replace the files on disk: `build()` reads `MOL_{i}/MOL_{i}_resp.mol2` (`MOL_{i}_am1bcc.mol2` with `type: am1bcc`) and the PDB files of `structure.molecules` again, by the paths stored at `prep()` time. Resume in the same working directory, with the `MOL_{i}/` directories in place.
 
 Resume in a new session:
 
