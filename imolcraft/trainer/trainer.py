@@ -1065,13 +1065,18 @@ class ThermodynamicTrainer(BaseTrainer):
         reason they do not look at. A run that went through with a correct
         fit before they existed still does.
 
+        Whatever they raise is a ``ValueError``, a ``KeyError`` for a key a
+        block lacks or the ``OSError`` of a file that cannot be read, and
+        says which block or setting it is about.
+
         Here rather than in the constructor because the answers depend on
         the machine and on the files around, and a trainer rebuilt with
         ``from_checkpoint(setup=False)`` to be looked at needs neither.
         """
         try:
             openmm.Platform.getPlatformByName(self.device)
-        except openmm.OpenMMException as error:
+        except Exception as error:
+            # a name OpenMM does not know, or a value that is no name at all
             platforms = [
                 openmm.Platform.getPlatform(i).getName()
                 for i in range(openmm.Platform.getNumPlatforms())
@@ -1084,23 +1089,34 @@ class ThermodynamicTrainer(BaseTrainer):
             ) from error
 
         for idx, targets in enumerate(self.target_params):
-            # None for a loss function of the user's own, which may make of
-            # the targets whatever it likes
-            settings = standard_loss_settings(self.loss_fn[idx])
-            # the name is only read where there is a distribution to compare,
-            # and an rdf / adf section without a block holds none
-            if (
-                settings is not None
-                and "losstype_distribfn" in settings
-                and any(targets.get(name) for name in DISTRIBUTION_TARGETS)
-            ):
-                _distribution_loss(settings["losstype_distribfn"])
-            check_property_blocks(
-                self.pdbfile_vsite[idx],
-                targets,
-                self.validation_params[idx],
-                standard_loss=settings is not None,
-            )
+            try:
+                # None for a loss function of the user's own, which may make
+                # of the targets whatever it likes
+                settings = standard_loss_settings(self.loss_fn[idx])
+                check_property_blocks(
+                    self.pdbfile_vsite[idx],
+                    targets,
+                    self.validation_params[idx],
+                    standard_loss=settings is not None,
+                )
+                # the name is only read where there is a distribution to
+                # compare, and an rdf / adf section without a block holds none
+                if (
+                    settings is not None
+                    and "losstype_distribfn" in settings
+                    and any(targets.get(name) for name in DISTRIBUTION_TARGETS)
+                ):
+                    _distribution_loss(settings["losstype_distribfn"])
+            except (KeyError, ValueError, OSError, Warning):
+                # of the types these checks raise, and saying what about
+                raise
+            except Exception as error:
+                # nothing else gets out as it is, not what a loss function or
+                # a set of targets of another shape runs into either
+                raise ValueError(
+                    f"The inputs of {_state_name(idx)} cannot be checked: "
+                    f"{type(error).__name__}: {error}"
+                ) from error
 
     def setup(self) -> None:
         """

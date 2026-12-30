@@ -665,15 +665,20 @@ is not checked.
 
 `setup()` checks the settings below before it starts the first MD, so that a
 mistake in one of them costs seconds instead of one sampling; a `SumTrainer`
-runs the same checks for both of its trainers before either samples. An error
-about a block names it, e.g. `target rdf: Li-O: elem2 = 'Ox' matches no atom
-of vs_supercell.pdb, whose elements are B, F, Li, O, S.`
+runs the same checks for both of its trainers before either samples. The
+errors of these checks name the block or the setting they are about, e.g.
+`target rdf: Li-O: elem2 = 'Ox' matches no atom of vs_supercell.pdb, whose
+elements are B, F, Li, O, S.` They are a `ValueError`, a `KeyError` for a key
+a block lacks, or the `OSError` of a file that cannot be read, of the type it
+was raised with (`FileNotFoundError`, `IsADirectoryError`, ...).
 
 The tables are what is checked, not everything that can stop a run after its
 MD: what depends on the trajectory, such as how many frames an MSD fit is left
 with or whether any triplet lies within the cutoffs of an ADF, cannot be told
 beforehand. A run that went through with a correct fit before these checks
-existed still does.
+existed still does. No check uses up what it looks at: a `gt` or a `fit_range`
+handed over as an open file or an iterator is left unread for the analysis,
+and so goes unchecked.
 
 | Checked | Raises |
 | --- | --- |
@@ -681,9 +686,9 @@ existed still does.
 | Every target and validation block has the keys its property takes, also when it was handed to the trainer as a dict and not read by `parser_dmffyaml`. | `KeyError` |
 | `weight` of every target and `gt` of a scalar target are numbers. | `ValueError` |
 | `rcut12_A` and `dr_A` of an `rdf` block are finite numbers with `0 < dr_A <= rcut12_A`; `rcut12_A` and `rcut23_A` of an `adf` block are numbers above zero. A string such as `"2.0"` is not a number here. | `ValueError` |
-| The `gt` of an `rdf` / `adf` block given as the path of a file can be read; under a validation block it also has as many bins as the analysis gives, `int(rcut12_A / dr_A)` for an RDF and 180 for an ADF. A `gt` handed over as an open file or as lines is not read ahead. | `FileNotFoundError`, `ValueError` |
+| The `gt` of an `rdf` / `adf` block given as the path of a file can be read; under a validation block it also has as many bins as the analysis gives, `int(rcut12_A / dr_A)` for an RDF and 180 for an ADF. A `gt` handed over as an open file or as lines is not read ahead. | `OSError` (`FileNotFoundError`, `IsADirectoryError`, ...), `ValueError` |
 | `elem1`, `elem2` and `elem3` of an `adf` block each match an atom of the structure. | `ValueError` |
-| `select` of a `dself_cm2s` block is a selection MDAnalysis can read and matches an atom; `msd_type` and `fit_range` are valid; `start`, `stop` and `step`, where given, are integers, `step` not zero. | `ValueError` |
+| `select` of a `dself_cm2s` block is a selection MDAnalysis can read and matches an atom; `msd_type` is valid, and so is a `fit_range` given as a list or a tuple; `start`, `stop` and `step`, where given, are integers, `step` not zero. | `ValueError` |
 | The `metric` of a validation block is valid where the block is scored, and the `gt` of a scalar one is not zero under a metric that divides by it (`relerr`, `absrelerr`, `sqrelerr`). | `ValueError` |
 
 Four more are checked when the loss function is
@@ -710,13 +715,15 @@ of a loss function of your own), and a `select` that matches nothing in the
 starting structure but asks MDAnalysis for a position (`prop z > 20`,
 `around 3 element O`), since it may match in the trajectory.
 
-Three things are told when the trainer is built. The `gt` of a scalar
-validation block that is not a number is refused there, with Python's own
-`could not convert string to float`. An entry of `opt_fftypes` that is not
-the name of a parameter, under which nothing is optimized, and a key of
-`param_floors` that is not one are reported with a `UserWarning`. The names
-are those of the parameter tree, `Force/parameter` (`NonbondedForce/sigma`);
-a force alone (`NonbondedForce`) names no parameter.
+What the trainer refuses when it is built is not one of these checks and is
+as it was, with Python's own message: the `gt` of a scalar validation block
+that is not a number (`could not convert string to float`) and a validation
+block that gives a `gt` and no `property` (`KeyError: 'property'`). Two things
+are reported
+with a `UserWarning` there: an entry of `opt_fftypes` that is not the name of
+a parameter, under which nothing is optimized, and a key of `param_floors`
+that is not one. The names are those of the parameter tree, `Force/parameter`
+(`NonbondedForce/sigma`); a force alone (`NonbondedForce`) names no parameter.
 
 #### Choosing the MD Software
 

@@ -1,5 +1,7 @@
 #!/usr/bin/env python
 import os
+from collections.abc import Iterable
+
 import yaml
 import numpy as np
 import openmm
@@ -589,12 +591,15 @@ def check_property_blocks(
       distribution, and its ``gt``, when it is the path of a file, can be
       read and has as many bins;
     - ``elem1`` to ``elem3`` and ``select`` match an atom of the structure;
-    - ``msd_type``, ``fit_range``, ``start``, ``stop`` and ``step`` of a
-      ``dself_cm2s`` block are ones the analysis takes.
+    - ``msd_type``, ``start``, ``stop`` and ``step`` of a ``dself_cm2s``
+      block are ones the analysis takes, and so is a ``fit_range`` given as
+      a list or a tuple.
 
     These are the settings covered, not a proof that the analysis after the
     MD cannot fail: what depends on the trajectory, such as the number of
-    frames a fit is left with, cannot be told here.
+    frames a fit is left with, cannot be told here. No check uses up what it
+    looks at: a value that may be read once only, an iterator or an open
+    file, is left unread for the analysis and goes unchecked.
 
     Only what stops a run after its MD, or spoils the standard loss, is
     refused. What a run goes through with is reported with a ``UserWarning``
@@ -624,32 +629,45 @@ def check_property_blocks(
 
     Raises
     ------
-    ValueError, KeyError, FileNotFoundError
-        Naming the block at fault.
+    ValueError, KeyError, OSError
+        Naming the block at fault: a ``KeyError`` for a key the block lacks,
+        the ``OSError`` of a file that cannot be read, of the type it was
+        raised with (``FileNotFoundError``, ``IsADirectoryError``, ...), and
+        a ``ValueError`` for anything else that goes wrong while a block is
+        looked at, whatever it was raised as, with the original as its cause.
     """
-    blocks = []
-    for prop, target in target_params.items():
-        if prop in REQUIRED_TARGET_KEYS:
+    # everything below runs under the one handler at the end, with `where`
+    # saying what is being looked at, so that nothing leaves without its name
+    where = "the targets"
+    try:
+        blocks = []
+        for prop, target in target_params.items():
+            if prop not in REQUIRED_TARGET_KEYS:
+                continue
+            where = f"target {prop}"
             blocks += [
                 (f"target {name}", prop, block, True)
                 for name, block in _target_blocks(prop, target)
             ]
-    for name, block in validation_params.items():
-        prop = _check_validation_block(name, block, strict=False)
-        blocks.append((f"validation target {name}", prop, block, False))
+        where = "the validation blocks"
+        for name, block in validation_params.items():
+            where = f"validation target {name}"
+            prop = _check_validation_block(name, block, strict=False)
+            blocks.append((where, prop, block, False))
 
-    # each property is asked through the library that computes it, so that
-    # the answer here is the one its analysis will get
-    universe = adf_topology = None
-    if any(PROPERTY_KEYS[prop] for _, prop, _, _ in blocks):
-        universe = MDAnalysis.Universe(pdbfile)
-    if any(prop == "adf" for _, prop, _, _ in blocks):
-        adf_topology = md.load_topology(pdbfile)
+        # each property is asked through the library that computes it, so
+        # that the answer here is the one its analysis will get
+        where = f"the structure {pdbfile}"
+        universe = adf_topology = None
+        if any(PROPERTY_KEYS[prop] for _, prop, _, _ in blocks):
+            universe = MDAnalysis.Universe(pdbfile)
+        if any(prop == "adf" for _, prop, _, _ in blocks):
+            adf_topology = md.load_topology(pdbfile)
 
-    for where, prop, block, is_target in blocks:
-        # what the arithmetic of the standard loss asks on top of the reading
-        for_loss = is_target and standard_loss
-        try:
+        for where, prop, block, is_target in blocks:
+            # what the arithmetic of the standard loss asks on top of the
+            # reading
+            for_loss = is_target and standard_loss
             if is_target:
                 _number(block, "weight", finite=for_loss)
             if PROPERTY_KINDS[prop] == "scalar":
@@ -681,8 +699,9 @@ def check_property_blocks(
 
             if PROPERTY_KINDS[prop] == "distribution":
                 nbins = _distribution_nbins(prop, block)
-                # anything else np.loadtxt takes, an open file or a list of
-                # lines, may be gone once it is read and is left to its reader
+                # only the path of a file is read: whatever else np.loadtxt
+                # takes, an open file above all, may hold its lines for one
+                # reading, which belongs to the reader after the MD
                 if isinstance(block["gt"], (str, os.PathLike)):
                     if is_target and not standard_loss:
                         # as get_target_gt reads it; what its length has to
@@ -695,18 +714,42 @@ def check_property_blocks(
                 # a setting left out takes a default, which is valid
                 if "msd_type" in block:
                     _check_msd_type(block["msd_type"])
-                if "fit_range" in block:
-                    _check_fit_range(block["fit_range"])
+                # only a list or a tuple is unpacked, which leaves it as it
+                # was, and what cannot be iterated at all, which fails here
+                # as in the analysis: anything else, an iterator above all,
+                # may hand out its values once, and that is for the analysis
+                fit_range = block.get("fit_range")
+                if "fit_range" in block and (
+                    isinstance(fit_range, (list, tuple))
+                    or not isinstance(fit_range, Iterable)
+                ):
+                    _check_fit_range(fit_range)
                 # MDAnalysis asks the trajectory which frames these mean, and
                 # one frame is enough to refuse what is no slice at all
                 universe.trajectory.check_slice_indices(
                     block.get("start"), block.get("stop"), block.get("step")
                 )
                 _check_selection(universe, block["select"], pdbfile, where)
-        except FileNotFoundError as error:
-            raise FileNotFoundError(f"{where}: {error}") from error
-        except (ValueError, TypeError, IndexError, ArithmeticError) as error:
-            raise ValueError(f"{where}: {error}") from error
+    except Warning:
+        # a warning the caller's filter turned into an error is the caller's
+        raise
+    except Exception as error:
+        if where in str(error) and isinstance(error, (KeyError, ValueError, OSError)):
+            # from a check that names its block itself, a missing key above all
+            raise
+        if isinstance(error, (ValueError, OSError)):
+            message = f"{where}: {error}"
+        else:
+            # the type is most of what a foreign error has to say
+            message = f"{where}: {type(error).__name__}: {error}"
+        named = ValueError(message)
+        if isinstance(error, OSError):
+            # its own type says what is wrong with the file
+            try:
+                named = type(error)(message)
+            except Exception:
+                named = OSError(message)
+        raise named from error
 
 
 def _number(block, key, finite=False):
@@ -796,7 +839,7 @@ def _check_selection(universe, select, pdbfile, where):
     """
     try:
         matched = universe.select_atoms(select)
-    except MDAnalysis.exceptions.SelectionError as error:
+    except Exception as error:
         raise ValueError(
             f"select = {select!r} is not a selection MDAnalysis can read: {error}"
         ) from error

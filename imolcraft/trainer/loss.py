@@ -142,12 +142,14 @@ _DISTRIBUTION_LOSSES = {
 
 def _distribution_loss(losstype_distribfn):
     """The loss comparing two distributions that goes by this name."""
-    if losstype_distribfn not in _DISTRIBUTION_LOSSES:
+    try:
+        return _DISTRIBUTION_LOSSES[losstype_distribfn]
+    except Exception as error:
+        # a name that is not there, or a value that cannot be a name at all
         raise ValueError(
             f"Unknown losstype_distribfn: {losstype_distribfn!r}. Must be one "
             f"of {list(_DISTRIBUTION_LOSSES)}."
-        )
-    return _DISTRIBUTION_LOSSES[losstype_distribfn]
+        ) from error
 
 
 def relative_error(pred, gt):

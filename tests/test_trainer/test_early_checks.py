@@ -14,6 +14,7 @@ import pytest
 from openmm import app
 
 from imolcraft.calculator.md import MDCalculator
+from imolcraft.trainer.properties import TARGET_KEYS, VALIDATION_KEYS
 from imolcraft.calculator.omm import OpenMMCalculator
 from imolcraft.trainer import dmff_utils, loss
 from imolcraft.trainer.base import (
@@ -343,9 +344,13 @@ def test_a_name_the_loss_does_not_know_is_left_alone():
         ({"fit_range": 0.5}, "validation target d: "),
         ({"msd_type": "xyzz"}, "validation target d: msd_type must be one of"),
         ({"step": 0}, "validation target d: Step size is zero"),
-        ({"step": "2"}, "validation target d: step is not an integer"),
-        ({"start": 1.5}, "validation target d: start is not an integer"),
-        ({"stop": "end"}, "validation target d: stop is not an integer"),
+        ({"step": "2"}, "validation target d: TypeError: step is not an integer"),
+        ({"start": 1.5}, "validation target d: TypeError: start is not an integer"),
+        ({"stop": "end"}, "validation target d: TypeError: stop is not an integer"),
+        # what MDAnalysis makes of a value that is no selection at all
+        ({"select": 123}, "validation target d: select = 123 is not a selection"),
+        # an empty selection to MDAnalysis, as "" is
+        ({"select": None}, "validation target d: select = None matches no atom"),
         ({"select": "elment C"}, "validation target d: select = 'elment C' is not"),
         ({"select": "element Li"},
          "validation target d: select = 'element Li' matches no atom"),
@@ -433,6 +438,200 @@ def test_a_metric_is_checked_where_it_is_read():
             )
 
 
+# -- a check never uses up what it looks at ------------------------------------
+
+
+def _valid_block(tmp_path, prop, validation):
+    """A block of ``prop`` that passes, with every key it may carry."""
+    block = {
+        "density_gcm3": {"gt": 0.4},
+        "rdf": dict(_rdf(_reference(tmp_path / "rdf.txt", 800)), dr_A=0.01,
+                    intermolecular=False),
+        "adf": _adf(_reference(tmp_path / "adf.txt", 180)),
+        "dself_cm2s": {"select": "element C", "msd_type": "xyz",
+                       "fit_range": [0.1, 0.5], "start": 0, "stop": None,
+                       "step": 1, "gt": 1e-6},
+    }[prop]
+    if validation:
+        block = {**block, "property": prop, "metric": (
+            "wrightfactor" if prop in ("rdf", "adf") else "relerr")}
+        block.pop("weight", None)
+    else:
+        block["weight"] = 1.0
+    return block
+
+
+_EVERY_KEY = [
+    (validation, prop, key)
+    for validation, keys in ((False, TARGET_KEYS), (True, VALIDATION_KEYS))
+    for prop in ("density_gcm3", "rdf", "adf", "dself_cm2s")
+    if prop in keys
+    for key in keys[prop]
+    if key != "property"
+]
+
+
+@pytest.mark.parametrize("validation, prop, key", _EVERY_KEY)
+@pytest.mark.parametrize("standard_loss", [True, False])
+def test_no_check_uses_up_a_value_that_can_be_read_once(
+    tmp_path, validation, prop, key, standard_loss
+):
+    """
+    An iterator hands out what it holds once. Whatever the check makes of one
+    under any key of any block, the values are still there for the reader the
+    block was written for, and the block is the one that was handed over.
+    """
+    block = _valid_block(tmp_path, prop, validation)
+    assert key in block, "the block has to carry every key it may"
+    held = ["0.0 1.0", "0.8 1.0"] if key == "gt" else [0.0, 0.8]
+    block[key] = once = iter(held)
+    before = dict(block)
+    name = "x" if validation or prop == "density_gcm3" else "pair"
+    targets = {} if validation else (
+        {prop: block} if prop == "density_gcm3" else {prop: {name: block}}
+    )
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            dmff_utils.check_property_blocks(
+                VS_PDB, targets, {name: block} if validation else {},
+                standard_loss=standard_loss,
+            )
+    except (ValueError, KeyError, OSError):
+        pass  # refusing it is fine, reading it is not
+    assert block == before and block[key] is once
+    assert list(once) == held
+
+
+def test_an_open_file_is_not_an_iterator_to_python_and_is_left_alone_as_well(tmp_path):
+    """
+    tempfile hands out a wrapper that isinstance() does not take for an
+    iterator, so what is read is decided by what a path is, not by what an
+    iterator is.
+    """
+    import tempfile
+
+    with tempfile.NamedTemporaryFile("w+", dir=tmp_path) as handle:
+        handle.write(_lines(800))
+        handle.seek(0)
+        dmff_utils.check_property_blocks(VS_PDB, {"rdf": {"C-N": _rdf(handle)}}, {})
+        assert handle.tell() == 0
+
+
+# -- whatever goes wrong comes out under the name of its block -----------------
+
+
+class _Odd(Exception):
+    """An exception of no type the checks know."""
+
+
+class _OddFileError(OSError):
+    """An OSError that cannot be built from a message alone."""
+
+    def __init__(self, code, url, headers):
+        super().__init__(code, url)
+
+
+@pytest.mark.parametrize(
+    "raised, expected, message",
+    [
+        (_Odd("boom"), ValueError, "target rdf: C-N: _Odd: boom"),
+        (RuntimeError(), ValueError, "target rdf: C-N: RuntimeError: "),
+        # a KeyError that names no block is not one of a missing key
+        (KeyError("stray"), ValueError, "target rdf: C-N: KeyError: 'stray'"),
+        (ZeroDivisionError("by zero"), ValueError,
+         "target rdf: C-N: ZeroDivisionError: by zero"),
+        (ValueError("of the check"), ValueError, "target rdf: C-N: of the check"),
+        (PermissionError(13, "Permission denied", "gt.txt"), PermissionError,
+         "target rdf: C-N: .Errno 13. Permission denied: 'gt.txt'"),
+        (_OddFileError(404, "http://x", None), OSError, "target rdf: C-N: "),
+    ],
+)
+def test_whatever_a_check_of_a_block_raises_comes_out_under_the_name_of_the_block(
+    monkeypatch, tmp_path, raised, expected, message
+):
+    """Not by a list of what the checks may raise: this one raises as it likes"""
+
+    def check(prop, block):
+        raise raised
+
+    monkeypatch.setattr(dmff_utils, "_distribution_nbins", check)
+    targets = {"rdf": {"C-N": _rdf(_reference(tmp_path / "rdf.txt", 800))}}
+    with pytest.raises(expected, match=message) as error:
+        dmff_utils.check_property_blocks(VS_PDB, targets, {})
+    assert type(error.value) is expected
+    assert error.value.__cause__ is raised
+
+
+def test_what_goes_wrong_before_a_block_is_reached_is_named_as_well(monkeypatch):
+    """The section that is no dict of blocks, and the structure that cannot be read"""
+    with pytest.raises(ValueError, match="target rdf: AttributeError: "):
+        dmff_utils.check_property_blocks(VS_PDB, {"rdf": None}, {})
+    with pytest.raises(ValueError, match="the targets: AttributeError: "):
+        dmff_utils.check_property_blocks(VS_PDB, None, {})
+    block = {"property": "dself_cm2s", "select": "element C"}
+    with pytest.raises(FileNotFoundError, match="the structure no_such.pdb: "):
+        dmff_utils.check_property_blocks("no_such.pdb", {}, {"d": block})
+
+
+def test_a_warning_turned_into_an_error_stays_the_warning(tmp_path):
+    """It is the caller's filter that raises it, and the caller's to catch"""
+    rdf = {"property": "rdf", "elem1": "C", "elem2": "Li", "rcut12_A": 8.0,
+           "gt": _reference(tmp_path / "rdf.txt", 800)}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        warnings.filterwarnings("error", message="validation target g: elem2")
+        with pytest.raises(UserWarning, match="validation target g: elem2 = 'Li'"):
+            dmff_utils.check_property_blocks(VS_PDB, {}, {"g": rdf})
+
+
+def test_an_element_that_cannot_be_selected_is_refused_under_its_block(tmp_path):
+    """MDAnalysis has an error of its own for it, raised after the MD before"""
+    rdf = {"rdf": {"x": _rdf(_reference(tmp_path / "rdf.txt", 800), elem1="")}}
+    with pytest.raises(ValueError, match="target rdf: x: SelectionError: ") as error:
+        dmff_utils.check_property_blocks(VS_PDB, rdf, {})
+    assert type(error.value) is ValueError and error.value.__cause__ is not None
+
+
+def test_an_element_is_judged_by_the_library_that_selects_it(tmp_path):
+    """
+    mdtraj, which computes the ADF, reads an empty name as every atom, and
+    such a run goes through: what MDAnalysis makes of it is beside the point.
+    """
+    adf = {"adf": {"x": _adf(_reference(tmp_path / "adf.txt", 180), elem2="")}}
+    dmff_utils.check_property_blocks(VS_PDB, adf, {})
+
+
+def test_a_reference_that_is_a_directory_keeps_the_error_of_the_file(tmp_path):
+    """The type says what is wrong with the file, the message which block reads it"""
+    targets = {"rdf": {"C-N": _rdf(str(tmp_path))}}
+    for standard_loss in (True, False):
+        with pytest.raises(IsADirectoryError, match="target rdf: C-N: ") as error:
+            dmff_utils.check_property_blocks(
+                VS_PDB, targets, {}, standard_loss=standard_loss
+            )
+        assert isinstance(error.value.__cause__, IsADirectoryError)
+    validation = {"g": {"property": "rdf", "elem1": "C", "elem2": "N",
+                        "rcut12_A": 8.0, "gt": str(tmp_path)}}
+    with pytest.raises(IsADirectoryError, match="validation target g: "):
+        dmff_utils.check_property_blocks(VS_PDB, {}, validation)
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        {"property": "density_gcm3", "gt": 1, "metric": ["relerr"]},
+        {"property": ["density_gcm3"]},
+        {"property": "rdf", "elem1": "C", "elem2": "N", "rcut12_A": 8.0,
+         "gt": "unused.txt", "metric": {"wrightfactor": 1}},
+    ],
+)
+def test_a_value_that_cannot_be_a_name_is_refused_under_its_block(block):
+    """A list where a name is looked up cannot even be looked up"""
+    with pytest.raises(ValueError, match="validation target v: TypeError: unhashable"):
+        dmff_utils.check_property_blocks(VS_PDB, {}, {"v": block})
+
+
 # -- loss ------------------------------------------------------------------------
 
 
@@ -459,6 +658,17 @@ def test_an_unknown_distribution_loss_is_refused(monkeypatch):
         _thermo_loss(target_gt, target_pred, losstype_distribfn="wrigthfactor")
     assert "Unknown losstype_distribfn: 'wrigthfactor'" in str(error.value)
     assert "['wrightfactor', 'jsdivergence']" in str(error.value)
+
+
+def test_a_distribution_loss_that_cannot_be_a_name_is_refused_alike(monkeypatch):
+    """A list cannot be looked up, which is no reason for another kind of error"""
+    _fake_weights(monkeypatch, 3)
+    target_gt = {"rdf": {"a": {"gt": jnp.ones(4), "weight": 1.0}}}
+    target_pred = {"rdf": {"a": jnp.full((3, 4), 2.0)}}
+    for name in (["wrightfactor"], {"wrightfactor": 1}, None):
+        with pytest.raises(ValueError, match="Unknown losstype_distribfn: ") as error:
+            _thermo_loss(target_gt, target_pred, losstype_distribfn=name)
+        assert repr(name) in str(error.value)
 
 
 def test_a_known_distribution_loss_gives_what_it_gave(monkeypatch):
@@ -670,6 +880,69 @@ def test_a_device_openmm_does_not_know_is_refused_before_the_md(make_trainer):
     trainer = make_trainer(device="GPU")
     with pytest.raises(ValueError, match="device 'GPU' is not an OpenMM platform"):
         trainer.setup()
+
+
+@pytest.mark.parametrize("device", [None, 0, ["CPU"]])
+def test_a_device_that_is_no_name_is_refused_as_an_unknown_one(make_trainer, device):
+    """OpenMM has a TypeError for it, which says nothing about the device"""
+    trainer = make_trainer(device=device)
+    with pytest.raises(ValueError, match="device .* is not an OpenMM platform"):
+        trainer._check_inputs()
+    assert make_trainer.started == []
+
+
+def test_a_distribution_loss_that_is_no_name_is_refused_before_the_md(
+    make_trainer, tmp_path
+):
+    listed = partial(
+        loss.loss_thermodynamicperturbation, losstype_distribfn=["wrightfactor"]
+    )
+    rdf = {"C-N": _rdf(_reference(tmp_path / "rdf.txt", 800))}
+    trainer = make_trainer(loss_fn=listed, target_params={"rdf": rdf})
+    with pytest.raises(ValueError, match="Unknown losstype_distribfn: ..wrightfactor"):
+        trainer._check_inputs()
+
+
+def test_a_metric_that_is_no_name_is_refused_before_the_md(make_trainer):
+    trainer = make_trainer(
+        validation_params={"rho": {"property": "density_gcm3", "gt": 1,
+                                   "metric": ["relerr"]}}
+    )
+    with pytest.raises(ValueError, match="validation target rho: TypeError: unhash"):
+        trainer._check_inputs()
+
+
+def test_a_fit_range_given_as_an_iterator_is_left_for_the_analysis(make_trainer):
+    """It ran before the checks existed: the analysis reads it, once"""
+    fit_range = iter([0.0, 0.8])
+    block = {"property": "dself_cm2s", "select": "element C", "fit_range": fit_range}
+    before = dict(block)
+    trainer = make_trainer(validation_params={"d": block})
+    trainer._check_inputs()
+    with pytest.raises(_MDStarted):
+        trainer.setup()
+    assert block == before and block["fit_range"] is fit_range
+    assert tuple(fit_range) == (0.0, 0.8)
+
+
+@pytest.mark.parametrize(
+    "options, message",
+    [
+        # fewer loss functions than replicas
+        ({"loss_fn": []}, "The inputs of sample_0 cannot be checked: IndexError"),
+        ({"target_params": [None]}, "the targets: AttributeError"),
+        ({"target_params": {"density_gcm3": None}}, "target density_gcm3: TypeError"),
+    ],
+)
+def test_inputs_of_another_shape_are_refused_as_the_checks_refuse(
+    make_trainer, options, message
+):
+    """Whatever the checks run into is theirs to name, not the caller's to guess"""
+    trainer = make_trainer(**options)
+    with pytest.raises(ValueError, match=message) as error:
+        trainer._check_inputs()
+    assert type(error.value) is ValueError and error.value.__cause__ is not None
+    assert make_trainer.started == []
 
 
 def test_a_missing_reference_is_refused_before_the_md(make_trainer):

@@ -40,11 +40,19 @@ fixes and backwards-compatible additions moves the patch number.
   one of them used to stop the run only after its first MD, or to make the
   loss NaN, Inf or wrong. The list is what is checked, not everything that
   can stop a run after its MD, and a run that went through with a correct
-  fit still does. An error about a target or validation block names it
-  (`target rdf: Li-O: elem2 = 'Ox' matches no atom of vs_supercell.pdb, whose
-  elements are B, F, Li, O, S.`). The `gt` of a scalar validation block that
-  is not a number is refused when the trainer is built, as before and with
-  Python's own message.
+  fit still does. The errors of these checks name the block or the setting
+  they are about (`target rdf: Li-O: elem2 = 'Ox' matches no atom of
+  vs_supercell.pdb, whose elements are B, F, Li, O, S.`) and are a
+  `ValueError`, a `KeyError` for a key a block lacks, or the `OSError` of a
+  file that cannot be read, of the type it was raised with
+  (`FileNotFoundError`, `IsADirectoryError`, ...). No check uses up what it
+  looks at: a `gt` or a `fit_range` handed over as an open file or an
+  iterator is left unread for the analysis, and so goes unchecked.
+  What the trainer refuses when it is built is not one of these checks and
+  is as before, with Python's own message: the `gt` of a scalar validation
+  block that is not a number (`could not convert string to float`) and a
+  validation block that gives a `gt` and no `property` (`KeyError:
+  'property'`).
   `loss_thermodynamicperturbation` itself now raises a `ValueError` for a
   `losstype_distribfn` it does not know, where every `rdf` and `adf` target
   used to count as zero; a run with no block under `rdf` or `adf` is
@@ -78,9 +86,9 @@ fixes and backwards-compatible additions moves the patch number.
     gives; a `gt` given as an open file or as lines is not read ahead;
   - `elem1` to `elem3` of an `adf` block match an atom of the structure;
   - `select` of a `dself_cm2s` block is a selection MDAnalysis can read that
-    matches an atom, `msd_type` and `fit_range` are valid, and `start`,
-    `stop` and `step`, where given, are integers with a `step` other than
-    zero;
+    matches an atom, `msd_type` is valid and so is a `fit_range` given as a
+    list or a tuple, and `start`, `stop` and `step`, where given, are
+    integers with a `step` other than zero;
   - the `metric` of a validation block is valid where it is read, and the
     `gt` of a scalar one is not zero under a metric that divides by it;
   - with `loss_thermodynamicperturbation` as the loss function, as it is or
