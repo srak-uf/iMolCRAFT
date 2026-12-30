@@ -297,6 +297,66 @@ def test_replacing_leaves_nothing_behind_when_it_is_interrupted(tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir()) == ["state.pkl", "state.xml"]
 
 
+@pytest.mark.parametrize("error", [OSError, KeyboardInterrupt])
+def test_a_temporary_file_that_is_not_handed_over_is_not_left(
+    error, tmp_path, monkeypatch
+):
+    """Closing its descriptor failed, after the file was made and before
+    the block knew of it: the removal was skipped. Here it is the second of
+    two, so the first, which the block does know, has to go as well"""
+    one, two = tmp_path / "state.pkl", tmp_path / "state.xml"
+    one.write_text("old pkl")
+    two.write_text("old xml")
+    made = []
+    mkstemp, close = tempfile.mkstemp, os.close
+
+    def noted(*args, **kwargs):
+        fd, name = mkstemp(*args, **kwargs)
+        made.append(fd)
+        return fd, name
+
+    def fails_for_the_second(fd):
+        close(fd)
+        if len(made) == 2 and fd == made[1]:
+            made.append(None)  # once: the number is free to be used again
+            raise error("after the descriptor was closed")
+
+    monkeypatch.setattr(tempfile, "mkstemp", noted)
+    monkeypatch.setattr(os, "close", fails_for_the_second)
+    if error is OSError:
+        # no temporary file for the second, so none for the first either
+        with _replacing(str(one), str(two)) as names:
+            assert names == [str(one), str(two)]
+            assert list(tmp_path.glob("*.tmp")) == []
+    else:
+        with pytest.raises(KeyboardInterrupt):
+            with _replacing(str(one), str(two)):
+                raise AssertionError("the block is not entered")
+
+    assert len(made) == 3
+    assert (one.read_text(), two.read_text()) == ("old pkl", "old xml")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["state.pkl", "state.xml"]
+
+
+def test_one_path_that_cannot_be_replaced_has_all_written_in_place(
+    tmp_path, monkeypatch
+):
+    """Also the ones that could be: no temporary file is made for any"""
+    def no_temporary_file(*args, **kwargs):
+        raise AssertionError("no temporary file when one path is not plain")
+
+    plain, linked = tmp_path / "state.pkl", tmp_path / "state.xml"
+    plain.write_text("old pkl")
+    (tmp_path / "elsewhere.xml").write_text("old xml")
+    linked.symlink_to("elsewhere.xml")
+    assert _replaceable(str(plain)) and not _replaceable(str(linked))
+
+    monkeypatch.setattr(tempfile, "mkstemp", no_temporary_file)
+    for paths in ([str(plain), str(linked)], [str(linked), str(plain)]):
+        with _replacing(*paths) as names:
+            assert names == paths
+
+
 def test_replacing_does_not_hide_the_failure_behind_one_of_its_cleanup(tmp_path):
     path = tmp_path / "state.pkl"
     path.write_text("old")
@@ -1238,27 +1298,125 @@ def test_a_pickle_written_in_place_is_not_opened_before_its_force_field(
     assert _load(state)["epoch"] == 0
 
 
-def test_a_force_field_written_in_place_ahead_of_its_pickle_is_told(
+def test_one_file_that_is_not_plain_has_the_whole_checkpoint_written_in_place(
     make_trainer, monkeypatch
 ):
-    """Nothing protects a file that is written in place: when the pickle
-    then fails, the two are of different checkpoints, and the restart says so"""
+    """A file written in place next to one that is replaced afterwards is
+    not what a plain write of both gives. So neither gets a temporary file:
+    the force field is written first and the pickle after it, as always,
+    into the files that are there"""
+    trainer = make_trainer("thermodynamic")
+    state, ffxml = "train_state_run.pkl", "chkpoint_run.xml"
+    trainer.write_checkpoint(1)
+    os.link(ffxml, "second_name.xml")
+    assert _replaceable(state) and not _replaceable(ffxml)
+    before = _inode(state), _inode(ffxml)
+    written = []
+    render, dump = trainer.ff.renderXML, pickle.dump
+
+    def no_temporary_file(*args, **kwargs):
+        raise AssertionError("no temporary file when one file is not plain")
+
+    monkeypatch.setattr(tempfile, "mkstemp", no_temporary_file)
+    monkeypatch.setattr(
+        trainer.ff, "renderXML", lambda path: (written.append(path), render(path))
+    )
+    monkeypatch.setattr(
+        pickle, "dump", lambda obj, f: (written.append(f.name), dump(obj, f))
+    )
+
+    trainer._epoch = 5
+    trainer.write_checkpoint(1)
+    assert written == [ffxml, state]
+    assert (_inode(state), _inode(ffxml)) == before
+    saved = _load(state)
+    assert saved["epoch"] == 5
+    assert _digest(ffxml) == saved["initial_ffxml_sha256"]
+    assert os.path.samefile(ffxml, "second_name.xml")
+    assert _temporary_files() == []
+
+
+def test_a_checkpoint_written_in_place_fails_as_it_always_did(
+    make_trainer, monkeypatch
+):
+    """Nothing protects it: by the time the pickle fails, the force field is
+    the new one and the pickle is cut short"""
     trainer = _move_the_charges(make_trainer("thermodynamic"))
     trainer.fit(steps=1)
     os.link("chkpoint_run.xml", "second_name.xml")
 
     def dump_that_dies(obj, f):
+        f.write(b"half a pickle")
         raise OSError("disk full")
 
     with monkeypatch.context() as patch:
         patch.setattr(pickle, "dump", dump_that_dies)
         with pytest.raises(OSError, match="disk full"):
             trainer.fit(steps=1)
-    assert _load("train_state_run.pkl")["epochs"] == [0]
+    assert open("train_state_run.pkl", "rb").read() == b"half a pickle"
     assert _digest("chkpoint_run.xml") == _digest("xmlfiles/epoch_run-2.xml")
+    assert _temporary_files() == []
 
-    with pytest.raises(ValueError, match="xmlfiles/epoch_run-1.xml holds"):
-        _restore("train_state_run.pkl")
+
+def test_a_pickle_that_is_a_link_to_the_force_field_ends_as_it_always_did(
+    make_trainer,
+):
+    """Two names of one file, written twice: both hold the pickle, which
+    comes last. With the force field replaced after the pickle had gone
+    through the link, both held the force field and the pickle was nowhere"""
+    trainer = make_trainer("thermodynamic")
+    os.symlink("chkpoint_run.xml", "train_state_run.pkl")
+
+    for epoch in (0, 5):  # no file yet, and one that could be replaced
+        trainer._epoch = epoch
+        trainer.write_checkpoint(1)
+        assert os.path.islink("train_state_run.pkl")
+        assert _load("train_state_run.pkl")["epoch"] == epoch
+        assert _load("chkpoint_run.xml")["epoch"] == epoch
+        assert _temporary_files() == []
+
+
+@pytest.mark.parametrize("what", ["fifo", "device"])
+def test_a_force_field_that_is_no_regular_file_is_not_read_back(
+    what, make_trainer, monkeypatch
+):
+    """A FIFO has nothing left to read once its reader took it, and a device
+    such as /dev/zero no end: reading either back for the digest never
+    returned"""
+    from imolcraft.trainer import trainer as module
+
+    trainer = make_trainer("thermodynamic")
+    state, ffxml = "train_state_run.pkl", "chkpoint_run.xml"
+    reader = None
+    if what == "fifo":
+        os.mkfifo(ffxml)
+        reader = os.open(ffxml, os.O_RDONLY | os.O_NONBLOCK)
+    elif os.path.exists("/dev/zero"):
+        os.symlink("/dev/zero", ffxml)
+    else:
+        pytest.skip("no /dev/zero here")
+
+    sha256 = module._sha256
+
+    def of_a_regular_file(path):
+        # in place of waiting for ever, should the file be read back
+        assert os.path.isfile(path), f"{path} is read back"
+        return sha256(path)
+
+    monkeypatch.setattr(module, "_sha256", of_a_regular_file)
+    try:
+        for epoch in (0, 5):  # no pickle yet, and one that could be replaced
+            trainer._epoch = epoch
+            trainer.write_checkpoint(1)
+            saved = _load(state)
+            assert saved["epoch"] == epoch
+            assert saved["initial_ffxml_sha256"] is None
+            if reader is not None:
+                assert b"<ForceField" in os.read(reader, 1 << 20)
+        assert _temporary_files() == []
+    finally:
+        if reader is not None:
+            os.close(reader)
 
 
 @not_as_root

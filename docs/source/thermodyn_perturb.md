@@ -882,17 +882,20 @@ digest of the force field it was written with (`initial_ffxml_sha256`), and
 does the same when `chkpoint_{label}.xml` was edited after the run. The message
 names the file under `xmlfiles/` that holds the force field of the pickle, if
 there is one. Pass that file, or whichever force field you want to go on with,
-as `initial_ffxml`, which is never checked. A checkpoint without a digest is
-read as it always was: one written before the digest was recorded, or one
-whose force field could not be read back when it was written.
+as `initial_ffxml`, which is never checked. A checkpoint without a digest
+(`None`) is read as it always was: one written before the digest was recorded,
+or one whose force field was no regular file (a FIFO or a device, also behind
+a symbolic link) or could not be read back when it was written.
 
-A file is replaced in this way only in the plain case: it is an existing
-regular file of your own that you may write to, with no hard link, no access
-control list, no extended attribute of your own (`user.*`) and no setuid,
-setgid or sticky bit, in a directory that allows creating files and gives a new
-file the same group and no access control list.
-Anything else is written in place as before, so a failure during that write
-can still leave it truncated:
+The files of a trainer's checkpoint are replaced in this way together, and only
+when each of them is a plain case and gets its temporary file. A file is a
+plain case when it is an existing regular file of your own that you may write
+to, with no hard link, no access control list, no extended attribute of your
+own (`user.*`) and no setuid, setgid or sticky bit, in a directory that allows
+creating files and gives a new file the same group and no access control list.
+If one file of the checkpoint is anything else, all of them are written in
+place as before, in the same order, so a failure during that write can still
+leave them truncated. That is the case with
 
 - the first checkpoint of a run, when there is no file yet;
 - a checkpoint file that is a symbolic link, has a hard link, is not your own,
@@ -907,12 +910,11 @@ can still leave it truncated:
 A file that is replaced keeps its permission bits. It is a new file otherwise:
 the extended attributes the system keeps (`security.*`, `trusted.*`) are those
 of a new file, and there has to be room for both files while the new one is
-written. The temporary file has
-a name no other file has, so nothing that is already there is touched. A run
-that is killed outright while it writes (SIGKILL, a SIGTERM that nothing
-handles, such as a batch system sends at the time limit, or a power cut) can
-therefore leave its `<name>.<random>.tmp` behind: no later write removes it,
-and it is safe to delete.
+written. The temporary file has a name no other file has, so nothing that is
+already there is touched. A run that is killed outright while it writes
+(SIGKILL, a SIGTERM that nothing handles, such as a batch system sends at the
+time limit, or a power cut) can therefore leave its `<name>.<random>.tmp`
+behind: no later write removes it, and it is safe to delete.
 
 All of this holds for one trainer. A `SumTrainer` and its two sub-trainers
 each write a checkpoint of their own, one trainer after another, and the three

@@ -110,8 +110,11 @@ def _temporary_for(path: str) -> Optional[str]:
     and it is for its owner alone, whatever the umask would make of it. It
     cannot stand in when the directory gives it another group than ``path``
     has or an access control list, which ``path`` has not, or when it
-    cannot be made at all (a name too long, no room). ``path`` is written
-    in place then, and nothing of the attempt is left.
+    cannot be made at all (a name too long, no room).
+
+    Nothing of the attempt is left unless the name is handed back: the file
+    is removed on every other way out, an interrupt included, which then
+    goes on up.
     """
     try:
         fd, temp = tempfile.mkstemp(
@@ -121,21 +124,25 @@ def _temporary_for(path: str) -> Optional[str]:
         )
     except OSError:
         return None
-    usable = False
+    handed_over = False
     try:
-        os.fchmod(fd, 0o600)
-        usable = (
-            os.fstat(fd).st_gid == os.lstat(path).st_gid
-            and not _has_attributes_of_its_own(temp)
-        )
+        try:
+            os.fchmod(fd, 0o600)
+            fits = (
+                os.fstat(fd).st_gid == os.lstat(path).st_gid
+                and not _has_attributes_of_its_own(temp)
+            )
+        finally:
+            os.close(fd)
+        # only now: a file whose descriptor did not close is not handed over
+        handed_over = fits
     except OSError:
         pass
     finally:
-        os.close(fd)
-        if not usable:
+        if not handed_over:
             with contextlib.suppress(OSError):
                 os.remove(temp)
-    return temp if usable else None
+    return temp if handed_over else None
 
 
 @contextlib.contextmanager
@@ -143,29 +150,33 @@ def _replacing(*paths: str):
     """
     The names to write the files ``paths`` of a checkpoint under.
 
-    For a path that can be replaced (see :func:`_replaceable` and
-    :func:`_temporary_for`) it is a temporary file next to it. The temporary
-    files take the place of their paths only after the block has written all
-    of them, and a block that is left by an exception, a KeyboardInterrupt
-    included, leaves those paths as they were and removes the temporary
-    files it made. So whatever fails while a trainer writes its checkpoint,
-    the previous one is still whole, where its files can be replaced.
+    When every one of them can be replaced (see :func:`_replaceable` and
+    :func:`_temporary_for`), each gets a temporary file next to it. The
+    temporary files take the place of their paths only after the block has
+    written all of them, and a block that is left by an exception, a
+    KeyboardInterrupt included, leaves the paths as they were and removes
+    the temporary files it made. So whatever fails while a trainer writes
+    its checkpoint, the previous one is still whole.
 
-    Any other path is handed back as it is and written in place, as a plain
-    write does: a symbolic link is written through, a hard link keeps its
-    file, and what the system refuses is refused. That includes the first
-    checkpoint of a run, when there is no file yet. Nothing protects a file
-    that is written in place, and a write that fails can leave it truncated.
+    When one of them cannot, none is: all paths are handed back as they are
+    and the whole checkpoint is written in place, as a plain write does and
+    in its order. A symbolic link is written through, a hard link keeps its
+    file, what the system refuses is refused, and two paths that stand for
+    one file behave as they always did. That is also how the first
+    checkpoint of a run is written, when there is no file yet. Nothing
+    protects files that are written in place, and a write that fails can
+    leave them truncated.
 
     A temporary file is for its owner alone while it is written and takes
     the permission bits of the file it replaces just before the renames. It
     is a new file all the same: the extended attributes the system keeps
     (``security.*``, ``trusted.*``) are those of a new file, and the
-    directory holds both files until the rename. Its name, ``<name>.<random>.tmp``, is nobody else's, so nothing
-    that is there already is touched. For the same reason nothing clears
-    away the temporary file of a run that was killed outright while it
-    wrote (SIGKILL, a SIGTERM nothing handles, a power cut) and never got
-    to remove it. It is safe to delete.
+    directory holds both files until the rename. Its name,
+    ``<name>.<random>.tmp``, is nobody else's, so nothing that is there
+    already is touched. For the same reason nothing clears away the
+    temporary file of a run that was killed outright while it wrote
+    (SIGKILL, a SIGTERM nothing handles, a power cut) and never got to
+    remove it. It is safe to delete.
 
     The renames follow one another, in the order of ``paths``, and cannot be
     taken back: a run that dies between two of them, or a rename that fails,
@@ -176,15 +187,22 @@ def _replacing(*paths: str):
     Every block stands for itself: the files of two trainers, such as a
     SumTrainer and its sub-trainers, are not renamed together.
     """
-    names = []
     temps = []  # (temporary file made here, the path it replaces)
     try:
-        for path in paths:
-            temp = _temporary_for(path) if _replaceable(path) else None
-            if temp is not None:
+        if all(_replaceable(path) for path in paths):
+            for path in paths:
+                temp = _temporary_for(path)
+                if temp is None:
+                    break
                 temps.append((temp, path))
-            names.append(temp or path)
-        yield names
+        if len(temps) < len(paths):
+            # all or nothing: one file written in place next to one that is
+            # replaced later would not be what a plain write of both gives
+            for temp, _ in temps:
+                with contextlib.suppress(OSError):
+                    os.remove(temp)
+            temps.clear()
+        yield [temp for temp, _ in temps] or list(paths)
         for temp, path in temps:
             with open(temp, "rb") as f:
                 with contextlib.suppress(FileNotFoundError):
@@ -1241,8 +1259,9 @@ class SumTrainer(BaseTrainer):
 
         The pickle and the force field of this trainer are written first and
         renamed only when both are complete, so a write that fails leaves
-        its previous ones, where they can be replaced (see
-        :func:`_replacing`). Each sub-trainer then writes its own checkpoint
+        its previous ones, where both can be replaced (see
+        :func:`_replacing`; if one of them cannot, both are written in
+        place). Each sub-trainer then writes its own checkpoint
         in the same way, one after the other: the three are not replaced
         together, and a failure in between leaves them from different
         checkpoints. The plot of this trainer comes last, so that it cannot

@@ -635,8 +635,8 @@ def _refuse_another_ffxml(trainer_checkpoint: str, dump_dict: dict) -> None:
     with is then for the caller to say, with ``initial_ffxml``.
 
     A checkpoint without a digest is not checked: one written before it was
-    recorded, or one whose force field could not be read back when it was
-    written.
+    recorded, or one whose force field was no regular file or could not be
+    read back when it was written.
     """
     recorded = dump_dict.get("initial_ffxml_sha256")
     ffxml = dump_dict["initial_ffxml"]
@@ -1340,12 +1340,14 @@ class ThermodynamicTrainer(BaseTrainer):
 
         The pickle and the force field are written first and renamed only
         when both are complete, so a write that fails leaves the previous
-        checkpoint, where its files can be replaced (see
-        :func:`~imolcraft.trainer.base._replacing`; a file that cannot is
-        written in place and has no such protection). The plots are drawn
-        after that. The two renames cannot happen at once; the digest the
-        pickle records of its force field is what lets
-        :meth:`from_checkpoint` tell files of two checkpoints.
+        checkpoint, where both can be replaced (see
+        :func:`~imolcraft.trainer.base._replacing`; if one of them cannot,
+        both are written in place and have no such protection). The plots
+        are drawn after that. The two renames cannot happen at once; the
+        digest the pickle records of its force field is what lets
+        :meth:`from_checkpoint` tell files of two checkpoints. No digest is
+        recorded of a force field that is no regular file or cannot be read
+        back.
 
         Parameters
         ----------
@@ -1362,12 +1364,14 @@ class ThermodynamicTrainer(BaseTrainer):
                 # the force field before the pickle is opened, as a plain
                 # write goes: that is what a file that cannot be replaced gets
                 self.ff.renderXML(xml_out)
-                try:
-                    ffxml_sha256 = _sha256(xml_out)
-                except OSError:
-                    # written in place into a file that may not be read;
-                    # the restart checks nothing without a digest
-                    ffxml_sha256 = None
+                # Read back from a regular file only. Written in place, it
+                # may be a FIFO or a device, also behind a link, where there
+                # is nothing to read back or no end of it, or a file that may
+                # not be read. The restart checks nothing without a digest.
+                ffxml_sha256 = None
+                if os.path.isfile(xml_out):
+                    with contextlib.suppress(OSError):
+                        ffxml_sha256 = _sha256(xml_out)
                 dump_dict = {
                     # the recipe of every MD, defaults filled in, so a restart
                     # samples exactly what this run sampled

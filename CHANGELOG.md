@@ -21,21 +21,22 @@ fixes and backwards-compatible additions moves the patch number.
   A trainer writes its pickle and its `chkpoint_{label}.xml` under temporary
   names and renames them only when both are complete, so that, where these
   files can be replaced, a failure while they are written leaves its
-  previous checkpoint instead of a truncated pickle. A file is replaced only
-  in the plain case: an existing regular file of the user's own that may be
-  written to, with no hard link, no access control list, no extended
-  attribute of the user's (`user.*`) and no setuid, setgid or sticky bit, in
-  a directory that allows creating files and gives a new file the same group
-  and no access control list. Everything else is
-  written in place as before, so a failure during that write can still
-  leave it truncated; that includes the first checkpoint of a run, when
-  there is no file yet, and a file for which no temporary file can be made.
-  A file that is replaced keeps its permission bits; it is a new file
-  otherwise, with the extended attributes the system gives a new file
-  (`security.*`, `trusted.*`), and the directory needs room for both while
-  it is written. The temporary file is
-  `<name>.<random>.tmp` next to the file; a run that is killed outright
-  while it writes can leave it behind, and it is safe to delete.
+  previous checkpoint instead of a truncated pickle. The files of a
+  trainer's checkpoint are replaced together, and only when each of them is
+  a plain case and gets its temporary file: an existing regular file of the
+  user's own that may be written to, with no hard link, no access control
+  list, no extended attribute of the user's (`user.*`) and no setuid, setgid
+  or sticky bit, in a directory that allows creating files and gives a new
+  file the same group and no access control list. Otherwise all of them are
+  written in place as before, in the same order, so a failure during that
+  write can still leave them truncated; that includes the first checkpoint
+  of a run, when there is no file yet, and a file for which no temporary
+  file can be made. A file that is replaced keeps its permission bits; it is
+  a new file otherwise, with the extended attributes the system gives a new
+  file (`security.*`, `trusted.*`), and the directory needs room for both
+  while it is written. The temporary file is `<name>.<random>.tmp` next to
+  the file; a run that is killed outright while it writes can leave it
+  behind, and it is safe to delete.
   The two renames follow one another, the pickle first, and a run that dies
   between them, or a second rename that fails, still leaves the new pickle
   next to the earlier force field. That is told at the restart: the pickle
@@ -46,7 +47,8 @@ fixes and backwards-compatible additions moves the patch number.
   `chkpoint_{label}.xml` is refused the same way; `initial_ffxml` says which
   force field to go on with and is not checked. A checkpoint without a
   digest is read as before: one of an earlier version, or one whose force
-  field, written in place, could not be read back (the key is `None` then).
+  field, written in place, was no regular file or could not be read back
+  (the key is `None` then).
   A `SumTrainer` and its sub-trainers write their checkpoints one trainer
   after another, as before, so a failure in between leaves the three from
   different checkpoints; a restart takes the parameters and the optimizer
