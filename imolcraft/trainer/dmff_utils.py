@@ -960,6 +960,9 @@ def _check_selection(universe, select, pdbfile, where):
     """
     try:
         matched = universe.select_atoms(select)
+    except Warning:
+        # a warning the caller's filter turned into an error is the caller's
+        raise
     except Exception as error:
         raise ValueError(
             f"select = {select!r} is not a selection MDAnalysis can read: {error}"
@@ -969,6 +972,8 @@ def _check_selection(universe, select, pdbfile, where):
     message = f"select = {select!r} matches no atom of {pdbfile}."
     try:
         MDAnalysis.Universe(PDBParser(pdbfile).parse()).select_atoms(select)
+    except Warning:
+        raise
     except Exception:
         # it was read a moment ago, so what it misses is the coordinates
         warnings.warn(

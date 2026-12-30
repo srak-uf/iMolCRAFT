@@ -923,6 +923,18 @@ def test_a_warning_turned_into_an_error_stays_the_warning(tmp_path):
             dmff_utils.check_property_blocks(VS_PDB, {}, {"g": rdf})
 
 
+def test_a_warning_of_the_library_turned_into_an_error_stays_the_warning():
+    """MDAnalysis warns about an empty selection; the filter is the caller's"""
+    block = {"property": "dself_cm2s", "select": ""}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        warnings.filterwarnings(
+            "error", message="Empty string to select atoms", category=UserWarning
+        )
+        with pytest.raises(UserWarning, match="Empty string to select atoms"):
+            dmff_utils.check_property_blocks(VS_PDB, {}, {"d": block})
+
+
 def test_an_element_that_cannot_be_selected_is_refused_under_its_block(tmp_path):
     """MDAnalysis has an error of its own for it, raised after the MD before"""
     rdf = {"rdf": {"x": _rdf(_reference(tmp_path / "rdf.txt", 800), elem1="")}}
@@ -1247,6 +1259,44 @@ def test_a_metric_that_is_no_name_is_refused_before_the_md(make_trainer):
                                    "metric": ["relerr"]}}
     )
     with pytest.raises(ValueError, match="validation target rho: TypeError: unhash"):
+        trainer._check_inputs()
+
+
+class _ByIndexOnly:
+    """Replicas that are read by index, as setup() reads them, and not walked"""
+
+    def __init__(self, replicas):
+        self.replicas = replicas
+        self.walked = False
+
+    def __len__(self):
+        return len(self.replicas)
+
+    def __getitem__(self, index):
+        return self.replicas[index]
+
+    def __iter__(self):
+        self.walked = True
+        raise RuntimeError("the replicas were walked")
+
+
+def test_replicas_in_a_container_of_another_kind_are_left_unchecked(make_trainer):
+    """It ran before the checks existed; only a plain list is theirs to walk"""
+    replicas = _ByIndexOnly([{"density_gcm3": {"gt": "0.4", "weight": "BAD"}}])
+    trainer = make_trainer(target_params=replicas)
+
+    trainer._check_inputs()
+
+    assert not replicas.walked
+    with pytest.raises(_MDStarted):
+        trainer.setup()
+
+
+@pytest.mark.parametrize("container", [list, tuple])
+def test_replicas_in_a_plain_list_are_checked(make_trainer, container):
+    replicas = container([{"density_gcm3": {"gt": "0.4", "weight": "BAD"}}])
+    trainer = make_trainer(target_params=replicas)
+    with pytest.raises(ValueError, match="target density_gcm3: weight = 'BAD'"):
         trainer._check_inputs()
 
 

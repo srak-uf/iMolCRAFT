@@ -684,7 +684,9 @@ file or plain dicts give them: dicts, lists, tuples, strings, numbers,
 booleans, None, NumPy numbers and arrays, paths, and what else a YAML file can
 hold (dates, binary data, sets). A block that holds anything else - an open
 file, an iterator, an object of a class of your own, a dict subclass - is left
-unchecked for the analysis.
+unchecked for the analysis, and so are the blocks of several replicas handed
+over in anything but a list or a tuple. A warning that your own filter turns
+into an error is passed on as the warning it is.
 
 | Checked | Raises |
 | --- | --- |

@@ -45,7 +45,10 @@ fixes and backwards-compatible additions moves the patch number.
   strings, numbers, booleans, None, NumPy numbers and arrays, paths, and
   what else a YAML file can hold (dates, binary data, sets). A block that
   holds anything else - an open file, an iterator, an object of a class of
-  one's own, a dict subclass - is left unchecked for the analysis. The
+  one's own, a dict subclass - is left unchecked for the analysis, and so
+  are the blocks of several replicas handed over in anything but a list or
+  a tuple. A warning the caller's filter turns into an error is passed on
+  as the warning it is. The
   errors of these checks name the block or the setting they are about
   (`target rdf: Li-O: elem2 = 'Ox' matches no atom of vs_supercell.pdb, whose
   elements are B, F, Li, O, S.`) and are a `ValueError`, a `KeyError` for a

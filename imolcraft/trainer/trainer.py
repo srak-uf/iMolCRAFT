@@ -1067,8 +1067,10 @@ class ThermodynamicTrainer(BaseTrainer):
         Whatever they raise is a ``ValueError``, a ``KeyError`` for a key a
         block lacks or the ``OSError`` of a file that cannot be read, and
         says which block or setting it is about. Only blocks made of plain
-        data are read; one that holds an object of another kind is left to
-        the analysis unchecked.
+        data are read, out of a plain list of the replicas; a block that
+        holds an object of another kind, and every block of a container of
+        another kind, is left to the analysis unchecked. A warning the
+        caller's filter turns into an error is passed on as it is.
 
         Here rather than in the constructor because the answers depend on
         the machine and on the files around, and a trainer rebuilt with
@@ -1089,14 +1091,20 @@ class ThermodynamicTrainer(BaseTrainer):
                 "OpenMM on that platform, whichever software runs the MD."
             ) from error
 
-        for idx, targets in enumerate(self.target_params):
+        # the replicas are read by index, as setup() reads them, and out of a
+        # plain list only: whatever else holds them is an object of another
+        # kind, which these checks do not walk
+        replicas = (self.target_params, self.validation_params)
+        if not all(type(each) in (list, tuple) for each in replicas):
+            return
+        for idx in range(len(self.target_params)):
             try:
                 # None for a loss function of the user's own, which may make
                 # of the targets whatever it likes
                 settings = standard_loss_settings(self.loss_fn[idx])
                 compares_distributions = check_property_blocks(
                     self.pdbfile_vsite[idx],
-                    targets,
+                    self.target_params[idx],
                     self.validation_params[idx],
                     standard_loss=settings is not None,
                 )
