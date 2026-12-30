@@ -870,11 +870,10 @@ def pdb2packmol(
 
     # packmol ends with an error code when it cannot satisfy the distance
     # tolerance, yet writes the best box it found: that one is kept, as it
-    # always was, so the run is judged by the file and not by the exit code.
-    # A box left by an earlier run must then not be taken for this one's.
-    if os.path.exists("packmol_tmp.pdb"):
-        os.remove("packmol_tmp.pdb")
-    output = run_shell("packmol < pack_tmp.inp", check=False, echo=True)
+    # always was, so the run is judged by the file and not by the exit code
+    output = run_shell(
+        "packmol < pack_tmp.inp", check=False, echo=True, output="packmol_tmp.pdb"
+    )
     if not os.path.exists("packmol_tmp.pdb"):
         raise RuntimeError("packmol wrote no structure; see its output above.")
     if _PACKMOL_IMPERFECT in output:

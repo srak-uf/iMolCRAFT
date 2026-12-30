@@ -1,6 +1,13 @@
 """Running the external programs: a missing one and a failed run are reported"""
+import os
+import signal
+import subprocess
+import sys
+import time
+
 import pytest
 
+import imolcraft
 from imolcraft import external
 
 
@@ -64,6 +71,45 @@ def test_the_output_is_printed_only_when_asked_for(bin_dir, capsys):
 
     assert external.run_shell("packmol", echo=True) == "step 1\nstep 2\n"
     assert capsys.readouterr().out == "step 1\nstep 2\n"
+
+
+def test_an_output_of_an_earlier_run_is_removed_once_the_program_is_found(
+    bin_dir, tmp_path
+):
+    old = tmp_path / "x.mol2"
+    old.write_text("old")
+    with pytest.raises(FileNotFoundError):
+        external.run_shell("antechamber", output=str(old))
+    assert old.read_text() == "old"
+
+    _fake_program(bin_dir, "antechamber", "exit 0")
+    external.run_shell("antechamber", output=str(old))
+    assert not old.exists()
+
+
+def test_an_interrupted_run_does_not_go_on_in_the_background(tmp_path):
+    """The signal goes to Python alone, as from the stop button of a notebook"""
+    _fake_program(
+        tmp_path, "slow", f': > "{tmp_path}/started"; sleep 2; : > "{tmp_path}/result"'
+    )
+    root = os.path.dirname(os.path.dirname(imolcraft.__file__))
+    # the second command keeps a shell between Python and the program
+    python = subprocess.Popen(
+        [sys.executable, "-c",
+         "from imolcraft.external import run_shell; run_shell('slow ; true')"],
+        cwd=root, stderr=subprocess.PIPE, text=True,
+        env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"},
+    )
+    deadline = time.time() + 30
+    while not (tmp_path / "started").exists() and time.time() < deadline:
+        time.sleep(0.05)
+    python.send_signal(signal.SIGINT)
+    _, err = python.communicate(timeout=30)
+
+    assert "KeyboardInterrupt" in err
+    time.sleep(2.5)
+    assert (tmp_path / "started").exists()
+    assert not (tmp_path / "result").exists()
 
 
 def test_the_command_line_lists_what_is_found_and_what_is_missing(

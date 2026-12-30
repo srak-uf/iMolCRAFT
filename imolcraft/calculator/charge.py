@@ -189,12 +189,9 @@ class ChargeCalculator:
         print(cmd_antech)
 
         # antechamber occasionally fails to produce the mol2, so retry: the
-        # run is judged by that file and not by its exit code. A mol2 left by
-        # an earlier run must then not be taken for the result of this one.
-        if os.path.exists(output_mol2):
-            os.remove(output_mol2)
+        # run is judged by that file and not by its exit code
         for _ in range(_ANTECHAMBER_ATTEMPTS):
-            output = run_shell(cmd_antech, check=False)
+            output = run_shell(cmd_antech, check=False, output=output_mol2)
             if os.path.exists(output_mol2):
                 print(output)
                 self.mol2file = output_mol2

@@ -45,7 +45,24 @@ GMX_BIN_ENV = "IMOLCRAFT_GMX_BIN"
 _OUTPUT_TAIL = 20
 
 
-def run_shell(cmd, check=True, echo=False):
+def _kill_tree(process):
+    """Kill the shell of a command together with the program it started."""
+    # imported here: only an interrupted run needs it
+    import psutil
+
+    try:
+        shell = psutil.Process(process.pid)
+        tree = [shell, *shell.children(recursive=True)]
+    except psutil.NoSuchProcess:
+        return
+    for member in tree:
+        try:
+            member.kill()
+        except psutil.NoSuchProcess:
+            pass
+
+
+def run_shell(cmd, check=True, echo=False, output=None):
     """
     Run the shell command of an external program to its end.
 
@@ -60,6 +77,10 @@ def run_shell(cmd, check=True, echo=False):
     echo : bool, optional
         Whether to print the output while the program runs, for one whose
         progress is worth watching. Default False.
+    output : str, optional
+        File the command writes, for the caller that judges the run by it. One
+        left by an earlier run is removed before the program starts, so that
+        it is not taken for the result of this one.
 
     Returns
     -------
@@ -73,6 +94,12 @@ def run_shell(cmd, check=True, echo=False):
         that the shell does not leave an empty output file behind.
     RuntimeError
         The program ended with a non-zero exit code and ``check`` is True.
+
+    Notes
+    -----
+    A run that is interrupted, with the stop button of a notebook for
+    instance, kills the program: left running, it would go on writing files
+    the next run writes as well.
     """
     program = shlex.split(cmd)[0]
     if shutil.which(program) is None:
@@ -81,6 +108,8 @@ def run_shell(cmd, check=True, echo=False):
         raise FileNotFoundError(
             f"{program} not found on PATH{needed}. {source}".rstrip()
         )
+    if output is not None and os.path.exists(output):
+        os.remove(output)
     lines = []
     with subprocess.Popen(
         cmd,
@@ -90,10 +119,15 @@ def run_shell(cmd, check=True, echo=False):
         text=True,
         errors="replace",
     ) as process:
-        for line in process.stdout:
-            if echo:
-                print(line, end="", flush=True)
-            lines.append(line)
+        try:
+            for line in process.stdout:
+                if echo:
+                    print(line, end="", flush=True)
+                lines.append(line)
+            process.wait()
+        except BaseException:
+            _kill_tree(process)
+            raise
     if check and process.returncode != 0:
         tail = "".join(lines[-_OUTPUT_TAIL:]).rstrip()
         raise RuntimeError(
