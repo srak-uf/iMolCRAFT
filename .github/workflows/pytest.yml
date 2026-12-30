@@ -86,6 +86,15 @@ jobs:
         suite: [analyzer, calculator, crafter, io, trainer]
 
     steps:
+      # Unpacking the 6 GB environment waits for the disk of the runner. The
+      # runners of a public repository have 16 GB of memory, enough to hold it.
+      # The mount is on envs: mamba refuses to build into an empty imc_cpu.
+      - name: Keep the environment in memory
+        run: |
+          envs=/home/runner/miniconda3/envs
+          mkdir -p "$envs"
+          sudo mount -t tmpfs -o "size=9g,mode=0755,uid=$(id -u),gid=$(id -g)" tmpfs "$envs"
+
       - name: Checkout repository
         uses: actions/checkout@v5
         with:
