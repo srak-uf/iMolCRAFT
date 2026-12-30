@@ -2823,3 +2823,22 @@ def test_a_restart_evaluates_the_charges_the_md_reads(thermo_trainer_env):
             for atom in residue["particles"]]
     np.testing.assert_allclose(_charge(restored), read, atol=1e-7)
     np.testing.assert_allclose(_charge(restored), _charge(trainer), atol=1e-7)
+
+
+def test_one_block_a_list_and_a_restart_evaluate_the_energy_alike(thermo_trainer_env):
+    """None of them under jit, whose energies differ from the plain ones on a GPU"""
+    import jax
+    from imolcraft.trainer import ThermodynamicTrainer
+
+    target = {"density_gcm3": {"weight": 1.0, "gt": 0.4}}
+    single = thermo_trainer_env(_sampling_block(), target_params=target)
+    single.opt_state = None
+    single.write_checkpoint(1)
+    restored = ThermodynamicTrainer.from_checkpoint(
+        "train_state_engine.pkl", loss_fn=lambda *args: 0.0, setup=False
+    )
+    several = thermo_trainer_env([_sampling_block(), _sampling_block()])
+    jitted = type(jax.jit(lambda x: x))
+    for trainer, count in ((single, 1), (restored, 1), (several, 2)):
+        assert len(trainer.efuncs) == count
+        assert not any(isinstance(efunc, jitted) for efunc in trainer.efuncs)

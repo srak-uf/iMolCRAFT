@@ -782,7 +782,9 @@ class ThermodynamicTrainer(BaseTrainer):
                     )
             self.potentials = [pots]
             self.topology = [self.topology]
-            # self.efuncs = [jit(self.potentials[0].getPotentialFunc())]
+            # Not under jit, here and below: on a GPU the jitted energies, vmapped
+            # over the frames, scattered by about 1.4 kJ/mol against the plain ones
+            # and OpenMM, which costs effective samples.
             self.efuncs = [self.potentials[0].getPotentialFunc()]
         elif isinstance(self.sampling_params, list):
             self.pdbfile = []
@@ -808,7 +810,7 @@ class ThermodynamicTrainer(BaseTrainer):
                         ),
                     )
                 self.potentials.append(pots)
-                self.efuncs.append(jit(pots.getPotentialFunc()))
+                self.efuncs.append(pots.getPotentialFunc())
                 self.topology.append(self.pdb[i].topology)
                 if self.num_vsites > 0:
                     modeller = Modeller(self.pdb[i].topology, self.pdb[i].positions)
