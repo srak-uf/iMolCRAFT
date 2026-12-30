@@ -184,17 +184,53 @@ def test_a_monatomic_ion_is_known_by_its_element(symbol, netcharge, graphs):
     assert len(crafter.mol_info["M"]["DihedCalc"].scan_list) == 1
 
 
-def test_a_bond_graph_without_elements_is_not_read():
-    """A graph put in by hand need not name them; the guess is left out then"""
+def test_a_bond_graph_the_guess_cannot_read_leaves_the_molecule_neutral():
+    """One put in by hand need not name its elements; the scan was not stopped"""
     atoms, bonds = _molecule(ETHYLAMMONIUM)
     bare = nx.Graph(bonds.edges)
     crafter = Crafter()
     crafter.append_fromAtomsList([atoms], "M", networkX=[bare])
 
+    # RDKit cannot read the ion as a neutral molecule, which is said so
     with pytest.raises(ValueError, match="net charge of M is not set"):
         crafter.get_dihedral_qm(do_calc=False)
 
     assert crafter.mol_info["M"]["netcharge"] is None
+
+
+@pytest.mark.parametrize("graph", [
+    None,
+    nx.empty_graph(1),
+    nx.relabel_nodes(nx.empty_graph(1), {0: 1}),
+    "not a graph",
+])
+def test_an_atom_the_guess_does_not_know_is_scanned_as_before(graph):
+    """Silver has an odd number of electrons and is in no table: neutral"""
+    crafter = Crafter()
+    crafter.append_fromAtomsList(
+        [Atoms("Ag", positions=[[0.0, 0.0, 0.0]])],
+        "Ag",
+        networkX=[] if graph is None else [graph],
+    )
+
+    crafter.get_dihedral_qm(do_calc=False)
+
+    assert crafter.mol_info["Ag"]["netcharge"] is None
+    assert crafter.mol_info["Ag"]["DihedCalc"].nc == 0
+    assert crafter.mol_info["Ag"]["DihedCalc"].scan_list == []
+
+
+def test_the_nodes_of_a_bond_graph_need_not_be_numbered_from_zero():
+    """The quaternary nitrogen was looked for at the nodes 0 to n - 1"""
+    atoms, bonds = _molecule(CHOLINE_LIKE)
+    shifted = nx.relabel_nodes(bonds, {i: i + 1 for i in bonds.nodes})
+    crafter = Crafter()
+    crafter.append_fromAtomsList([atoms], "N", networkX=[shifted])
+
+    crafter.get_dihedral_qm(do_calc=False)
+
+    assert crafter.mol_info["N"]["netcharge"] == 1
+    assert crafter.mol_info["N"]["DihedCalc"].nc == 1
 
 
 # ----------------------------------------------------------------------

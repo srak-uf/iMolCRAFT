@@ -155,7 +155,7 @@ def _count_quaternary_nitrogen(nxmol) -> int:
     """Number of four-coordinated nitrogen atoms, i.e. cationic centres."""
     return sum(
         1
-        for i in range(len(nxmol.nodes))
+        for i in nxmol.nodes
         if nxmol.nodes[i]["element"] == "N" and len(list(nxmol.edges([i]))) == 4
     )
 
@@ -896,8 +896,15 @@ class Crafter:
             else:
                 atoms = info["aseatoms_list"][0]
             unset = info["netcharge"] is None
-            if unset and self._can_guess_charge(key):
-                self._assign_molecule_charge(key)
+            if unset:
+                # the guess is an extra over what was done here before, so it
+                # must not stop a scan: where it cannot read the molecule (no
+                # bond graph, or one put in by hand that it cannot walk) the
+                # charge stays unset and the molecule is taken for neutral
+                try:
+                    self._assign_molecule_charge(key)
+                except Exception:
+                    pass
             netcharge = 0 if info["netcharge"] is None else info["netcharge"]
             try:
                 info["DihedCalc"] = DihedralCalculator(
@@ -1022,24 +1029,6 @@ class Crafter:
         for key in self.mol_info.keys():
             self._assign_molecule_charge(key)
         self._distribute_unassigned_charge()
-
-    def _can_guess_charge(self, key):
-        """
-        True if ``_assign_molecule_charge`` has all it reads for this molecule.
-
-        It reads the bond graph of a molecule with an odd number of electrons
-        that is not a monatomic ion, and the element of every node of it. A
-        molecule put in by hand may have no graph, or one without elements.
-        """
-        info = self.mol_info[key]
-        atoms = info["aseatoms_list"][0]
-        if str(atoms.symbols) in MONATOMIC_ION_CHARGES:
-            return True
-        if atoms.get_atomic_numbers().sum() % 2 == 0:
-            return True
-        return bool(info["networkX"]) and all(
-            "element" in data for _, data in info["networkX"][0].nodes(data=True)
-        )
 
     def _assign_molecule_charge(self, key):
         """Guess the net charge of a single molecule."""

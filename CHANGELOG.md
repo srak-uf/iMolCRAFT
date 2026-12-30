@@ -99,12 +99,15 @@ fixes and backwards-compatible additions moves the patch number.
   RDKit made sense of it. A net charge that is set is passed on now. One
   that is not set is guessed for that molecule alone, where its own atoms
   settle it (an even number of electrons, a quaternary nitrogen, an
-  imidazolium ring, a monatomic ion), and kept; no other molecule is
-  touched. Failing that the molecule is taken for neutral, as before, and a
-  `ValueError` says to set the charge if RDKit cannot read it so. A
-  monatomic ion is known by its element alone now, here and wherever the
-  Crafter guesses the charges: its bond graph is no longer read, so one put
-  in without a graph does not end in an `IndexError`. A
+  imidazolium ring, an alkali metal, alkaline earth metal or halide ion of
+  one atom), and kept; no other molecule is touched. Failing that, or where
+  the guess cannot read the bond graph of the molecule, the molecule is
+  taken for neutral, as before, and a `ValueError` says to set the charge if
+  RDKit cannot read it so. Those ions of one atom are known by their element
+  alone now, here and wherever the Crafter guesses the charges: their bond
+  graph is no longer read, so one put in without a graph does not end in an
+  `IndexError`. The nodes of a bond graph need not be numbered from 0 for a
+  quaternary nitrogen to be found. A
   calculator made before, one restored from a pickle included, keeps the
   charge it was made with: set `mol_info[key]["DihedCalc"] = None` to have it
   made anew. `do_ffscan` names the dihedral that has no QM scan where
