@@ -121,6 +121,7 @@ LAMMPS is not installed by `env.yml`. See {doc}`exporter` for details.
 | `cell_A` | list | `[x, y, z]` | Box lengths in Å |
 | `fixed_property` | str | `nmols`, `cell`, `density` | Which property is kept fixed. Default `cell` |
 | `priority_property` | str | `cell`, `density` | Which property is honoured when the others are derived. Default `density` |
+| `seed` | int | 0 to 2147483647 | Seed of packmol's random number generator. Optional; see below |
 
 #### Combinations of `fixed_property` and `priority_property`
 
@@ -132,6 +133,12 @@ LAMMPS is not installed by `env.yml`. See {doc}`exporter` for details.
 | `density` | `cell`    | `nmols` is scaled as above, then the box is made cubic and resized so that the density equals `density_kgm3`. |
 
 Only these four combinations are implemented. With the defaults (`cell` / `density`) `density_kgm3` is required.
+
+#### Building the Same Box Again
+
+packmol places the molecules at random, and `build()` draws a new seed for it every time, so two runs of the same YAML file give two different boxes. With `seed` set, the same PDB files, numbers and cell give the same `supercell.pdb` on every run, as long as the packmol version is the same.
+
+`build()` prints the seed it used (`packmol seed: 4821 ...`), also when it drew one itself, so the box of a finished run can be rebuilt by copying that number into `seed`. A value outside the range is refused when the YAML file is loaded. That includes `-1`, which packmol reads as "take the seed from the clock".
 
 ## Usage Example: Liquid System to MD Simulation
 
