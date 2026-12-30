@@ -34,6 +34,19 @@ PROPERTY_KEYS = {
     "dself_cm2s": ("select",),
 }
 
+#: Keys a property may take on top of the ones it needs. Each has a default
+#: where the property is computed (``dmff_utils``); a key read there has to be
+#: listed here as well, or the parser reports it as unknown.
+OPTIONAL_PROPERTY_KEYS = {
+    "density_gcm3": (),
+    "La_A": (),
+    "Lb_A": (),
+    "Lc_A": (),
+    "rdf": ("dr_A", "intermolecular"),
+    "adf": (),
+    "dself_cm2s": ("msd_type", "fit_range", "start", "stop", "step"),
+}
+
 #: Properties the thermodynamic perturbation cannot fit, and which are
 #: therefore only available to validation: it reweights the configurations a
 #: trajectory stored, which says nothing about how fast they interconvert, so
@@ -54,13 +67,19 @@ DISTRIBUTION_TARGETS = tuple(
     if kind == "distribution" and name not in VALIDATION_ONLY_PROPERTIES
 )
 
-#: Keys every target must provide. Scalar targets carry the reference and its
-#: weight directly, while rdf / adf carry one such block per named pair or
-#: triplet.
+#: Keys every target block must provide: the reference, its weight in the loss
+#: and what it takes to compute the property. A scalar target is one such
+#: block, while rdf / adf carry one per named pair or triplet.
 REQUIRED_TARGET_KEYS = {
-    name: ("gt", "weight") if kind == "scalar" else PROPERTY_KEYS[name]
-    for name, kind in PROPERTY_KINDS.items()
+    name: ("gt", "weight") + PROPERTY_KEYS[name]
+    for name in PROPERTY_KINDS
     if name not in VALIDATION_ONLY_PROPERTIES
+}
+
+#: Every key a target block may carry.
+TARGET_KEYS = {
+    name: required + OPTIONAL_PROPERTY_KEYS[name]
+    for name, required in REQUIRED_TARGET_KEYS.items()
 }
 
 #: Keys every validation block must provide besides ``property``. A validated
@@ -69,4 +88,13 @@ REQUIRED_TARGET_KEYS = {
 REQUIRED_VALIDATION_KEYS = {
     name: PROPERTY_KEYS[name] + (("gt",) if kind == "distribution" else ())
     for name, kind in PROPERTY_KINDS.items()
+}
+
+#: Every key a validation block may carry. The reference and the metric are
+#: open to every property, a scalar included.
+VALIDATION_KEYS = {
+    name: ("property", "gt", "metric")
+    + PROPERTY_KEYS[name]
+    + OPTIONAL_PROPERTY_KEYS[name]
+    for name in PROPERTY_KINDS
 }

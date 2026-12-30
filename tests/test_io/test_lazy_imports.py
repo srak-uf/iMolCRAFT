@@ -37,6 +37,8 @@ def _loaded_after(statement, modules):
 @pytest.mark.parametrize("statement, unwanted", [
     # reads pickles with numpy alone
     ("import imolcraft.trainer.selection", ["dmff", "jax", "openmm", "cclib", "torch"]),
+    # prints a text file
+    ("import imolcraft.config", ["dmff", "jax", "openmm", "numpy", "yaml"]),
     # only edits XML files on the crafter side
     ("import imolcraft.trainer.trainer", ["cclib", "torch", "openff.toolkit"]),
     ("from imolcraft.calculator import MDCalculator", ["cclib", "torch", "openff.toolkit"]),

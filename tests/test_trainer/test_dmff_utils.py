@@ -1,7 +1,12 @@
 from imolcraft.trainer import dmff_utils
+from imolcraft.calculator.md import MDCalculator
+from imolcraft.config import template
+from imolcraft.trainer.properties import OPTIONAL_PROPERTY_KEYS, PROPERTY_KINDS
 import os
 import shutil
+import warnings
 import pytest
+import yaml
 import numpy as np
 import jax.numpy as jnp
 
@@ -103,6 +108,107 @@ def test_parser_dmffyaml_allows_a_dispersion_correction_with_pme(tmp_path):
     ))
 
     assert dmff_utils.parser_dmffyaml(str(yml))["sampling"]["dispcorr"] is True
+
+
+def _edited_dmff_yaml(tmp_path, old="", new=""):
+    """The test YAML in tmp_path with ``old`` replaced once by ``new``"""
+    data_dir = os.path.join(os.path.dirname(__file__), "..", "data")
+    for name in ("dmff.yml", "LiBH4.cif"):
+        shutil.copy(os.path.join(data_dir, name), tmp_path / name)
+    yml = tmp_path / "dmff.yml"
+    text = yml.read_text()
+    assert old in text
+    yml.write_text(text.replace(old, new, 1))
+    return str(yml)
+
+
+def test_parser_dmffyaml_reads_a_valid_file_without_a_warning(tmp_path):
+    """Every key of the test file is one the parser knows, optional ones included"""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        dmff_utils.parser_dmffyaml(_edited_dmff_yaml(tmp_path))
+
+
+@pytest.mark.parametrize("old, new, message", [
+    # a misspelled setting would otherwise run the MD with its default
+    ("temperature_K:", "temprature_K:",
+     r"the sampling section.*'temprature_K' \(did you mean 'temperature_K'\?\)"),
+    ("validation:", "validations:",
+     r"the top level.*'validations' \(did you mean 'validation'\?\)"),
+    ("            rcut12_A: 8.0\n", "            rcut12_A: 8.0\n            dr: 0.02\n",
+     r"target rdf: Li-O.*'dr' \(did you mean 'dr_A'\?\)"),
+    ("fit_range:", "fitrange:",
+     r"validation target dself_B.*'fitrange' \(did you mean 'fit_range'\?\)"),
+])
+def test_parser_dmffyaml_reports_an_unknown_key(tmp_path, old, new, message):
+    with pytest.warns(UserWarning, match=message):
+        dmff_utils.parser_dmffyaml(_edited_dmff_yaml(tmp_path, old, new))
+
+
+def test_parser_dmffyaml_reports_a_setting_the_trainer_takes_as_an_argument(tmp_path):
+    """device in a sampling block is overridden by the device of the trainer"""
+    yml = _edited_dmff_yaml(tmp_path, "    neff: 30\n", "    neff: 30\n    device: CUDA\n")
+    with pytest.warns(UserWarning, match="device in the sampling section.*argument"):
+        dmff_utils.parser_dmffyaml(yml)
+
+
+def test_parser_dmffyaml_does_not_suggest_an_argument_of_the_trainer(tmp_path):
+    """Writing device instead of devic would have no effect either"""
+    yml = _edited_dmff_yaml(tmp_path, "    neff: 30\n", "    neff: 30\n    devic: CUDA\n")
+    with pytest.warns(UserWarning, match="'devic'") as record:
+        dmff_utils.parser_dmffyaml(yml)
+    assert not any("'device'" in str(w.message) for w in record)
+
+
+def test_parser_dmffyaml_requires_the_weight_of_a_distribution(tmp_path):
+    """Reported when the file is parsed rather than when the trainer is set up"""
+    yml = _edited_dmff_yaml(
+        tmp_path, "        Li-O:\n            weight: 1.0\n", "        Li-O:\n"
+    )
+    with pytest.raises(KeyError, match="Missing weight for target rdf: Li-O"):
+        dmff_utils.parser_dmffyaml(yml)
+
+
+def test_parser_dmffyaml_checks_two_blocks_whose_names_print_alike(tmp_path):
+    """1 and "1" are two keys of the YAML: neither may hide the other"""
+    yml = _edited_dmff_yaml(
+        tmp_path,
+        "    rdf:\n",
+        "    rdf:\n        1: {gt: a.txt, weight: 1.0}\n"
+        '        "1": {gt: b.txt, weight: 1.0, elem1: Li, elem2: O, rcut12_A: 8.0}\n',
+    )
+    with pytest.raises(KeyError, match="Missing elem1 for target rdf: 1"):
+        dmff_utils.parser_dmffyaml(yml)
+
+
+def test_the_trainer_template_is_parsed_without_a_warning(tmp_path):
+    (tmp_path / "dmff.yml").write_text(template("trainer"))
+    (tmp_path / "supercell_bonds.pdb").touch()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        dmff_utils.parser_dmffyaml(str(tmp_path / "dmff.yml"))
+
+
+def test_the_trainer_template_lists_every_sampling_key_with_its_default(tmp_path):
+    """The template cannot fall behind the settings of the MD calculators"""
+    sampling = yaml.safe_load(template("trainer"))["sampling"]
+    assert set(sampling) == set(dmff_utils.SAMPLING_KEYS)
+
+    # what a key takes when left out: the default of the parser where it has
+    # one, that of the calculator otherwise
+    (tmp_path / "structure.pdb").touch()
+    (tmp_path / "dmff.yml").write_text(
+        "sampling: {init_structure: structure.pdb, relax_steps: 1, prod_steps: 1}\n"
+        "targets: {density_gcm3: {gt: 1.0, weight: 1.0}}\n"
+    )
+    parsed = dmff_utils.parser_dmffyaml(str(tmp_path / "dmff.yml"))["sampling"]
+    examples = {"init_structure", "relax_steps", "prod_steps", "neff", "ensemble"}
+    for key in set(sampling) - examples:
+        assert sampling[key] == parsed.get(key, MDCalculator.SETTINGS[key]), key
+
+
+def test_every_property_declares_its_optional_keys():
+    assert set(OPTIONAL_PROPERTY_KEYS) == set(PROPERTY_KINDS)
 
 
 def test_check_validation_defaults_to_an_empty_section():
