@@ -2853,7 +2853,6 @@ def test_a_restored_sum_keeps_groups_of_its_own(sum_trainer_env, tmp_path, store
         del dump["rescharges"]
         ckpt.write_bytes(pickle.dumps(dump))
     restored = SumTrainer.from_checkpoint(str(ckpt), *make())
-    assert len(restored.rescharges[0]["hc"]) == (2 if stored else 1)
-    if stored:
-        np.testing.assert_allclose(
-            _joint_xml(restored)["NonbondedForce"]["charge"], _charge(trainer), atol=1e-7)
+    assert len(restored.rescharges[0]["hc"]) == 2
+    np.testing.assert_allclose(
+        _joint_xml(restored)["NonbondedForce"]["charge"], _charge(trainer), atol=1e-7)

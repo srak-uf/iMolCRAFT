@@ -956,12 +956,9 @@ class SumTrainer(BaseTrainer):
             restart_xml=restart_xml,
         )
 
-        if own_xml:
-            # not found again from the trained charges, which may have come close;
-            # older checkpoints do not have them, but the trainers do
-            trainer.rescharges = dump_dict.get("rescharges") or copy.deepcopy(
-                trainer1.rescharges + trainer2.rescharges
-            )
+        if own_xml and "rescharges" in dump_dict:
+            # not found again from the trained charges, which may have come close
+            trainer.rescharges = dump_dict["rescharges"]
         trainer.ffparams = dump_dict["ffparams"]
         trainer.opt_state = dump_dict["opt_state"]
         trainer._sync_force_field()
