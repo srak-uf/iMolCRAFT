@@ -62,6 +62,12 @@ def test_star_import_of_crafter_gives_the_crafter_only():
     assert set(namespace) - {"__builtins__"} == {"Crafter"}
 
 
+def test_star_import_of_molinfo_keeps_its_constants():
+    namespace = {}
+    exec("from imolcraft.crafter.molinfo import *", namespace)
+    assert {"Crafter", "GEOOPT_DEFAULTS", "MOLINFO_KEYS"} <= set(namespace)
+
+
 def test_a_patched_submodule_does_not_stick_to_the_package(monkeypatch):
     from imolcraft.calculator import distance
 

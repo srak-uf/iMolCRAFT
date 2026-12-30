@@ -35,8 +35,6 @@ from .ffxml import DEFAULT_ION_FFXML, gafftemplate2xml
 from ..provenance import provenance_fields
 from .gaffil_generators import GAFFilTemplateGenerator
 
-__all__ = ["Crafter"]
-
 #: Schema of a single molecule entry of ``Crafter.mol_info``: the key and the
 #: zero-argument callable producing its initial value (``type(None)`` yields
 #: ``None``). The key names must match the ones the writers use verbatim,
