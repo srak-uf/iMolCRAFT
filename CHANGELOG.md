@@ -90,6 +90,12 @@ fixes and backwards-compatible additions moves the patch number.
   surface as a bare `KeyError` once the trainer was set up.
 - `Crafter` names the sections its YAML file lacks instead of raising a bare
   `KeyError` for the first of them.
+- The manual is corrected where it did not match the code: the `sampling`
+  example of "Choosing the MD Software" was written as a list, which
+  `parser_dmffyaml` does not read; the dihedral-fit example is in
+  `examples/trainer/dihedral/dmc`; `fit()` runs the number of steps it is given
+  and does not stop on convergence; the crafter writes `gaffxml_{i}.xml`, not
+  `dmc.xml`. `imolcraft.io.exporter` is listed in the API reference.
 
 ## [0.5.0] — 2026-12-31
 
