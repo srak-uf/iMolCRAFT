@@ -193,6 +193,36 @@ def _write(path, text):
         f.write(text)
 
 
+def test_replacing_writes_in_place_where_no_temporary_file_is_to_be_had(tmp_path):
+    """A plain write needs none, so it must not fail for the lack of one"""
+    path = tmp_path / "state.pkl"
+    path.write_text("old")
+    in_the_way = tmp_path / "state.pkl.tmp"
+    in_the_way.mkdir()
+    (in_the_way / "kept").write_text("not ours")
+
+    with _replacing(str(path)) as (name,):
+        assert name == str(path)
+        _write(name, "new")
+
+    assert path.read_text() == "new"
+    assert (in_the_way / "kept").read_text() == "not ours"
+
+
+def test_replacing_does_not_remove_a_file_it_wrote_in_place(tmp_path):
+    """The cleanup is for temporary files; this one is the checkpoint itself"""
+    path = tmp_path / "state.pkl"
+    path.write_text("old")
+    (tmp_path / "state.pkl.tmp").mkdir()
+
+    with pytest.raises(OSError, match="disk full"):
+        with _replacing(str(path)) as (name,):
+            _write(name, "half")
+            raise OSError("disk full")
+
+    assert path.read_text() == "half"
+
+
 def test_replacing_leaves_nothing_behind_when_it_is_interrupted(tmp_path):
     """Ctrl-C is no Exception; the next checkpoint must not find its traces"""
     one, two = tmp_path / "state.pkl", tmp_path / "state.xml"
@@ -796,6 +826,52 @@ def test_a_file_of_somebody_else_is_written_into(make_trainer, monkeypatch):
     trainer.write_checkpoint(1)
     assert opened == [state]
     assert _inode(state) == before
+    assert _load(state)["epoch"] == 5
+    assert _temporary_files() == []
+
+
+def test_a_checkpoint_of_another_group_stays_in_that_group(make_trainer):
+    """A new file in its place comes out in the group new files get, which
+    takes the checkpoint from the one group and hands it to the other"""
+    others = [group for group in os.getgroups() if group != os.getegid()]
+    if not others:
+        pytest.skip("needs a second group to hand the file to")
+    trainer = make_trainer("dihedral")
+    state = "train_state_run.pkl"
+    trainer.write_checkpoint(1)
+    os.chown(state, -1, others[0])
+    os.chmod(state, 0o660)
+    before = _inode(state)
+
+    trainer._epoch = 5
+    trainer.write_checkpoint(1)
+    found = os.stat(state)
+    assert (found.st_gid, found.st_mode & 0o777) == (others[0], 0o660)
+    assert found.st_ino == before
+    assert _load(state)["epoch"] == 5
+    assert _temporary_files() == []
+
+
+def test_a_checkpoint_with_an_access_control_list_keeps_it(make_trainer):
+    """A new file has none, and the mode it is given is the mask of the
+    list where the group stands: the group got what one user had been given"""
+    import shutil
+    import subprocess
+
+    trainer = make_trainer("dihedral")
+    state = "train_state_run.pkl"
+    trainer.write_checkpoint(1)
+    os.chmod(state, 0o600)
+    if not shutil.which("setfacl") or subprocess.run(
+        ["setfacl", "-m", f"u:{os.geteuid()}:r", state], capture_output=True
+    ).returncode:
+        pytest.skip("no access control lists here")
+    assert not _replaceable(state)
+    listed = os.getxattr(state, "system.posix_acl_access")
+
+    trainer._epoch = 5
+    trainer.write_checkpoint(1)
+    assert os.getxattr(state, "system.posix_acl_access") == listed
     assert _load(state)["epoch"] == 5
     assert _temporary_files() == []
 

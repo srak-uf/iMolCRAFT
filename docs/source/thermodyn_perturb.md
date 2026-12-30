@@ -886,15 +886,17 @@ read as it always was: one written before the digest was recorded, or one
 whose force field could not be read back when it was written.
 
 A file is replaced in this way only in the plain case: nothing has its name
-yet, or it is a regular file of your own that you may write to and that has no
-hard link, and the directory allows creating files. A checkpoint file that is
-a symbolic link, has a hard link, is not your own, may not be written to, or
-sits in a directory that does not allow creating files is written in place as
-before, so a failure during that write can still leave it truncated. A file
-that is replaced keeps its permission bits. It is a new file otherwise: it
-gets the group a new file gets in that directory, the access control lists and
-extended attributes of the old file are not carried over, and there has to be
-room for both files while the new one is written.
+yet, or it is a regular file of your own that you may write to, with no hard
+link, no access control list and the group a new file gets there, and the
+directory allows creating files. A checkpoint file that is a symbolic link,
+has a hard link, is not your own, belongs to another group than a new file
+would, carries an access control list, may not be written to, sits in a
+directory that does not allow creating files, or has no temporary file to be
+had next to it (its name would be too long, say) is written in place as
+before, so a failure during that write can still leave it truncated. A file that is
+replaced keeps its permission bits. It is a new file otherwise: other extended
+attributes of the old file are not carried over, and there has to be room for
+both files while the new one is written.
 
 All of this holds for one trainer. A `SumTrainer` and its two sub-trainers
 each write a checkpoint of their own, one trainer after another, and the three

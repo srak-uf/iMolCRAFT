@@ -40,6 +40,18 @@ DEFAULT_PARAM_FLOORS = {
 }
 
 
+def _has_acl(path: str) -> bool:
+    """
+    Whether a file carries a POSIX access control list, which a new file in
+    its place would not have. Linux lists it among the extended attributes;
+    where they cannot be listed, none is taken to be there.
+    """
+    try:
+        return "system.posix_acl_access" in os.listxattr(path, follow_symlinks=False)
+    except (AttributeError, OSError):
+        return False
+
+
 def _replaceable(path: str) -> bool:
     """
     Whether a new file may take the place of ``path`` without that showing:
@@ -48,11 +60,14 @@ def _replaceable(path: str) -> bool:
 
     That is when the directory allows creating a file and nothing has the
     name yet, or what has it is a regular file of the user's own, without a
-    second name, that may be written to. A symbolic link, a file with a hard
-    link, somebody else's file, one that may not be written to and any file
-    in a directory that does not allow creating one are not: a new file in
-    their place would cut the link, change the owner or succeed where the
-    write is refused.
+    second name and without an access control list, that may be written to.
+    A symbolic link, a file with a hard link, somebody else's file, one with
+    an access control list, one that may not be written to and any file in a
+    directory that does not allow creating one are not: a new file in their
+    place would cut the link, change the owner, drop the list (and hand its
+    mask to the group, which is what the mode shows of it) or succeed where
+    the write is refused. :func:`_replacing` adds the file of a group that
+    a new file would not get.
     """
     if not os.access(os.path.dirname(path) or ".", os.W_OK | os.X_OK):
         return False
@@ -67,6 +82,7 @@ def _replaceable(path: str) -> bool:
         and found.st_nlink == 1
         and found.st_uid == os.geteuid()
         and os.access(path, os.W_OK)
+        and not _has_acl(path)
     )
 
 
@@ -91,10 +107,12 @@ def _replacing(*paths: str):
     A temporary file is created anew, never written through a link somebody
     left under its name, and for its owner alone while it is written when it
     replaces a file. It takes the mode of that file just before the renames,
-    so a checkpoint keeps its permission bits. It is a new file all the
-    same: its group is the one a new file gets there, the access control
-    lists and extended attributes of the old file are not carried over, and
-    the directory holds both files until the rename.
+    so a checkpoint keeps its permission bits. Should it come out in
+    another group than that file has, or should there be no temporary file
+    to be had (a name too long, a directory under it, no room), the file is
+    written in place after all. It is a new file all the same: other
+    extended attributes of the old file are not carried over, and the
+    directory holds both files until the rename.
 
     The renames follow one another, in the order of ``paths``, and cannot be
     taken back: a run that dies between two of them, or a rename that fails,
@@ -114,10 +132,25 @@ def _replacing(*paths: str):
                 continue
             temp = f"{path}.tmp"
             temps.append((temp, path))
-            with contextlib.suppress(FileNotFoundError):
-                os.remove(temp)
-            mode = 0o600 if os.path.lexists(path) else 0o666
-            os.close(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode))
+            try:
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(temp)
+                mode = 0o600 if os.path.lexists(path) else 0o666
+                os.close(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode))
+                # a new file may come out in another group here than the
+                # file has, which would be handed to that group
+                usable = mode == 0o666 or os.stat(temp).st_gid == os.lstat(path).st_gid
+            except OSError:
+                # no temporary file to be had: a name too long, a directory
+                # under it, no room for a second file
+                usable = False
+            if not usable:
+                # in place after all, as a plain write
+                with contextlib.suppress(OSError):
+                    os.remove(temp)
+                temps.pop()
+                names.append(path)
+                continue
             names.append(temp)
         yield names
         for temp, path in temps:

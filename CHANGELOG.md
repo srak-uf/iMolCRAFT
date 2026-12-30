@@ -22,13 +22,13 @@ fixes and backwards-compatible additions moves the patch number.
   names and renames them only when both are complete, so that, where these
   files can be replaced, a failure while they are written leaves its
   previous checkpoint instead of a truncated pickle. A checkpoint file that
-  is a symbolic link, has a hard link, is not the user's own, may not be
-  written to, or sits in a directory that does not allow creating files is
-  written in place as before, so a failure during that write can still
-  leave it truncated. A file that is replaced keeps its permission bits; it
-  is a new file otherwise, with the group a new file gets, without the
-  access control lists and extended attributes of the old one, and the
-  directory needs room for both while it is written.
+  is a symbolic link, has a hard link, is not the user's own, belongs to
+  another group than a new file would, carries an access control list, may
+  not be written to, sits in a directory that does not allow creating
+  files, or has no temporary file to be had next to it is written in place
+  as before, so a failure during that write can still leave it truncated. A file that is replaced keeps its permission
+  bits; it is a new file otherwise, without the other extended attributes
+  of the old one, and the directory needs room for both while it is written.
   The two renames follow one another, the pickle first, and a run that dies
   between them, or a second rename that fails, still leaves the new pickle
   next to the earlier force field. That is told at the restart: the pickle
