@@ -11,8 +11,9 @@ fixes and backwards-compatible additions moves the patch number.
 
 ## [Unreleased]
 
-This release breaks compatibility: an import is removed and the LAMMPS data
-file changes, so it moves the minor number.
+This release breaks compatibility: an import is removed, the LAMMPS data
+file changes and the Crafter assigns GAFF2 atom types for `gaff-2.x`, so it
+moves the minor number.
 
 ### Changed
 
@@ -71,6 +72,15 @@ file changes, so it moves the minor number.
 
 ### Fixed
 
+- The Crafter gives molecules GAFF2 atom types when `fftype` is `gaff-2.x`.
+  `antechamber` was called with `-at 2`, which it silently reads as GAFF1, so
+  GAFF1 types were looked up in the GAFF2 parameter file. **Force fields
+  generated for some molecules change**: secondary amides, secondary amines
+  and urea get their own nitrogen types (`ns`, `n7`, `nt`) with different
+  Lennard-Jones parameters. With `gaff-2.11`, sulfolane and ethylene carbonate
+  only have their ring carbons renamed from `c3` to `c5`, with the same
+  parameters; BF4, PF6, FSA, TFSA, DMC, monoglyme and succinonitrile do not
+  change. `gaff-1.x` is not affected.
 - `ThermodynamicTrainer` rejoins the molecules of a GROMACS trajectory, virtual
   sites included, before it enters MBAR. GROMACS wraps every atom into the box
   on its own, while the OpenMM reference energy takes the 1-4 pairs and
