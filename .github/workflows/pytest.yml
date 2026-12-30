@@ -83,7 +83,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [analyzer, calculator, crafter, io, trainer]
+        # Shards of about equal length, as the longest one sets the length of the
+        # run. "other" and "trainer" exclude what the rest runs, so a new test
+        # file or directory is picked up without a change here.
+        include:
+          - suite: trainer-fit
+            tests: tests/test_trainer/test_trainer.py
+          - suite: trainer
+            tests: tests/test_trainer --ignore=tests/test_trainer/test_trainer.py
+          - suite: crafter
+            tests: tests/test_crafter
+          - suite: other
+            tests: tests --ignore=tests/test_trainer --ignore=tests/test_crafter
 
     steps:
       - name: Checkout repository
@@ -126,4 +137,4 @@ jobs:
 
       - name: Run tests
         shell: bash -el {0}
-        run: pytest tests/test_${{ matrix.suite }} -m "not g16" --durations=10
+        run: pytest ${{ matrix.tests }} -m "not g16" --durations=10
