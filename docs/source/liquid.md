@@ -76,6 +76,8 @@ structure:
 
 See {doc}`crystal` for the meaning of the `geoopt`, `charge` and `forcefield` keys; they are the same for both structure types. `python -m imolcraft.config crafter` prints a template of the whole file, with the `structure` section of a liquid as a commented block; a misspelled key is reported with a warning when the file is loaded.
 
+The values of the `structure` section are checked then as well, before any QM calculation starts. A `ValueError` refuses what `prep()` or `build()` could never work with: an unknown word for `fixed_property` or `priority_property`, a `molecules` that is not a list of files, a `nmols` that does not hold a positive whole number for each of them, and, where the pair of properties reads them, a `cell_A` that is not three positive lengths or a `density_kgm3` that is not a positive number. Whatever built a box before is still read, with a `UserWarning` in three cases: a `cell_A` or `density_kgm3` the pair reads is missing (`build()` needs it, `prep()` does not); `nmols` has more entries than `molecules`; and the pair is `cell` / `cell` or `density` / `density`, which is not implemented and packs the numbers of `nmols` into `cell_A` as they stand, without honouring the density. {doc}`crystal` lists the checks of the other sections.
+
 ### Output Files
 
 | File | Written by | Content |
@@ -132,8 +134,6 @@ LAMMPS is not installed by `env.yml`. See {doc}`exporter` for details.
 | `density` | `cell`    | `nmols` is scaled as above, then the box is made cubic and resized so that the density equals `density_kgm3`. |
 
 Only these four combinations are implemented. With the defaults (`cell` / `density`) `density_kgm3` is required.
-
-The section is checked when the file is loaded, before any QM calculation starts: any other pair of `fixed_property` and `priority_property`, a `nmols` that is not one positive integer per entry of `molecules`, a `cell_A` that is not three positive lengths and a `density_kgm3` that is not a positive number raise a `ValueError`, and a key the pair needs but the file lacks (`cell_A`, `density_kgm3`, besides `molecules` and `nmols`) a `KeyError`. See {doc}`crystal` for the checks of the other sections.
 
 ## Usage Example: Liquid System to MD Simulation
 

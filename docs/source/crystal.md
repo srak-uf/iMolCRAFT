@@ -78,13 +78,22 @@ UserWarning: Unknown keys in the forcefield section: 'charge_scale_ions' (did yo
 
 The `geoopt` section is exempt with `software: g16`, where any other key is handed to Gaussian.
 
-A value no step can work with is refused when the file is loaded, before any QM calculation starts. An unknown `software`, `charge.type`, `fftype`, `iontype` or `structure.type`, `am1bcc` together with `software: psi4`, a charge scale that is not a number and a `repeat` that is not three positive integers raise a `ValueError` naming the key and the values it takes:
+The values are checked when the file is loaded as well, before any QM calculation starts. A value its step could never work with is refused with a `ValueError` that names the key and the values it takes:
 
 ```text
-ValueError: charge.software is 'gaussian'; valid values are 'g16', 'psi4'.
+ValueError: forcefield.fftype is 'gaff2'; valid values are 'gaff-1.4', 'gaff-1.8', 'gaff-1.81', 'gaff-2.1', 'gaff-2.11'.
 ```
 
-`fftype` and `cif` are required, since `build()` reads them; a file without one raises a `KeyError`. A key of `geoopt` or `charge` that is left out is not asked for: `charge.type` and `charge.software` have defaults (`resp`, `g16`), and `geoopt.software` is missed by `prep()` only when it optimizes. A section that is not a mapping (left empty, say, for `prep(do_opt=False)`) is not looked into.
+That covers an unknown `geoopt.software`, `charge.type`, `fftype` or `structure.type`, `am1bcc` together with `software: psi4`, a charge scale that is not a number and a `repeat` that is neither a positive integer nor three of them; a `structure` without its `cif` raises a `KeyError`. What `prep()` or `build()` could work with is still read, with a `UserWarning` where it will probably not do what was meant:
+
+| Setting | Warning |
+|---------|---------|
+| `charge.software` other than `psi4` or `g16` | Gaussian is run, as for every name but `psi4`; its name is `g16` |
+| `geoopt` without `software` | `prep()` needs it to optimize, `prep(do_opt=False)` does not |
+| `forcefield` without `fftype` | `build()` and `get_ffxml()` need it |
+| `iontype` that is neither a bundled name nor a file | `build()` fails on it if the system holds a monatomic ion |
+
+A section that is not a mapping (left empty, say, for `prep(do_opt=False)`) is not looked into. See {doc}`liquid` for the checks of the `structure` of a liquid.
 
 A commented template of the file is printed by
 
@@ -167,4 +176,4 @@ The net charge of each species is assigned automatically (monatomic ions, quater
 |-----------|------|---------|-------------|
 | `type` | str | `crystal`, `liquid` | System type |
 | `cif` | str | File path | Crystal structure file (CIF, or any format ASE can read) |
-| `repeat` | list | `[2, 2, 2]` | Supercell repetition factors (a, b, c). Default `[1, 1, 1]` |
+| `repeat` | list or int | `[2, 2, 2]`, `2` | Supercell repetition factors (a, b, c); one integer repeats along all three. Default `[1, 1, 1]` |
