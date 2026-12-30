@@ -268,6 +268,32 @@ def test_update_ffinfo_from_params_and_rescharges():
     assert ff2.ffinfo["Residues"][0]["particles"][1]["charge"] == 2.0
 
 
+def test_an_atom_between_two_charge_groups_joins_one():
+    class DummyFF:
+        def __init__(self, *residues):
+            self.ffinfo = {"Residues": [
+                {"particles": [{"type": t, "charge": c} for t, c in atoms]}
+                for atoms in residues
+            ]}
+
+    # the third atom is within 0.001 e of the first two, which are not of
+    # each other
+    ff = DummyFF(
+        [("hc", 0.1000), ("hc", 0.1015), ("hc", 0.1008), ("c3", -0.3023)],
+        [("li", 1.0), ("cl", -1.0)],
+    )
+    rescharges = dmff_utils.get_rescharges_from_residues(ff)
+    assert [group["index"] for group in rescharges[0]["hc"].values()] == [[0, 2], [1]]
+
+    # the atoms of the next residue keep their places
+    params = dmff_utils.get_chgparams_from_rescharges({"NonbondedForce": {}}, rescharges)
+    expected = [0.1000, 0.1015, 0.1000, -0.3023, 1.0, -1.0]
+    np.testing.assert_allclose(params["NonbondedForce"]["charge"], expected, atol=1e-6)
+    rescharges = dmff_utils.update_rescharges_from_params(rescharges, params)
+    assert rescharges[1]["li"]["li_0"]["value"] == pytest.approx(1.0)
+    assert rescharges[1]["cl"]["cl_0"]["value"] == pytest.approx(-1.0)
+
+
 def test_vsiteinfo_to_params():
     class DummyFF:
         def __init__(self):

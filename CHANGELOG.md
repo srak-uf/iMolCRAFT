@@ -153,6 +153,14 @@ moves the minor number.
   the old MD next to the new sampling parameters, and losses and optimizer state
   that came from it. Restarts without that argument, or with only `neff`
   changed, are not affected.
+- An atom whose charge lies within 0.001 e of two groups of its type joins only
+  the first of them. It was put in both and counted twice, which moved the
+  charges of the molecules after its own in the XML to other atoms: in the
+  energies of DMFF, and from the first step of a `ThermodynamicTrainer` on also
+  in the XML files it writes and in its MD. With charges among the optimized
+  parameters the training stopped at the second step with an error about
+  shapes; without them it went on. Checkpoints of affected runs hold the wrong
+  groups; start those runs again from the initial force field.
 - Nested `SumTrainer`s train their innermost trainers. The parameters went down
   one level only and the inner `SumTrainer` did not call `after_step` of its
   own trainers, so those kept the initial force field: no resampling, no XML,
