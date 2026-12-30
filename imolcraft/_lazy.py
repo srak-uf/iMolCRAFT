@@ -12,9 +12,11 @@ def use_double_precision():
     A package that used to load dmff on import calls this, so that JAX arrays
     made after the import keep their precision.
     """
-    if "dmff" in sys.modules:  # did it already; the user may have changed it since
-        return
-    if "jax" in sys.modules:
+    # An import statement for a loaded module only waits for another thread that
+    # is still importing it.
+    if "dmff" in sys.modules:
+        import dmff  # noqa: F401  has done it; the user may have changed it since
+    elif "jax" in sys.modules:
         import jax
 
         jax.config.update("jax_enable_x64", True)
