@@ -830,7 +830,7 @@ class GMXCalculator:
         the (extra-particle complete) topology and positions to a ``.pdb``,
         and both go through :func:`imolcraft.io.exporter` with ``fmt="gmx"``.
         Virtual sites become ``[ virtual_sites2 ]`` / ``[ virtual_sites3 ]``
-        with the System's exclusions (see :func:`imolcraft.io.exporter_gmx`);
+        with the System's exclusions (see :func:`imolcraft.io.exporter_gmx.exporter_gmx`);
         their positions in the ``.gro`` and the ``.xtc`` follow the extra
         particles of the topology, as in OpenMM's trajectory.
         """

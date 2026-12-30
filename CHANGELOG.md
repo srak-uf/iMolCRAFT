@@ -90,6 +90,20 @@ fixes and backwards-compatible additions moves the patch number.
   surface as a bare `KeyError` once the trainer was set up.
 - `Crafter` names the sections its YAML file lacks instead of raising a bare
   `KeyError` for the first of them.
+- The user manual (`docs/source`) and the README are brought in line with
+  the code. The corrections that matter most when following the manual: the
+  indices of the `grad_modify` example of the thermodynamic trainer left out
+  one fluorine of BF4 (`0:4` for `0:5`); a restart needs the files the
+  checkpoint points to, not the checkpoint alone; a GROMACS NPT replica
+  without annealing needs `relax_pcoupl`; `do_ffscan` takes the QM angles by
+  default and `ini_geom="QM"` ignores `angles`; a dihedral fit needs a QM
+  scan for every entry of `scan_list`; `am1bcc` does not run Gaussian;
+  `charge.params` needs both `method` and `basis` with Psi4; the `F` entry
+  of `fsa_assign` is not used; the merged starting force field is
+  `xmlfiles/<label>.xml`. New in the manual: a page on the distance scan fit
+  (`DistanceCalculator`, `DistanceTrainer`), the `IMOLCRAFT_GMX_*`
+  environment variables, `imolcraft.io.exporter` in the API reference, and
+  links to the examples no page mentioned.
 
 ## [0.5.0] — 2026-12-31
 

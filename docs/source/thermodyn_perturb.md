@@ -130,7 +130,9 @@ Supported distribution observables:
 - **Angular Distribution Functions (ADF)**: Angle distributions in molecular systems
 
 #### Usage Examples
-You can find the [example](https://github.com/srak-uf/iMolCRAFT/tree/dev/examples/trainer/LiSLBF4)
+You can find the [example](https://github.com/srak-uf/iMolCRAFT/tree/dev/examples/trainer/LiSLBF4).
+Further examples are [2rdf_1adf_density](https://github.com/srak-uf/iMolCRAFT/tree/dev/examples/trainer/2rdf_1adf_density) (two RDFs, one ADF and the density, once with each distribution loss) and [2rdf_1adf_density_vsite](https://github.com/srak-uf/iMolCRAFT/tree/dev/examples/trainer/2rdf_1adf_density_vsite) (the same with virtual sites).
+
 **Basic Example: Scalar Properties and Distributions**
 
 ```python
@@ -179,7 +181,13 @@ every key of the `sampling` section: the required ones, `ensemble` and
 `pressure_bar` with example values, the others with the value they take when
 left out.
 
-File format for RDF/ADF data (space or tab-separated, 2 columns):
+`target_params` and `validation_params` are one dict, or a list with one dict
+per replica when `sampling_params` is a list; the loss is summed over the
+replicas, and `loss_fn` may likewise be a list with one function per replica.
+
+File format for RDF/ADF data (space or tab-separated, 2 columns; one row per
+bin of the computed curve, so the number of rows has to match the cutoff and
+bin width of the entry):
 ```
 # distance_or_angle   distribution_value
 0.0    0.0
@@ -202,6 +210,7 @@ The `ensemble` key of a sampling block takes one of:
 Adaptive resampling is triggered when:
 - Loss becomes NaN (see below)
 - Effective sample size drops below user-specified threshold
+- The effective sample size cannot be estimated at all (the estimator raises)
 - `resample_freq` epochs (default `50`) have passed since the last sampling
 
 This ensures the method remains stable across the optimization landscape.
@@ -226,9 +235,10 @@ parameters rather than reweighted from the stored ones.
 The properties themselves are declared once, in `imolcraft.trainer.properties`,
 whether they are fitted or monitored: `PROPERTY_KINDS` says whether a property is a **scalar**
 (one number per frame) or a **distribution** (a curve per frame),
-`PROPERTY_KEYS` what it needs to be computed, and `VALIDATION_ONLY_PROPERTIES`
-which of them the loss cannot fit. The tables `targets` and `validation` are
-checked against are derived from those three.
+`PROPERTY_KEYS` what it needs to be computed, `OPTIONAL_PROPERTY_KEYS` what it
+may take on top, and `VALIDATION_ONLY_PROPERTIES` which of them the loss cannot
+fit. The tables `targets` and `validation` are checked against are derived from
+those four.
 
 | `property` | kind | computed value | keys of the property | optional keys |
 | --- | --- | --- | --- | --- |
@@ -327,7 +337,11 @@ The results live in the checkpoint, like the rest of the training state:
   the latest deviations, and the curves they came from, the MSD as
   `(lagtime_ps, msd_A2)` columns and a distribution as `(x, pred, gt)` columns
 
-and are restored by `from_checkpoint`. Only the scalars appear among the values,
+The two histories are restored by `from_checkpoint`. The latest values,
+deviations and curves are saved in the checkpoint for reading offline, but a
+restarted trainer does not read them back: `setup` measures them again on the
+trajectories it samples (with `setup=False` they stay empty until `setup`
+runs), and that measurement is not appended to the restored history. Only the scalars appear among the values,
 a distribution having none; the deviations hold every entry that has a
 reference. Three figures are written next to the learning curve:
 `validation_LABEL.png`, the values against the epoch with their references,
@@ -384,7 +398,8 @@ epoch cannot be told from its neighbours. What can be told apart is the
    counted in `notes`.
 2. The deviation is recomputed as `(pred - gt) / gt` from the `gt` of the
    entry, so it does not depend on the `metric` of the YAML. Only an entry
-   without `gt` falls back to `validation_dev_history`, which is then in
+   without `gt`, or with a `gt` of exactly 0, where a relative deviation is
+   undefined, falls back to `validation_dev_history`, which is then in
    whatever that metric gives -- the unit of the property for `diff` -- and a
    note says so. `score`, `score_se`, `sigma`, `optimism` and `dev_at_epoch`
    are all in that same unit; nothing is converted.
@@ -451,8 +466,9 @@ the same checkpoint always gives the same epoch.
 - *`burn_in=N` keeps ... point(s) from before ...*: the burn-in you asked for
   is in front of the one the loss would have set, so part of the range used
   comes from a run that had not converged yet.
-- *... is few* / *... is many*: the window hit its lower (5) or upper (35)
-  limit, so the score is noisier, or the smoothing relatively weaker, than the
+- *... is few* / *... is many*: fewer than 25 or more than 175 points were
+  kept (and `window` was not set by hand), which puts the window at its lower
+  (5) or upper (35) limit, so the score is noisier, or the smoothing relatively weaker, than the
   rule intends.
 - *the best window is the first or the last full window of the run*: the
   deviation may still be moving there. The `(w - 1) // 2` points at the start
@@ -461,9 +477,13 @@ the same checkpoint always gives the same epoch.
   in the unit that `metric` gives.
 - *some validation points are not resampled epochs*: they are not out of
   sample; check the validation settings.
+- *N NaN/inf validation point(s) dropped*: the points rule 1 left out.
 
-`select_epoch` needs a `monitor` (`sample_{i}/{entry}`) only when the run
-validates more than one entry; with a single one it is found. It raises
+`select_epoch` follows a scalar entry. It needs a `monitor`
+(`sample_{i}/{entry}`) only when the run validates more than one scalar entry,
+counted over all replicas; with a single one it is found. A distribution entry
+(`rdf`, `adf`) has no value in `validation_history` and cannot be monitored.
+It raises
 `ValueError` rather than falling back quietly when fewer than ten points are
 left after the burn-in. `burn_in=EPOCH` (`--burn-in`) replaces the automatic
 burn-in by "keep the points after this epoch" and `window=N` (`--window`)
@@ -585,10 +605,10 @@ trainer = ThermodynamicTrainer(
 def grad_modify(grads):
     """Couple gradients between different ionic species for charge neutrality"""
     grads_Li = grads["NonbondedForce"]["charge"][20]
-    total_grads_BF4 = jnp.sum(grads["NonbondedForce"]["charge"][0:4])
+    total_grads_BF4 = jnp.sum(grads["NonbondedForce"]["charge"][0:5])
     scale_grads_BF4 = -1.0 * (grads_Li / total_grads_BF4)
-    grads["NonbondedForce"]["charge"] = grads["NonbondedForce"]["charge"].at[0:4].set(
-        grads["NonbondedForce"]["charge"][0:4] * scale_grads_BF4
+    grads["NonbondedForce"]["charge"] = grads["NonbondedForce"]["charge"].at[0:5].set(
+        grads["NonbondedForce"]["charge"][0:5] * scale_grads_BF4
     )
     return grads
 
@@ -697,8 +717,33 @@ OpenMM block that spells out `anneal_interval: 100` runs under GROMACS as it
 is, and refused with a `ValueError` otherwise, so `ntomp: 8` under OpenMM
 does not go unnoticed.
 
+With the default `pcoupl: Parrinello-Rahman`, an NPT replica without annealing
+needs `relax_pcoupl: C-rescale` (or another `pcoupl`): its relax stage starts
+from generated velocities, `grompp` warns about Parrinello-Rahman there, and
+`maxwarn: 0` makes that warning fatal. `relax_pcoupl` sets the barostat of the
+relax stage only; the production stage keeps `pcoupl`.
+
+`gmx_bin`, `mpi_command`, `ntmpi` and `ntomp` describe the job rather than the
+simulation, so they may be left out of the block and set through the
+environment variables `IMOLCRAFT_GMX_BIN`, `IMOLCRAFT_GMX_MPI_COMMAND`,
+`IMOLCRAFT_GMX_NTMPI` and `IMOLCRAFT_GMX_NTOMP` instead. A key wins over its
+variable, and the variable over the default (`gmx`, no launcher, the thread
+counts left to `mdrun`). A launcher together with `ntmpi` is refused: a
+launcher means a real-MPI `gmx_mpi`, whose `mdrun` does not accept `-ntmpi`.
+
+The two programs do not integrate alike. OpenMM always uses a Langevin
+integrator and Monte Carlo barostats, so an `nve` replica is still
+thermostatted there; GROMACS uses `tcoupl` and `pcoupl` (Nose-Hoover and
+Parrinello-Rahman by default) and no thermostat for `nve`. GROMACS anneals in
+a separate NVT stage, OpenMM with the barostat of the replica in place.
+GROMACS trajectories are made whole before the reweighting, and the files of
+each stage (`.mdp`, `.tpr`, `.log`, `.edr`, `.cpt`) are kept under `gmxfiles/`.
+
 The trainer's `device` is the OpenMM platform name for `openmm`; for
-`gromacs` anything but `CPU` asks `mdrun` for the GPU (`-nb gpu`). A force
+`gromacs` anything but `CPU` asks `mdrun` for the GPU (`-nb gpu`). The MBAR
+reference energies are computed with OpenMM whatever the software, so `device`
+has to be a valid OpenMM platform name (`CPU`, `CUDA`, `OpenCL`, ...) in both
+cases. A force
 field that places virtual sites (`average2`, `average3`, `outOfPlane`) is
 sampled with GROMACS as well: the exporter writes them as
 `[ virtual_sites2 ]` / `[ virtual_sites3 ]` with OpenMM's exclusions.
@@ -708,7 +753,7 @@ sampled with GROMACS as well: the exporter writes them as
 
 A checkpoint records the complete recipe of every replica's MD, defaults
 filled in, alongside the arguments the trainer was built with. Restarting
-therefore needs nothing but the checkpoint:
+therefore needs no argument but the checkpoint:
 
 ```python
 trainer = ThermodynamicTrainer.from_checkpoint("train_state_ff_opt.pkl")
@@ -719,7 +764,14 @@ trainer.fit(500, 2)
 restored force field and is ready to fit. Pass `setup=False` to get it back
 without running the MD. Any argument given overrides what the checkpoint says,
 which is how a run is resumed with a different learning rate or on a different
-device.
+device; `label` is the exception, and an override cannot set a value back to
+`None`. `initial_ffxml=` restarts from another force-field file than
+`chkpoint_{label}.xml`. A recorded optimizer state that no longer fits (another
+`optimizer_algo` or `opt_fftypes`) is replaced by a fresh one, with a message.
+
+The checkpoint holds paths, not the files themselves. `chkpoint_{label}.xml`,
+the input force-field XML files, the PDB files and the RDF/ADF reference files
+have to be where they were, relative to the working directory.
 
 Two things cannot be recorded and have to be supplied again:
 
@@ -738,7 +790,8 @@ takes its default and not the recorded value.
 #### Simulated Annealing
 
 Each replica may walk its thermostat through an arbitrary temperature schedule
-before the relaxation at `temperature_K` begins. Two sampling keys describe it:
+before the relaxation at `temperature_K` begins. Two sampling keys describe it,
+and a third tunes it under OpenMM:
 
 | Key | Meaning |
 | --- | --- |
@@ -788,7 +841,7 @@ This function is called after computing gradients but before parameter updates. 
 - **Input**: Dictionary of gradients with structure `grads["NonbondedForce"]["charge"][atom_index]`
 - **Operation**: 
   - Extract gradient of Li charge at atom index 20
-  - Sum gradients for all BF₄⁻ atoms (indices 0:4)
+  - Sum gradients for all BF₄⁻ atoms (indices 0 to 4, the slice `0:5`)
   - Compute scaling factor to ensure opposite charge changes (e.g., Li⁺ increases → BF₄⁻ decreases proportionally)
   - Apply scaled gradients back to BF₄ atoms
 - **Purpose**: Ensures charge neutrality is maintained during optimization while allowing independent scaling of cation vs. anion charges
@@ -799,7 +852,7 @@ This function is called after parameter updates to enforce chemical constraints:
 
 - **Input**: Dictionary of force field parameters
 - **Operation**: Uses `neutralize()` utility to restore net charge constraints
-  - `target_lists`: List of atom indices for each constraint group (e.g., all BF₄ atoms)
+  - `target_lists`: indices into the charge-parameter vector for each constrained group (here 5 to 19, the sulfolane). With the default `nc=0` the remaining charges (BF₄⁻ and Li⁺) are shifted so that the whole system stays neutral
   - `target_charges`: Target net charge for each group (e.g., `0.0` for the neutral solvent above, or `-0.8` for a scaled BF₄⁻ as in `examples/trainer/LiSLBF4/ff_fit.py`)
 - **Purpose**: Ensures that any numerical drift from charge updates is corrected, maintaining chemical validity
 
@@ -833,8 +886,10 @@ torsion force constants are deliberately not bounded. The correction runs
 checkpoint records the bounds it was given.
 
 A bound cannot catch a NaN (`NaN < 1e-3` is `False`), so the step guards
-itself twice more: non-finite gradients take the same random perturbation a
-NaN loss does, and a parameter that comes out NaN or Inf after the update is
+itself twice more: non-finite gradients of an optimized parameter take the
+same random perturbation a NaN loss does (also when an `"after_grad"` hook
+produced them), while those of a parameter outside `opt_fftypes` are set to
+zero and the step goes on with the real gradient; and a parameter that comes out NaN or Inf after the update is
 put back to its previous value before the bounds are applied. The best force
 field (`best_params`, `<label>_best.xml`) is tracked over the finite losses
 only, so a NaN epoch does not freeze it.
@@ -865,12 +920,16 @@ Other outputs of a run:
 
 | File | Content |
 | --- | --- |
-| `{label}.xml` | The input force fields merged into one file |
-| `xmlfiles/epoch_{label}-{N}.xml` | Force field after epoch `N` |
+| `xmlfiles/{label}.xml` | The input force fields merged into one file |
+| `xmlfiles/epoch_{label}-{N}.xml` | Force field after `N` update steps, which is the one the loss of epoch `N` (counted from 0, as in `epochs`) is measured with |
 | `{label}_best.xml` | Force field of the smallest finite loss (`best_epoch`, `best_params`, `best_loss`) |
 | `xtcfiles/{label}_sample_{i}.xtc` | Trajectory of replica `i` (GROMACS files go under `gmxfiles/`) |
 | `{label}_learning_curve.png` | Learning curve (also `logy_` and `logylogx_` variants) |
 | `sample_{label}_{i}.png` | Predicted against reference properties of replica `i` |
+| `validation_{label}.png`, `validation_dev_{label}.png`, `validation_curves_{label}_{i}.png` | Validation history, with a `validation` section (see *Validation Properties*) |
+| `mdlogs/` | MD logs, with `md_log="file"` |
+| `vs_{pdb name}` | The PDB file with the virtual-site particles added |
+| `{yaml name}_parsed.yaml` | The YAML file as `parser_dmffyaml` read it, defaults filled in |
 
 For example, the training curve can be plotted from the checkpoint:
 
@@ -886,9 +945,10 @@ plt.xlabel("Epochs")
 plt.ylabel("Loss")
 ```
 
-To continue a run, only the checkpoint and the hooks are needed (see
-*Restarting from a Checkpoint* above). `from_checkpoint` already runs
-`setup()`, so do not call it again:
+To continue a run, only the checkpoint, the files it points to and the hooks
+are needed (see *Restarting from a Checkpoint* above). `from_checkpoint` runs
+`setup()` unless `setup=False` is passed, so call it exactly once. The hooks
+are not used before `fit`, so they may be registered before or after it:
 
 ```python
 from functools import partial
@@ -898,7 +958,7 @@ from imolcraft.trainer.loss import loss_thermodynamicperturbation
 trainer = ThermodynamicTrainer.from_checkpoint(
     "train_state_lbs_opt.pkl",
     lr=5e-5,                     # optional overrides
-    setup=False,                 # register the hooks before sampling
+    setup=False,                 # sample later, with trainer.setup()
 )
 trainer.add_modifyfn("after_grad", grad_modify)
 trainer.add_modifyfn("after_update", ffparams_modify)
@@ -910,8 +970,11 @@ trainer.fit(100, 2)
 
 ### 3. Combining trainers with `SumTrainer`
 
-`imolcraft.trainer.base.SumTrainer` optimizes one parameter vector against the
-weighted sum of two trainers' losses, for example a `ThermodynamicTrainer` and
+`imolcraft.trainer.base.SumTrainer` steps the concatenated parameters of two
+trainers with one optimizer, on the weighted sum of their losses. The halves
+stay separate: a parameter present in both trainers is two independent entries
+unless an `"after_grad"` / `"after_update"` hook on the `SumTrainer` couples
+them. Examples are a `ThermodynamicTrainer` and
 a `DihedralTrainer`, or two thermodynamic fits of different systems:
 
 ```python
@@ -931,7 +994,10 @@ It takes the same `optimizer_algo`, `lr`, `clip`, `param_floors` and
 `restart_xml` arguments as the trainers it combines, and
 `SumTrainer.from_checkpoint(path, trainer1, trainer2)` restores it. Its
 `setup()` sets up both sub-trainers, so call it once on the `SumTrainer` (also
-after `from_checkpoint`) and not on the sub-trainers.
+after `from_checkpoint`) and not on the sub-trainers. Restore a
+`ThermodynamicTrainer` sub-trainer with `from_checkpoint(..., setup=False)`,
+otherwise its MD runs twice. `DistanceTrainer.from_checkpoint` is switched
+off, so a joint run that contains one cannot be resumed.
 -->
 
 ## Advantages

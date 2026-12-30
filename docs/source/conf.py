@@ -44,7 +44,7 @@ source_suffix = {
 }
 
 
-templates_path = ['_templates']
+templates_path = []
 exclude_patterns = []
 
 

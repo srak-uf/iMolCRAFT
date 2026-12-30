@@ -41,3 +41,5 @@ Module contents
 
 .. automodule:: imolcraft.io
    :no-members:
+
+.. autofunction:: imolcraft.io.exporter
