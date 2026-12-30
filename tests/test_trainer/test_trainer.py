@@ -7,7 +7,7 @@ from imolcraft.crafter import Crafter
 from functools import partial
 from ase import Atoms
 from ase.io import write
-from openmm.app import PDBFile
+from openmm.app import ForceField, Modeller, PDBFile
 import tempfile
 import os
 import pickle
@@ -199,18 +199,23 @@ def test_crafter_builds_the_supercell_of_the_trainer_test(tmp_path, monkeypatch)
     cr.build()
 
     built, committed = PDBFile("supercell_bonds.pdb"), PDBFile(SUPERCELL_PDB)
-    assert [a.name for a in built.topology.atoms()] == [
-        a.name for a in committed.topology.atoms()
-    ]
+    assert [
+        (a.name, a.element, a.residue.name) for a in built.topology.atoms()
+    ] == [(a.name, a.element, a.residue.name) for a in committed.topology.atoms()]
     assert [(a.index, b.index) for a, b in built.topology.bonds()] == [
         (a.index, b.index) for a, b in committed.topology.bonds()
     ]
     assert built.getPositions(asNumpy=True)._value == pytest.approx(
         committed.getPositions(asNumpy=True)._value
     )
-    assert built.topology.getUnitCellDimensions() == (
-        committed.topology.getUnitCellDimensions()
+    assert built.topology.getPeriodicBoxVectors() == (
+        committed.topology.getPeriodicBoxVectors()
     )
+    # The trainer matches the cell with this force field; the templates have to
+    # fit what Crafter builds, not only the committed copy
+    modeller = Modeller(built.topology, built.positions)
+    modeller.addExtraParticles(ForceField(os.path.join(DATA, "vsite_average2.xml")))
+    assert modeller.topology.getNumAtoms() > built.topology.getNumAtoms()
 
 
 @pytest.mark.tp
