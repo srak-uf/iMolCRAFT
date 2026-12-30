@@ -76,6 +76,18 @@ moves the minor number.
   the groups of equivalent atoms of the run. They were found again from the
   trained charges, so two groups of one atom type whose charges had come within
   0.001 e became one and stayed so for the rest of the run.
+- Virtual-site weights are no longer exchanged between molecules when the
+  force field is written back to XML. DMFF kept them in the order in which the
+  molecules first appear in the box, iMolCRAFT writes them in the order of the
+  XML, so a box listing the molecules in another order than the XML got the
+  weights of one molecule on the sites of another, even with weights that are
+  not optimized. Needs the DMFF version that stores them in XML order; the
+  conda environment has to be updated. Runs with several molecules carrying
+  virtual sites of one type should be checked: the weights in the XML of the
+  last epoch must agree with the initial ones where they were not optimized.
+  Do not resume a checkpoint of an affected run: the optimizer state has the
+  old order. Checkpoints of runs with the same order in box and XML are fine.
+- `SumTrainer` keeps `VirtualSite` in its joint parameters (same DMFF version).
 - The Crafter gives molecules GAFF2 atom types when `fftype` is `gaff-2.x`.
   `antechamber` was called with `-at 2`, which it silently reads as GAFF1, so
   GAFF1 types were looked up in the GAFF2 parameter file. **Force fields

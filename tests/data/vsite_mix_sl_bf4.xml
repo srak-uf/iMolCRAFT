@@ -1,0 +1,87 @@
+<ForceField>
+ <!-- SL (two O-axis average2 sites, w2=-0.25) + BF4- (six F-F edge midpoints, w2=0.5); from SL_OVS_ep1206.xml and BF4.xml, nonbonded only -->
+ <AtomTypes>
+  <Type element="B" name="B" class="B" mass="10.81"/>
+  <Type element="F" name="f" class="f" mass="19.0"/>
+  <Type class="FV" name="FV" mass="0"/>
+  <Type element="H" name="h1" class="h1" mass="1.008"/>
+  <Type element="H" name="hc" class="hc" mass="1.008"/>
+  <Type element="C" name="c3" class="c3" mass="12.01"/>
+  <Type element="S" name="s6" class="s6" mass="32.06"/>
+  <Type element="O" name="o" class="o" mass="16.0"/>
+  <Type class="OV" name="OV" mass="0"/>
+ </AtomTypes>
+ <Residues>
+  <Residue name="[F][B-]([F])([F])[F]">
+    <Atom name="B1" type="B" charge="0.6974789197789092"/>
+    <Atom name="F1" type="f" charge="-0.26205881096130906"/>
+    <Atom name="F2" type="f" charge="-0.26205881096130906"/>
+    <Atom name="F3" type="f" charge="-0.26205881096130906"/>
+    <Atom name="F4" type="f" charge="-0.26205881096130906"/>
+    <Atom name="V12" type="FV" charge="-0.07487394598894545"/>
+    <Atom name="V13" type="FV" charge="-0.07487394598894545"/>
+    <Atom name="V14" type="FV" charge="-0.07487394598894545"/>
+    <Atom name="V23" type="FV" charge="-0.07487394598894545"/>
+    <Atom name="V24" type="FV" charge="-0.07487394598894545"/>
+    <Atom name="V34" type="FV" charge="-0.07487394598894545"/>
+    <Bond atomName1="F1" atomName2="B1"/>
+    <Bond atomName1="F2" atomName2="B1"/>
+    <Bond atomName1="F3" atomName2="B1"/>
+    <Bond atomName1="F4" atomName2="B1"/>
+    <VirtualSite type="average2" siteName="V12" atomName1="F1" atomName2="F2" weight1="0.5" weight2="0.5"/>
+    <VirtualSite type="average2" siteName="V13" atomName1="F1" atomName2="F3" weight1="0.5" weight2="0.5"/>
+    <VirtualSite type="average2" siteName="V14" atomName1="F1" atomName2="F4" weight1="0.5" weight2="0.5"/>
+    <VirtualSite type="average2" siteName="V23" atomName1="F2" atomName2="F3" weight1="0.5" weight2="0.5"/>
+    <VirtualSite type="average2" siteName="V24" atomName1="F2" atomName2="F4" weight1="0.5" weight2="0.5"/>
+    <VirtualSite type="average2" siteName="V34" atomName1="F3" atomName2="F4" weight1="0.5" weight2="0.5"/>
+  </Residue>
+  <Residue name="[H][C]1([H])[C]([H])([H])[C]([H])([H])[S](=[O])(=[O])[C]1([H])[H]">
+     <Atom name="H1" type="h1" charge="0.11040190254154277"/>
+     <Atom name="H2" type="h1" charge="0.11040190254154277"/>
+     <Atom name="H3" type="hc" charge="0.05279568907918849"/>
+     <Atom name="H4" type="hc" charge="0.05279568907918849"/>
+     <Atom name="H5" type="hc" charge="0.05279568907918849"/>
+     <Atom name="H6" type="hc" charge="0.05279568907918849"/>
+     <Atom name="H7" type="h1" charge="0.11040190254154277"/>
+     <Atom name="H8" type="h1" charge="0.11040190254154277"/>
+     <Atom name="C1" type="c3" charge="-0.22183804269801174"/>
+     <Atom name="C2" type="c3" charge="-0.044618052201717884"/>
+     <Atom name="C3" type="c3" charge="-0.044618052201717884"/>
+     <Atom name="C4" type="c3" charge="-0.22183804269801174"/>
+     <Atom name="S1" type="s6" charge="1.01380385063945"/>
+     <Atom name="O1" type="o" charge="-0.6879006603665132"/>
+     <Atom name="O2" type="o" charge="-0.6879006603665132"/>
+     <Atom name="V1" type="OV" charge="0.12105964670505524"/>
+     <Atom name="V2" type="OV" charge="0.12105964670505524"/>
+     <VirtualSite type="average2" siteName="V1" atomName1="O1" atomName2="S1" weight1="1.25" weight2="-0.25"/>
+     <VirtualSite type="average2" siteName="V2" atomName1="O2" atomName2="S1" weight1="1.25" weight2="-0.25"/>
+     <Bond atomName1="C1" atomName2="H2"/>
+     <Bond atomName1="C1" atomName2="H1"/>
+     <Bond atomName1="C2" atomName2="C1"/>
+     <Bond atomName1="C2" atomName2="H4"/>
+     <Bond atomName1="C2" atomName2="H3"/>
+     <Bond atomName1="C3" atomName2="C2"/>
+     <Bond atomName1="C3" atomName2="H6"/>
+     <Bond atomName1="C3" atomName2="H5"/>
+     <Bond atomName1="C4" atomName2="C3"/>
+     <Bond atomName1="C4" atomName2="H8"/>
+     <Bond atomName1="C4" atomName2="H7"/>
+     <Bond atomName1="S1" atomName2="C4"/>
+     <Bond atomName1="S1" atomName2="C1"/>
+     <Bond atomName1="O1" atomName2="S1"/>
+     <Bond atomName1="O2" atomName2="S1"/>
+  </Residue>
+ </Residues>
+ <NonbondedForce coulomb14scale="0.8333333333333334" lj14scale="0.5">
+  <UseAttributeFromResidue name="charge"/>
+  <Atom class="B" sigma="0.3315212309943831" epsilon="0.4133792"/>
+  <Atom class="f" sigma="0.30342228542423677" epsilon="0.3481088"/>
+  <Atom class="FV" sigma="0.1" epsilon="0.0"/>
+  <Atom class="h1" sigma="0.25493707750927797" epsilon="0.017527731028413564"/>
+  <Atom class="hc" sigma="0.2195202586333336" epsilon="0.004511503363572816"/>
+  <Atom class="c3" sigma="0.374794508637734" epsilon="0.3678728136927857"/>
+  <Atom class="s6" sigma="0.40404589090287685" epsilon="1.043436235493867"/>
+  <Atom class="o" sigma="0.28644144901045404" epsilon="0.47393659759281237"/>
+  <Atom class="OV" sigma="0.1" epsilon="0.0"/>
+ </NonbondedForce>
+</ForceField>

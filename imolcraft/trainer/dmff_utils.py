@@ -677,7 +677,8 @@ def update_ffinfo_from_params(ff, params):
     ff : Hamiltonian
         Force field object.
     params : dict
-        Parameters for the force field.
+        Parameters for the force field. Charges and virtual-site weights are
+        in the order of the XML, as DMFF stores them.
     Returns
     -------
     ff : Hamiltonian
