@@ -369,8 +369,9 @@ class BaseTrainer:
             Learning rate(s) for optimizer (default: 0.0001). A list gives
             one value per entry of ``opt_fftypes``.
         clip : float or list of float, optional
-            Gradient clipping value(s) (default: 0.1): a number or a list
-            like ``lr``, whichever of the two ``lr`` itself is.
+            Largest update of a parameter per step (default: 0.1), applied
+            after the optimizer: a number or a list like ``lr``, whichever
+            of the two ``lr`` itself is.
         param_floors : dict, optional
             Lower bound per ``Force/parameter`` name of the parameters that
             must not go below it, such as ``{"NonbondedForce/sigma": 1e-3}``.
