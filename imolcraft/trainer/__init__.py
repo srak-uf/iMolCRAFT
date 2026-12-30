@@ -7,6 +7,7 @@ __getattr__, __dir__ = lazy_exports(__name__, {
         "DistanceTrainer",
         "TARGET_LOG_MODES",
         "ThermodynamicTrainer",
+        "plot_learning_curve",
     ],
     "selection": [
         "DEFAULT_LOSS_TOL",

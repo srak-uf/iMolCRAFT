@@ -56,3 +56,4 @@ Module contents
 ---------------
 
 .. automodule:: imolcraft.trainer
+   :no-members:

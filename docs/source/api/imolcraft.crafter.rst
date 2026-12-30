@@ -40,3 +40,4 @@ Module contents
 ---------------
 
 .. automodule:: imolcraft.crafter
+   :no-members:

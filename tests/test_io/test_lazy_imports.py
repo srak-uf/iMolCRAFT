@@ -3,6 +3,7 @@ import importlib
 import os
 import subprocess
 import sys
+import typing
 
 import pytest
 
@@ -90,6 +91,12 @@ def test_a_name_missing_from_the_table_is_found_in_the_submodules():
     from imolcraft.trainer.dmff_utils import get_target_gt
 
     assert imolcraft.trainer.get_target_gt is get_target_gt
+
+
+def test_the_annotations_can_be_resolved():
+    from imolcraft.crafter.ffxml import gafftemplate2xml
+
+    assert "mmm" in typing.get_type_hints(gafftemplate2xml)
 
 
 def test_an_unknown_name_is_an_attribute_error():

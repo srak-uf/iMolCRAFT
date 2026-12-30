@@ -72,3 +72,4 @@ Module contents
 ---------------
 
 .. automodule:: imolcraft.calculator
+   :no-members:

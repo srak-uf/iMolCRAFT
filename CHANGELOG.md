@@ -23,8 +23,10 @@ file changes, so it moves the minor number.
   `python -m imolcraft.trainer.selection` starts in a fraction of a second. Every public
   name is still importable from where it was; only the third-party names
   `imolcraft.calculator.cclib` and `imolcraft.io.Molecule`, never meant as
-  API, are gone. Code that relied on `import imolcraft.crafter` switching JAX
-  to 64 bit has to import `dmff` itself.
+  API, are gone. Importing `imolcraft.crafter`, `imolcraft.trainer` or
+  `imolcraft.trainer.selection` no longer switches JAX to 64 bit as a side
+  effect; using a trainer still does. Code that builds its own JAX arrays
+  after such an import has to `import dmff` first to keep double precision.
 - The LAMMPS exporter (`exporter(..., fmt="lmp")`) writes the data file
   straight from the OpenMM System instead of going through OpenFF Interchange.
   Terms with equal parameters now share one atom / bond / angle / dihedral /
