@@ -79,6 +79,8 @@ file changes, so it moves the minor number.
 - A `SumTrainer` restored with `from_checkpoint` writes its current
   Lennard-Jones and bonded parameters to the joint XML; they stayed at the
   values of the checkpoint. The XML files of the sub-trainers were right.
+  Without `restart_xml` the force field saved in the checkpoint is written to
+  `xmlfiles/restored_<label>.xml` and read back from there.
 - `SumTrainer` keeps the charges its trainers averaged over equivalent atoms, so
   a restart no longer continues with those from before the average, and
   `restart_xml` is no longer overwritten when it has the name of the merged XML.

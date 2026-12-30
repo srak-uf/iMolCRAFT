@@ -1,4 +1,5 @@
 from dmff import Hamiltonian
+from dmff.api.xmlio import XMLIO
 from dmff.optimize import MultiTransform, genOptimizer
 from openmm import app
 from openmm.app import ForceField, Modeller
@@ -714,6 +715,7 @@ class SumTrainer(BaseTrainer):
                 )
             )
             self._scatter_to_subtrainers()
+        self._sync_force_field()
 
         self._epoch = 0
         self.losses = []
@@ -847,6 +849,18 @@ class SumTrainer(BaseTrainer):
         """Join the parameters of the two sub-trainers into one vector."""
         return _join_trees(self.trainer1.ffparams, self.trainer2.ffparams)
 
+    def _sync_force_field(self) -> None:
+        """
+        Put the parameters into the force field object, which writes the XML.
+        Equivalent atoms get their mean charge there; ``ffparams`` keeps its own.
+        """
+        self.ff = update_ffinfo_from_params(self.ff, self.ffparams)
+        self.rescharges = update_rescharges_from_params(
+            self.rescharges, self.ffparams
+        )
+        self.ff = update_ffinfo_from_rescharges(self.ff, self.rescharges)
+        self.ff.getParameters().parameters = self.ffparams
+
     def after_step(self) -> None:
         """
         Finish the step of both sub-trainers (their XML files, resampling and
@@ -860,12 +874,7 @@ class SumTrainer(BaseTrainer):
         # would hand the values before the average back to them
         self.ffparams = self._gather_from_subtrainers()
 
-        self.ff = update_ffinfo_from_params(self.ff, self.ffparams)
-        self.rescharges = update_rescharges_from_params(
-            self.rescharges, self.ffparams
-        )
-        self.ff = update_ffinfo_from_rescharges(self.ff, self.rescharges)
-        self.ff.getParameters().parameters = self.ffparams
+        self._sync_force_field()
         os.makedirs("xmlfiles", exist_ok=True)
         self.ff.renderXML(f"xmlfiles/epoch_{self.label}-{self._epoch+1}.xml")
         self.ffxml = f"xmlfiles/epoch_{self.label}-{self._epoch+1}.xml"
@@ -902,7 +911,9 @@ class SumTrainer(BaseTrainer):
         opt_fftypes, weight, optimizer_algo, lr, clip, param_floors : optional
             Override the values stored in the checkpoint.
         restart_xml : str, optional
-            Force field XML to resume from, instead of merging the original ones.
+            Force field XML to take everything from that is not a parameter,
+            instead of the force field saved in the checkpoint. The parameters
+            are those of the checkpoint.
 
         Returns
         -------
@@ -910,6 +921,14 @@ class SumTrainer(BaseTrainer):
         """
         with open(trainer_checkpoint, "rb") as f:
             dump_dict = pickle.load(f)
+
+        if restart_xml is None:
+            # The saved force field, for what is no parameter: periodicities,
+            # 1-4 scales and the like. It has to be read in as a file, since the
+            # generators only write into the ffinfo they were created with.
+            os.makedirs("xmlfiles", exist_ok=True)
+            restart_xml = f"xmlfiles/restored_{dump_dict['label']}.xml"
+            XMLIO().writeXML(restart_xml, dump_dict["ffinfo"])
 
         trainer = cls(
             trainer1,
@@ -934,10 +953,7 @@ class SumTrainer(BaseTrainer):
 
         trainer.ffparams = dump_dict["ffparams"]
         trainer.opt_state = dump_dict["opt_state"]
-        # The generators of trainer.ff write into the ffinfo they were made
-        # with, so that one is filled instead of replaced by the pickled one.
-        trainer.ff = update_ffinfo_from_params(trainer.ff, trainer.ffparams)
-        trainer.ff.getParameters().parameters = trainer.ffparams
+        trainer._sync_force_field()
         trainer._epoch = dump_dict["epoch"]
         trainer.losses = dump_dict["losses"]
         trainer.epochs = dump_dict["epochs"]

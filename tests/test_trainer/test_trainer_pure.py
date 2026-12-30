@@ -2434,3 +2434,94 @@ def test_restart_xml_is_not_overwritten(sum_trainer_env):
     )
     with open(first.ffxml) as handle:
         assert handle.read().endswith("<!-- mine -->")
+
+
+def _joint_xml(trainer):
+    """All parameters the joint force field would write now"""
+    from dmff import Hamiltonian
+
+    trainer.ff.renderXML("joint.xml")
+    ff = Hamiltonian("joint.xml")
+    params = ff.getParameters().parameters
+    # Residue charges only enter the parameters with a topology
+    params["NonbondedForce"]["charge"] = np.array(
+        [
+            float(atom["charge"])
+            for residue in ff.ffinfo["Residues"]
+            for atom in residue["particles"]
+        ]
+    )
+    return params
+
+
+def test_a_restored_sum_keeps_what_is_no_parameter(sum_trainer_env, tmp_path):
+    """A force field given as restart_xml may differ in more than its values"""
+    import re
+    from imolcraft.trainer.base import SumTrainer
+
+    def make():
+        return sum_trainer_env("t1"), sum_trainer_env("t2")
+
+    options = {"opt_fftypes": ["NonbondedForce/charge"], "lr": 0.01}
+    with open(SumTrainer(*make(), **options).ffxml) as handle:
+        text = handle.read()
+    text, count = re.subn(r'coulomb14scale="[^"]+"', 'coulomb14scale="0.61"', text)
+    text, count2 = re.subn(r'periodicity1="[^"]+"', 'periodicity1="4"', text)
+    assert count and count2
+    (tmp_path / "edited.xml").write_text(text)
+
+    trainer = SumTrainer(*make(), restart_xml="edited.xml", **options)
+    trainer.setup()
+    trainer.fit(steps=1, checkpoint_frequency=1)
+    restored = SumTrainer.from_checkpoint(f"train_state_{trainer.label}.pkl", *make())
+    restored.setup()
+    restored.fit(steps=1, checkpoint_frequency=1000)
+    with open(restored.ffxml) as handle:
+        written = handle.read()
+    assert set(re.findall(r'coulomb14scale="([^"]+)"', written)) == {"0.61"}
+    assert set(re.findall(r'periodicity1="([^"]+)"', written)) == {"4"}
+
+
+def test_a_restored_sum_writes_the_xml_it_was_saved_with(sum_trainer_env):
+    """Mean charges in the XML, also when the trainers do not average their own"""
+    import jax
+    from imolcraft.trainer.base import SumTrainer
+
+    def make():
+        subs = sum_trainer_env("t1"), sum_trainer_env("t2")
+        for sub in subs:
+            # equivalent atoms pulled apart
+            sub.get_loss_gradients = lambda sub=sub: (
+                jnp.float32(1.0),
+                jax.tree_util.tree_map(
+                    lambda x: jnp.cos(jnp.arange(x.size, dtype=float)).reshape(x.shape),
+                    sub.ffparams,
+                ),
+            )
+        return subs
+
+    trainer = SumTrainer(*make(), opt_fftypes=["NonbondedForce/charge"], lr=0.01)
+    trainer.setup()
+    trainer.fit(steps=2, checkpoint_frequency=1)
+    saved = _joint_xml(trainer)["NonbondedForce"]["charge"]
+    assert not np.allclose(saved, _charge(trainer))
+    restored = SumTrainer.from_checkpoint(f"train_state_{trainer.label}.pkl", *make())
+    np.testing.assert_allclose(
+        _joint_xml(restored)["NonbondedForce"]["charge"], saved, atol=1e-7
+    )
+    np.testing.assert_array_equal(_charge(restored), _charge(trainer))
+
+
+def test_a_new_sum_of_trained_trainers_can_be_written_at_once(sum_trainer_env):
+    from imolcraft.trainer.base import SumTrainer
+
+    types = ["NonbondedForce/charge", "NonbondedForce/sigma"]
+    first = sum_trainer_env("t1", opt_fftypes=types)
+    first.setup()
+    first.fit(steps=2, checkpoint_frequency=1000)
+    joint = SumTrainer(first, sum_trainer_env("t2"), opt_fftypes=types)
+    for name in ("charge", "sigma"):
+        np.testing.assert_allclose(
+            _joint_xml(joint)["NonbondedForce"][name],
+            joint.ffparams["NonbondedForce"][name], atol=1e-7,
+        )
