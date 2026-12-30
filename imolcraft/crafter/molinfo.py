@@ -882,33 +882,52 @@ class Crafter:
         """
         The ``DihedralCalculator`` of a molecule, made on first use from its
         optimized geometry, if there is one, and its net charge.
+
+        A net charge that is set is used as it is. One that is not is guessed
+        for this molecule alone, where its own atoms settle it; no other
+        molecule is looked at, and the charge the others leave over is not
+        shared out as ``_assign_totalcharge`` would. Failing that the molecule
+        is taken for neutral, as it always was here.
         """
         info = self.mol_info[key]
         if info["DihedCalc"] is None:
-            if info["netcharge"] is None:
-                self._assign_totalcharge()
-            if info["netcharge"] is None:
-                raise ValueError(
-                    f"The net charge of {key} is not known, so its dihedrals "
-                    f"cannot be scanned; set mol_info[{key!r}]['netcharge']."
-                )
             if isinstance(info["aseatoms_stable"], Atoms):
                 atoms = info["aseatoms_stable"]
             else:
                 atoms = info["aseatoms_list"][0]
-            info["DihedCalc"] = DihedralCalculator(
-                atoms=atoms,
-                label=key,
-                nc=info["netcharge"],
-                directory=info["directory"],
-            )
+            unset = info["netcharge"] is None
+            # the guess reads the bond graph of a molecule with an odd number
+            # of electrons, which one put in by hand may not have
+            closed_shell = atoms.get_atomic_numbers().sum() % 2 == 0
+            if unset and (closed_shell or info["networkX"]):
+                self._assign_molecule_charge(key)
+            netcharge = 0 if info["netcharge"] is None else info["netcharge"]
+            try:
+                info["DihedCalc"] = DihedralCalculator(
+                    atoms=atoms, label=key, nc=netcharge, directory=info["directory"]
+                )
+            except RuntimeError as error:
+                if not unset:
+                    raise
+                # RDKit finds no bonds for an ion with the wrong charge; the
+                # guess is taken back, so that the charge is as it was found
+                info["netcharge"] = None
+                raise ValueError(
+                    f"The net charge of {key} is not set, and RDKit cannot "
+                    f"read the molecule with the charge of {netcharge} it is "
+                    f"taken to have then; set mol_info[{key!r}]['netcharge']."
+                ) from error
         return info["DihedCalc"]
 
     def get_dihedral_qm(self, keys=None, do_calc=True, reuse=False):
         """
         Get dihedral angles using quantum mechanical calculations
 
-        Each molecule is scanned with its net charge, as a singlet.
+        Each molecule is scanned with its net charge, as a singlet. The net
+        charge of a molecule that has none set is guessed for that molecule
+        alone and kept where its atoms settle it; otherwise the molecule is
+        taken for neutral. A ``ValueError`` asks for the charge to be set
+        when RDKit cannot read the molecule that way.
 
         Parameters
         ----------
@@ -935,7 +954,9 @@ class Crafter:
         keys: list of keys to scan the dihedral angles of
         angles: "QM", list of float or None
             Angles to scan, in degrees, as ``DihedralCalculator.do_ffscan``
-            takes them.
+            takes them. Read with ``ini_geom="FF"`` only: the geometries of
+            the QM scan are relaxed at the angles they have, whatever is
+            given here.
         ini_geom: str
             "QM" (default) relaxes the geometries of the QM scan, which
             ``get_dihedral_qm`` has to have run for; "FF" starts from the

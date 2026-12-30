@@ -96,12 +96,19 @@ fixes and backwards-compatible additions moves the patch number.
   `Crafter.get_dihedral_qm` made that calculator without the net charge of
   the molecule, so that an ion failed with an RDKit error (`RingInfo not
   initialized`), or would have been scanned as the neutral molecule where
-  RDKit made sense of it. The net charge is passed on now, and a molecule
-  whose net charge is not known is refused. A calculator made before, one
-  restored from a pickle included, keeps the charge it was made with: set
-  `mol_info[key]["DihedCalc"] = None` to have it made anew. `do_ffscan` with
-  `ini_geom="QM"` names the dihedral that has no QM scan instead of raising
-  an `IndexError`.
+  RDKit made sense of it. A net charge that is set is passed on now. One
+  that is not set is guessed for that molecule alone, where its own atoms
+  settle it (an even number of electrons, a quaternary nitrogen, an
+  imidazolium ring, a monatomic ion), and kept; no other molecule is
+  touched. Failing that the molecule is taken for neutral, as before, and a
+  `ValueError` says to set the charge if RDKit cannot read it so. A
+  calculator made before, one restored from a pickle included, keeps the
+  charge it was made with: set `mol_info[key]["DihedCalc"] = None` to have it
+  made anew. `do_ffscan` names the dihedral that has no QM scan where
+  `ini_geom="QM"` or `angles="QM"` asks for one, instead of raising an
+  `IndexError` or scanning no angle, and with `ini_geom="FF"` it scans its
+  default angles after a QM log that could not be read instead of stopping
+  on `len(None)`.
 - `Crafter` names the sections its YAML file lacks instead of raising a bare
   `KeyError` for the first of them.
 
