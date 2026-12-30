@@ -108,7 +108,7 @@ trainer = DistanceTrainer(
 | `label` | str | names and counts joined, e.g. `SN1_Li1` | Prefix of the output files |
 | `param_floors` | dict | LJ floors | Lower bounds, as in {doc}`thermodyn_perturb` |
 
-The charge vector has one entry per atom of each molecule type, in the order of the XML files (here 0 to 9 the succinonitrile, 10 the Li<sup>+</sup>). The trainer optimizes each entry on its own; only the XML files it writes (`loop_*.xml`, `<label>_best.xml`) carry the mean over equivalent atoms. To keep the net charge of each molecule, register hooks with `add_modifyfn` as for the thermodynamic trainer, before `fit` is called:
+The charge vector has one entry per atom of each molecule type, in the order of the XML files (here 0 to 9 the succinonitrile, 10 the Li<sup>+</sup>). Equivalent atoms (same atom type and same initial charge) are put back to their mean charge after every step, which is also what the XML files (`loop_*.xml`, `<label>_best.xml`) carry. To keep the net charge of each molecule, register hooks with `add_modifyfn` as for the thermodynamic trainer, before `fit` is called:
 
 ```python
 from imolcraft.trainer.dmff_utils import neutralize

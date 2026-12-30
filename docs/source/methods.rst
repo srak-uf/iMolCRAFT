@@ -59,6 +59,6 @@ The method combines two key innovations:
 
 Key advantages of this approach include:
 
-* **Molecular symmetry consideration**: Atoms of a molecule with the same atom type and the same initial charge are treated as equivalent. Each keeps its own entry in the charge vector, and the force field the trainer writes carries their mean charge, which keeps the charges chemically consistent.
+* **Molecular symmetry consideration**: Atoms of a molecule with the same atom type and the same initial charge are treated as equivalent. Each keeps its own entry in the charge vector, and after every step they are put back to their mean charge, which keeps the charges chemically consistent.
 * **Optimal charge scaling**: The partial charges are optimized by gradient; the net charge of each molecule type, such as a scaled ion, is set or constrained through the ``neutralize`` and ``add_modifyfn`` hooks (see :doc:`thermodyn_perturb`), crucial for electrolyte systems.
 * **Multi-state efficiency**: Avoids re-simulation for each parameter change by reweighting configurations from reference trajectories.
