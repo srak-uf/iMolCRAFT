@@ -11,6 +11,32 @@ fixes and backwards-compatible additions moves the patch number.
 
 ## [Unreleased]
 
+### Added
+
+- **Misspelled YAML keys are reported.** A key nothing reads used to be taken
+  for an absent one, so a misspelled setting ran with its default without a
+  word. `parser_dmffyaml` now warns about such keys in the `sampling`
+  section, in every target and validation block and at the top level of the
+  file, and `Crafter` in its `charge`, `forcefield` and `structure` sections
+  and, with `software: psi4`, in `geoopt`; the warning names the key that was
+  probably meant. A `structure.type` other than `crystal` or `liquid`, and
+  `device`, `md_log` or `md_logfile` in a `sampling` section (the trainer takes
+  them as arguments), are reported the same way. These are `UserWarning`s:
+  every file that was read before is still read.
+- `python -m imolcraft.config {crafter,trainer}` prints a commented template of
+  the YAML file `Crafter` or `parser_dmffyaml` reads;
+  `imolcraft.config.template(kind)` returns it as a string. The trainer
+  template lists every key of the `sampling` section, the optional ones with
+  the value they take when left out.
+
+### Fixed
+
+- `parser_dmffyaml` reports a missing `gt` or `weight` of an `rdf` / `adf`
+  target when the file is parsed, as it does for a scalar target. It used to
+  surface as a bare `KeyError` once the trainer was set up.
+- `Crafter` names the sections its YAML file lacks instead of raising a bare
+  `KeyError` for the first of them.
+
 ## [0.5.0] — 2026-12-31
 
 This release breaks compatibility: an import is removed, the LAMMPS data
