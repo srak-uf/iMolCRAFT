@@ -84,11 +84,11 @@ The values are checked when the file is loaded as well, before any QM calculatio
 ValueError: forcefield.fftype is 'gaff2'; valid values are 'gaff-1.4', 'gaff-1.8', 'gaff-1.81', 'gaff-2.1', 'gaff-2.11'.
 ```
 
-That covers an unknown `geoopt.software`, `charge.type`, `fftype` or `structure.type`, `am1bcc` together with `software: psi4`, a charge scale that is not a number and a `repeat` that is neither a positive integer nor three of them; a `structure` without its `cif` raises a `KeyError`. What `prep()` or `build()` could work with is still read, with a `UserWarning` where it will probably not do what was meant:
+That covers an unknown `geoopt.software`, `charge.type`, `fftype` or `structure.type`, `am1bcc` together with `software: psi4`, a charge scale that is not one number (a YAML boolean or a list is none) and a `repeat` that is neither a positive integer nor three of them; a `structure` without its `cif` raises a `KeyError`. Some of these ran before in one way or another; the changelog lists them. A setting that works, but probably not as it was meant, or that only one of the steps needs, is read with a `UserWarning`:
 
 | Setting | Warning |
 |---------|---------|
-| `charge.software` other than `psi4` or `g16` | Gaussian is run, as for every name but `psi4`; its name is `g16` |
+| `charge.software` other than `psi4` or `g16`, with `type: resp` or no `type` | Gaussian is run for the RESP fit, as for every name but `psi4`; its name is `g16`. With `type: am1bcc` antechamber alone is run, whatever the software, and nothing is said |
 | `geoopt` without `software` | `prep()` needs it to optimize, `prep(do_opt=False)` does not |
 | `forcefield` without `fftype` | `build()` and `get_ffxml()` need it |
 | `iontype` that is neither a bundled name nor a file | `build()` fails on it if the system holds a monatomic ion |

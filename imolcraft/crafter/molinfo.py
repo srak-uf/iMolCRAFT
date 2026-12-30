@@ -175,20 +175,22 @@ def _check_choice(key, value, valid):
 
 def _number(value, text=False):
     """
-    The finite number ``value`` is, None if it is none
+    The finite number ``value`` is, as a float; None if it is none
 
-    A boolean is no number here, although Python counts with it: ``false``
-    would scale every charge to zero. With ``text`` a string is read as
-    ``float`` reads it, for a number that was written in quotes.
+    Whatever a YAML file can hold comes back as one or the other. A boolean is
+    no number here, although Python counts with it: ``false`` would scale
+    every charge to zero. Neither is an integer too large for a float. With
+    ``text`` a string is read as ``float`` reads it, for a number that was
+    written in quotes.
     """
-    if text and isinstance(value, str):
-        try:
-            value = float(value)
-        except ValueError:
-            return None
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    kinds = (int, float, str) if text else (int, float)
+    if isinstance(value, bool) or not isinstance(value, kinds):
         return None
-    return value if math.isfinite(value) else None
+    try:
+        number = float(value)
+    except (ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 def _whole(value):
@@ -212,13 +214,13 @@ def _check_settings(geoopt, charge, forcefield):
     """
     Check the QM and force field settings before any step is run
 
-    A value its step can never work with is refused. It used to surface where
-    it is first read: a ``charge`` setting after the geometry optimizations, a
-    ``forcefield`` setting in ``build()``, after the charge fits as well.
-    A setting that works, but probably not as it was meant, and one that
-    cannot be judged before the step that reads it is known to run, are
-    reported with a warning: every file ``prep()`` or ``build()`` could work
-    with is still read. A section that is not a mapping is not looked into.
+    A value the step that reads it cannot work with is refused. It used to
+    surface where it is first read: a ``charge`` setting after the geometry
+    optimizations, a ``forcefield`` setting in ``build()``, after the charge
+    fits as well. A setting that works, but probably not as it was meant, and
+    one that cannot be judged before the step that reads it is known to run,
+    are reported with a warning. A section that is not a mapping is not
+    looked into.
     """
     if isinstance(geoopt, dict):
         if geoopt.get("software") is None:
@@ -233,19 +235,23 @@ def _check_settings(geoopt, charge, forcefield):
     if isinstance(charge, dict):
         software = charge.get("software")
         # left out, the type is resp; written, None is no type either
-        if "type" in charge:
-            _check_choice("charge.type", charge["type"], VALID_CHARGE_TYPES)
-            if charge["type"] == "am1bcc" and software == "psi4":
+        charge_type = charge.get("type", "resp")
+        _check_choice("charge.type", charge_type, VALID_CHARGE_TYPES)
+        if charge_type == "am1bcc":
+            # antechamber alone is run, whatever the software is called;
+            # the calculator of Psi4 is the one that cannot start it
+            if software == "psi4":
                 raise ValueError(
                     "charge.type is 'am1bcc' with charge.software 'psi4': "
-                    "AM1-BCC runs through antechamber, on the path of "
-                    "software 'g16'. Psi4 fits 'resp' only."
+                    "Psi4 fits 'resp' only. AM1-BCC is run by antechamber, "
+                    "with any other software or none."
                 )
         # left out or left empty it is Gaussian as well, but by default
-        if software is not None and software not in list(QM_SOFTWARE):
+        elif software is not None and software not in list(QM_SOFTWARE):
             warnings.warn(
-                f"charge.software is {software!r}: Gaussian is run, as for "
-                "every name but 'psi4'. The name of Gaussian is 'g16'."
+                f"charge.software is {software!r}: Gaussian is run for the "
+                "RESP fit, as for every name but 'psi4'. The name of Gaussian "
+                "is 'g16'."
             )
 
     if isinstance(forcefield, dict):
@@ -262,7 +268,7 @@ def _check_settings(geoopt, charge, forcefield):
             # left empty, the charges are not scaled
             if scale is not None and _number(scale) is None:
                 raise ValueError(
-                    f"forcefield.{key} is {scale!r}; it takes a number."
+                    f"forcefield.{key} is {scale!r}; it takes one number."
                 )
         iontype = forcefield.get("iontype")
         # no element is asked for, so the name of a bundled force field
@@ -286,8 +292,8 @@ def _check_structure(structure):
 
     ``build()`` reads most of it, after the QM of ``prep()``, which a value
     it cannot work with used to cost. Such a value is refused; a key only
-    ``build()`` needs and a pair of properties that packs something else than
-    its words say are reported with a warning, as in ``_check_settings``.
+    ``build()`` needs and a setting that packs something else than it seems
+    to say are reported with a warning, as in ``_check_settings``.
     """
     if not isinstance(structure, dict):
         structure = {}
@@ -320,7 +326,8 @@ def _check_structure(structure):
             f"Missing {', '.join(missing)} in the structure section (type liquid)."
         )
     molecules = structure["molecules"]
-    if not isinstance(molecules, list) or not molecules:
+    # from_yaml walks it for the files, which a mapping answers with its keys
+    if not isinstance(molecules, (list, tuple, dict, set)) or not molecules:
         raise ValueError(
             f"structure.molecules is {molecules!r}; it takes a list of PDB "
             "files, one per species."
@@ -331,6 +338,13 @@ def _check_structure(structure):
                 f"structure.molecules[{index}] is {molfile!r}; it takes the "
                 "path of a PDB file."
             )
+    if isinstance(molecules, (dict, set)):
+        warnings.warn(
+            f"structure.molecules is a {type(molecules).__name__}, not a list: "
+            "the files are read in the order its entries (the keys of a "
+            "mapping) come in, which a set does not fix."
+        )
+
     fixed = structure.get("fixed_property", DEFAULT_LIQUID_PAIR[0])
     priority = structure.get("priority_property", DEFAULT_LIQUID_PAIR[1])
     _check_choice("structure.fixed_property", fixed, FIXED_PROPERTIES)
@@ -359,17 +373,27 @@ def _check_structure(structure):
     derived = reads == ("cell_A", "density_kgm3")
 
     nmols = structure["nmols"]
+    # prep() and the packing read it by index, which a mapping answers too
+    counts = nmols
+    if isinstance(nmols, dict):
+        counts = [nmols.get(index) for index in range(len(molecules))]
     if (
-        not isinstance(nmols, (list, tuple))
-        or len(nmols) < len(molecules)
-        or not all((_whole(n) or 0) > 0 for n in nmols[: len(molecules)])
-        or (derived and None in [_whole(n) for n in nmols[len(molecules) :]])
+        not isinstance(counts, (list, tuple))
+        or len(counts) < len(molecules)
+        or not all((_whole(n) or 0) > 0 for n in counts[: len(molecules)])
+        or (derived and None in [_whole(n) for n in counts[len(molecules) :]])
     ):
         raise ValueError(
             f"structure.nmols is {nmols!r}; it takes one positive whole "
             f"number for each of the {len(molecules)} structure.molecules."
         )
-    if len(nmols) > len(molecules):
+    if isinstance(nmols, dict):
+        warnings.warn(
+            "structure.nmols is a mapping, not a list: its entries 0 to "
+            f"{len(molecules) - 1} are read as the numbers of the "
+            "structure.molecules, in their order."
+        )
+    elif len(nmols) > len(molecules):
         warnings.warn(
             f"structure.nmols has {len(nmols)} entries for the "
             f"{len(molecules)} structure.molecules: the entries past those "
@@ -378,17 +402,27 @@ def _check_structure(structure):
 
     # a key the pair does not read may hold anything, as before
     cell = structure.get("cell_A")
-    if "cell_A" in reads and cell is not None and not (
-        isinstance(cell, (list, tuple))
-        and len(cell) == 3
+    if "cell_A" in reads and cell is not None:
         # a box that is only written into the input of packmol may hold a
-        # length in quotes, which is written as its number is
-        and all((_number(x, text=not derived) or 0) > 0 for x in cell)
-    ):
-        raise ValueError(
-            f"structure.cell_A is {cell!r}; it takes three positive box "
-            "lengths in angstrom, e.g. [40, 40, 40]."
-        )
+        # number in quotes, which is written as the number is
+        sides = []
+        if isinstance(cell, (list, tuple)):
+            sides = [_number(x, text=not derived) for x in cell]
+        # ASE, which sets the cell of the box, reads six numbers as three
+        # lengths and three angles; packmol is given the lengths alone
+        if len(sides) not in (3, 6) or None in sides or min(sides[:3]) <= 0:
+            raise ValueError(
+                f"structure.cell_A is {cell!r}; it takes three positive box "
+                "lengths in angstrom, e.g. [40, 40, 40] (the three angles of "
+                "the cell, in degrees, may follow them)."
+            )
+        if sides[3:] not in ([], [90.0, 90.0, 90.0]):
+            warnings.warn(
+                f"structure.cell_A is {cell!r}, with angles other than 90 "
+                "degrees: packmol packs the molecules into the rectangular "
+                "box of the three lengths, and the angles only go into the "
+                "cell that is written with the result."
+            )
     density = structure.get("density_kgm3")
     if "density_kgm3" in reads and density is not None and not (
         (_number(density) or 0) > 0
@@ -493,12 +527,12 @@ class Crafter:
         All four are required. A key inside one of them that nothing reads is
         reported with a ``UserWarning`` naming the key that was probably
         meant; :func:`imolcraft.config.template` returns a commented file to
-        start from. A value its step can never work with is refused here,
-        with a ``ValueError`` naming the key and the values it takes, rather
-        than after the QM calculations of ``prep()``. A key only ``build()``
-        needs and a setting that will probably not do what was meant are
-        reported with a ``UserWarning``; every file ``prep()`` or ``build()``
-        could work with is still read.
+        start from. A value the step that reads it cannot work with is
+        refused here, with a ``ValueError`` naming the key and the values it
+        takes, rather than after the QM calculations of ``prep()``; the
+        changelog lists the values that ran before and are refused. A key
+        only ``build()`` needs and a setting that will probably not do what
+        was meant are reported with a ``UserWarning``.
 
         Parameters
         ----------
@@ -511,13 +545,15 @@ class Crafter:
         self.params_ff = data["forcefield"]
         self.structure = data["structure"]
 
-        # structure files may be given relative to the YAML file
+        # structure files may be given relative to the YAML file. Only those
+        # of the type are looked up: a cif left in the section of a liquid
+        # used to be, and its molecules then were not
         basedir = os.path.dirname(filename)
-        if "cif" in self.structure.keys():
+        if self.structure["type"] == "crystal":
             self.structure["cif"] = _resolve_path(
                 self.structure["cif"], basedir, "CIF file"
             )
-        elif "molecules" in self.structure.keys():
+        else:
             self.structure["molecules"] = [
                 _resolve_path(molfile, basedir, "Molecule file")
                 for molfile in self.structure["molecules"]
@@ -781,9 +817,12 @@ class Crafter:
 
     def _build_liquid_pdb(self):
         """Pack the molecules with packmol and return the bonded PDB."""
-        # the numbers of molecules as prep() reads them: int() takes 10.0 and
-        # "10" as well, which packmol and math.gcd do not
+        # the numbers of molecules as prep() reads them: by index, which a
+        # mapping answers as well, and with int(), which takes 10.0 and "10"
+        # too. packmol and math.gcd take neither
         nmols = self.structure.get("nmols", None)
+        if isinstance(nmols, dict):
+            nmols = [nmols[i] for i in range(len(self.structure["molecules"]))]
         if nmols is not None:
             nmols = [n if _whole(n) is None else int(n) for n in nmols]
         bonds, _, _ = pdb2packmol(

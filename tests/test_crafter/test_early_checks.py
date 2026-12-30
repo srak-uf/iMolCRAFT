@@ -8,6 +8,7 @@ setting prep() or build() could work with is still read, with a warning where
 it will probably not do what was meant.
 """
 import copy
+import datetime
 import itertools
 import os
 import shutil
@@ -19,6 +20,7 @@ import yaml
 from ase import Atoms
 from ase.io import read, write
 
+from imolcraft.calculator.charge import ChargeCalculator, Psi4ChargeCalculator
 from imolcraft.crafter import molinfo
 from imolcraft.crafter.ffxml import resolve_ion_ffxml
 from imolcraft.crafter.molinfo import Crafter
@@ -66,9 +68,10 @@ def _write(tmp_path, base, edits=()):
         if key is None:
             data[section] = value
         elif value is ABSENT:
-            del data[section][key]
+            data[section].pop(key, None)
         else:
             data[section][key] = value
+    os.makedirs(tmp_path, exist_ok=True)
     shutil.copy(os.path.join(DATA_DIR, "LiBH4.cif"), tmp_path / "LiBH4.cif")
     methane = Atoms("CH4", [(-1.397, 1.740, 0.0), (-1.041, 0.731, 0.0),
                             (-1.041, 2.244, 0.874), (-1.041, 2.244, -0.874),
@@ -77,7 +80,7 @@ def _write(tmp_path, base, edits=()):
     water = Atoms("OH2", [(0.0, 0.0, 0.0), (0.96, 0.0, 0.0), (-0.24, 0.93, 0.0)])
     write(str(tmp_path / "H2O.pdb"), water)
     yml = tmp_path / "crafter.yml"
-    yml.write_text(yaml.safe_dump(data))
+    yml.write_text(yaml.safe_dump(data, sort_keys=False))
     return str(yml)
 
 
@@ -135,7 +138,10 @@ def _supercell_size(crafter):
     # GAFFilTemplateGenerator has no parameters for it, whatever its parent has
     ([("forcefield", "fftype", "gaff-2.2.20")], r"forcefield.fftype is 'gaff-2.2.20'"),
     ([("forcefield", "charge_scale_ion", "0.8x")],
-     r"forcefield.charge_scale_ion is '0.8x'; it takes a number"),
+     r"forcefield.charge_scale_ion is '0.8x'; it takes one number"),
+    # NumPy stretched a list of one number over the charges of a cation
+    ([("forcefield", "charge_scale_ion", [0.8])],
+     r"forcefield.charge_scale_ion is \[0.8\]; it takes one number"),
     ([("forcefield", "charge_scale_neutral", [1.0])],
      r"forcefield.charge_scale_neutral is \[1.0\]"),
     # scaled the charges of every ion to zero
@@ -143,6 +149,8 @@ def _supercell_size(crafter):
     ([("forcefield", "charge_scale_neutral", True)], r"charge_scale_neutral is True"),
     ([("forcefield", "charge_scale_ion", float("inf"))], r"charge_scale_ion is inf"),
     ([("forcefield", "charge_scale_ion", float("nan"))], r"charge_scale_ion is nan"),
+    # too large for a float: the check itself stopped on it, with OverflowError
+    ([("forcefield", "charge_scale_ion", 10**310)], r"charge_scale_ion is 10+; it takes"),
     # prep() read no structure for it and build() built none
     ([("structure", "type", "cristal")],
      r"structure.type is 'cristal'; valid values are 'crystal', 'liquid'"),
@@ -181,7 +189,10 @@ def test_a_value_that_cannot_work_is_refused(tmp_path, edits, message):
     (_edit_structure(fixed_property=None), r"structure.fixed_property is None"),
     (_edit_structure(molecules="CH4.pdb"),
      r"structure.molecules is 'CH4.pdb'; it takes a list of PDB files"),
+    # packed a box that holds no molecule
     (_edit_structure(molecules=[]), r"structure.molecules is \[\]"),
+    (_edit_structure(molecules={}), r"structure.molecules is \{\}"),
+    (_edit_structure(molecules=7), r"structure.molecules is 7"),
     # the path lookup answered with a TypeError
     (_edit_structure(molecules=[None, "H2O.pdb"]),
      r"structure.molecules\[0\] is None; it takes the path of a PDB file"),
@@ -191,6 +202,11 @@ def test_a_value_that_cannot_work_is_refused(tmp_path, edits, message):
      r"structure.nmols is \[1\]; it takes one positive whole number for each "
      r"of the 2 structure.molecules"),
     (_edit_structure(nmols=12), r"structure.nmols is 12"),
+    # a mapping is read by index, and has to answer every one
+    (_edit_structure(nmols={0: 1}), r"structure.nmols is \{0: 1\}; it takes one positive"),
+    (_edit_structure(nmols={"0": 1, "1": 2}), r"structure.nmols is \{'0': 1, '1': 2\}"),
+    (_edit_structure(nmols={0: 1, 1: True}), r"structure.nmols is \{0: 1, 1: True\}"),
+    (_edit_structure(nmols="12"), r"structure.nmols is '12'"),
     # int() would cut the fraction off
     (_edit_structure(nmols=[1, 2.5]), r"structure.nmols is \[1, 2.5\]"),
     (_edit_structure(nmols=[1, "two"]), r"structure.nmols is \[1, 'two'\]"),
@@ -203,8 +219,22 @@ def test_a_value_that_cannot_work_is_refused(tmp_path, edits, message):
     # with the numbers derived, the ratio is reduced with every entry
     (_edit_structure(nmols=[1, 2, "x"]), r"structure.nmols is \[1, 2, 'x'\]"),
     (_edit_structure(cell_A=[20, 20]),
-     r"structure.cell_A is \[20, 20\]; it takes three positive box lengths"),
+     r"structure.cell_A is \[20, 20\]; it takes three positive box lengths in "
+     r"angstrom, e.g. \[40, 40, 40\] \(the three angles of the cell, in degrees, "
+     r"may follow them\)"),
     (_edit_structure(cell_A=20), r"structure.cell_A is 20"),
+    # ASE reads three numbers or six, and packmol no matrix
+    (_edit_structure(cell_A=[20, 20, 20, 90]), r"structure.cell_A is \[20, 20, 20, 90\]"),
+    (_edit_structure(cell_A=[20] * 7), r"structure.cell_A is \[20, 20, 20, 20, 20, 20, 20\]"),
+    (_edit_structure(cell_A=[[20, 0, 0], [0, 20, 0], [0, 0, 20]]), r"structure.cell_A is \[\[20"),
+    (_edit_structure(cell_A={0: 20, 1: 20, 2: 20}), r"structure.cell_A is \{0: 20"),
+    (_edit_structure(cell_A=[20, 20, 20, 90, 90, None]), r"cell_A is \[20, 20, 20, 90, 90, None\]"),
+    # an angle of one degree
+    (_edit_structure(cell_A=[20, 20, 20, 90, 90, True]), r"cell_A is \[20, 20, 20, 90, 90, True\]"),
+    # too large for a float: the check itself stopped on these, with OverflowError
+    (_edit_structure(cell_A=[20, 20, 10**310]), r"structure.cell_A is \[20, 20, 10+\]"),
+    (_edit_structure(density_kgm3=10**310),
+     r"structure.density_kgm3 is 10+; it takes a positive number"),
     (_edit_structure(cell_A=[20, 20, -20]), r"structure.cell_A is \[20, 20, -20\]"),
     (_edit_structure(cell_A=[20, 20, 0]), r"structure.cell_A is \[20, 20, 0\]"),
     (_edit_structure(cell_A=[20, 20, float("inf")]), r"structure.cell_A is \[20, 20, inf\]"),
@@ -214,6 +244,8 @@ def test_a_value_that_cannot_work_is_refused(tmp_path, edits, message):
     # written into the input of packmol, which cannot read it
     (_edit_structure(fixed_property="nmols", priority_property="cell",
                      cell_A=["a", "b", "c"]), r"structure.cell_A is \['a', 'b', 'c'\]"),
+    (_edit_structure(fixed_property="nmols", priority_property="cell",
+                     cell_A=[20, 20, "1e400"]), r"structure.cell_A is \[20, 20, '1e400'\]"),
     # YAML reads 1e3 without a dot as a string
     (_edit_structure(density_kgm3="1e3"),
      r"structure.density_kgm3 is '1e3'; it takes a positive number"),
@@ -231,6 +263,7 @@ def test_a_value_of_a_liquid_that_cannot_work_is_refused(tmp_path, edits, messag
     (CRYSTAL, [("structure", "cif", ABSENT)],
      r"Missing cif in the structure section \(type crystal\)"),
     (CRYSTAL, [("structure", "cif", None)], r"Missing cif"),
+    (LIQUID, [("structure", "nmols", ABSENT)], r"Missing nmols"),
     (LIQUID, [("structure", "molecules", ABSENT)],
      r"Missing molecules in the structure section \(type liquid\)"),
     (LIQUID, [("structure", "nmols", None), ("structure", "molecules", None)],
@@ -244,54 +277,77 @@ def test_a_key_prep_needs_is_asked_for(tmp_path, base, edits, message):
 # ----------------------------------------------------------------------
 # what is read with a warning, and what the steps then make of it
 # ----------------------------------------------------------------------
-class _FakeChargeCalculator:
-    """Stands for the calculator of either program and gives no charge"""
-
-    mol2file = "fake.mol2"
-
-    def __init__(self, atoms, *args, **kwargs):
-        self.partial_charges = [0.0] * len(atoms)
-
-    def get_partialcharges(self):
-        pass
-
-
-@pytest.mark.parametrize("software, warned, program", [
-    ("Psi4", True, "Gaussian"),
-    ("gaussian", True, "Gaussian"),
-    (3, True, "Gaussian"),
-    # the default: left out or left empty
-    (ABSENT, False, "Gaussian"),
-    (None, False, "Gaussian"),
-    ("g16", False, "Gaussian"),
-    ("psi4", False, "Psi4"),
+ETHANE = Atoms("C2H6", positions=[
+    [0.0, 0.0, 0.0], [1.54, 0.0, 0.0], [-0.36, 1.03, 0.0], [-0.36, -0.51, 0.89],
+    [-0.36, -0.51, -0.89], [1.90, -1.03, 0.0], [1.90, 0.51, 0.89], [1.90, 0.51, -0.89],
 ])
-def test_a_charge_program_that_is_not_psi4_is_gaussian(
-    tmp_path, monkeypatch, software, warned, program
+
+
+@pytest.fixture
+def programs_run(monkeypatch):
+    """The programs the charge calculators would start, in place of their runs"""
+    ran = []
+
+    def stand_in(program):
+        def run(self):
+            ran.append(program)
+            self.mol2file = "none.mol2"
+            return [0.0] * len(ETHANE)
+        return run
+
+    monkeypatch.setattr(ChargeCalculator, "_get_resp", stand_in("Gaussian"))
+    monkeypatch.setattr(ChargeCalculator, "_get_am1bcc", stand_in("antechamber"))
+    monkeypatch.setattr(Psi4ChargeCalculator, "_get_resp", stand_in("Psi4"))
+    return ran
+
+
+@pytest.mark.parametrize("charge_type, software, warned, program", [
+    # any name but psi4 ran Gaussian for RESP without a word
+    ("resp", "Psi4", True, "Gaussian"),
+    ("resp", "gaussian", True, "Gaussian"),
+    (ABSENT, "gaussian", True, "Gaussian"),
+    ("resp", 3, True, "Gaussian"),
+    # the default: left out or left empty
+    ("resp", ABSENT, False, "Gaussian"),
+    (ABSENT, None, False, "Gaussian"),
+    ("resp", "g16", False, "Gaussian"),
+    ("resp", "psi4", False, "Psi4"),
+    # AM1-BCC is antechamber alone, whatever the software is called
+    ("am1bcc", "gaussian", False, "antechamber"),
+    ("am1bcc", 3, False, "antechamber"),
+    ("am1bcc", "g16", False, "antechamber"),
+    ("am1bcc", ABSENT, False, "antechamber"),
+])
+def test_the_warning_about_the_charge_program_says_what_is_run(
+    tmp_path, programs_run, charge_type, software, warned, program
 ):
-    """Any name but psi4 ran Gaussian without a word; the warning says so"""
-    edits = [("charge", "software", software)]
+    edits = [("charge", "type", charge_type), ("charge", "software", software)]
     if warned:
-        message = rf"charge.software is {software!r}: Gaussian is run.*'g16'"
+        message = (
+            rf"charge.software is {software!r}: Gaussian is run for the RESP fit, "
+            r"as for every name but 'psi4'. The name of Gaussian is 'g16'"
+        )
         crafter = _load_warned(tmp_path, CRYSTAL, edits, message)
     else:
         crafter = _load(tmp_path, CRYSTAL, edits)
 
-    ran = []
-    for name in ("Gaussian", "Psi4"):
-        fake = type(name, (_FakeChargeCalculator,), {})
-        attribute = "ChargeCalculator" if name == "Gaussian" else "Psi4ChargeCalculator"
-        monkeypatch.setattr(molinfo, attribute, fake)
-    ethane = Atoms("C2H6", positions=[
-        [0.0, 0.0, 0.0], [1.54, 0.0, 0.0], [-0.36, 1.03, 0.0], [-0.36, -0.51, 0.89],
-        [-0.36, -0.51, -0.89], [1.90, -1.03, 0.0], [1.90, 0.51, 0.89],
-        [1.90, 0.51, -0.89],
-    ])
-    crafter.append_fromAtomsList([ethane], "E")
+    crafter.append_fromAtomsList([ETHANE.copy()], "E")
     crafter.mol_info["E"]["netcharge"] = 0
     crafter.get_partial_charges(**crafter.params_charge)
-    ran.append(type(crafter.mol_info["E"]["ChargeCalc"]).__name__)
-    assert ran == [program]
+    assert programs_run == [program]
+
+
+def test_am1bcc_cannot_be_run_from_psi4(tmp_path, programs_run):
+    """What the refusal of the pair saves: the calculator of Psi4 fits RESP only"""
+    with pytest.raises(ValueError, match="charge.type is 'am1bcc' with charge.software 'psi4'"):
+        _load(tmp_path, CRYSTAL, [("charge", "type", "am1bcc")])
+
+    crafter = Crafter()
+    crafter.append_fromAtomsList([ETHANE.copy()], "E")
+    crafter.mol_info["E"]["netcharge"] = 0
+    with pytest.raises(ValueError, match="Supported types are: resp"):
+        crafter.get_partial_charges(type="am1bcc", software="psi4")
+    assert programs_run == []
 
 
 @pytest.mark.parametrize("edits", [
@@ -526,12 +582,150 @@ def test_the_ratio_is_read_as_int_reads_it(tmp_path):
     assert _box(_load(tmp_path, LIQUID, _edit_structure(nmols=["1", 2.0])))[0] == plain
 
 
-def test_a_box_written_in_quotes_is_packed(tmp_path):
+@pytest.mark.parametrize("cell", [
+    ["20", "20.0", 20],
+    ["20", "20", "20", "90", "90", "90"],
+])
+def test_a_box_written_in_quotes_is_packed(tmp_path, cell):
     """Where the box is only written into the input of packmol"""
-    edits = _edit_structure(
-        fixed_property="nmols", priority_property="cell", cell_A=["20", "20.0", 20]
-    )
+    edits = _edit_structure(fixed_property="nmols", priority_property="cell", cell_A=cell)
     assert _box(_load(tmp_path, LIQUID, edits)) == ((1, 2), [20.0, 20.0, 20.0])
+
+
+@pytest.mark.parametrize("pair, numbers", [
+    # left out, the pair is cell / density: the numbers are derived for the cube
+    ({}, (27, 54)),
+    ({"fixed_property": "density", "priority_property": "cell"}, (27, 54)),
+    ({"fixed_property": "nmols", "priority_property": "cell"}, (1, 2)),
+])
+def test_a_box_of_three_lengths_and_three_right_angles_is_packed(tmp_path, pair, numbers):
+    """ASE, which sets the cell of the box, reads six numbers as lengths and angles"""
+    edits = _edit_structure(cell_A=[20, 20, 20, 90, 90, 90], **pair)
+    packed, lengths = _box(_load(tmp_path, LIQUID, edits))
+    assert packed == numbers
+    if pair.get("fixed_property") != "density":
+        assert lengths == [20.0, 20.0, 20.0]
+    assert read("supercell.pdb").cell.angles().tolist() == [90.0, 90.0, 90.0]
+
+
+def test_a_box_with_other_angles_is_packed_as_the_rectangular_one(tmp_path):
+    """The lengths go to packmol and the angles into the cell: as before, now said"""
+    message = (
+        r"structure.cell_A is \[20, 20, 20, 60, 60, 60\], with angles other than 90 "
+        r"degrees: packmol packs the molecules into the rectangular box"
+    )
+    edits = _edit_structure(cell_A=[20, 20, 20, 60, 60, 60])
+    crafter = _load_warned(tmp_path, LIQUID, edits, message)
+    packed, lengths = _box(crafter)
+    assert packed == (27, 54)
+    assert lengths == pytest.approx([20.0, 20.0, 20.0])
+    assert read("supercell.pdb").cell.angles() == pytest.approx([60.0, 60.0, 60.0])
+
+
+@pytest.mark.parametrize("nmols", [
+    {0: 3, 1: 6},
+    {0: 3.0, 1: "6"},
+    {0: 3, 1: 6, 2: 9, "note": "the rest is not read"},
+])
+@pytest.mark.parametrize("pair, numbers", [
+    ({"fixed_property": "nmols", "priority_property": "cell"}, (3, 6)),
+    # the ratio: math.gcd was handed the keys of the mapping
+    ({}, (27, 54)),
+])
+def test_a_mapping_of_the_numbers_of_molecules_is_read_by_index(
+    tmp_path, nmols, pair, numbers
+):
+    """As prep() reads it, and as the numbers as given were packed from it"""
+    message = r"structure.nmols is a mapping, not a list: its entries 0 to 1 are read"
+    crafter = _load_warned(tmp_path, LIQUID, _edit_structure(nmols=nmols, **pair), message)
+
+    crafter.prep(do_opt=False, do_charge=False)
+    assert [info["Nmols"] for info in crafter.mol_info.values()] == [3, 6]
+    assert _box(crafter)[0] == numbers
+
+
+@pytest.mark.parametrize("fixed, priority, numbers", [
+    ("nmols", "cell", (3, 6)),
+    ("nmols", "density", (3, 6)),
+    ("cell", "density", (27, 54)),
+])
+def test_a_mapping_set_by_hand_is_read_by_index(tmp_path, fixed, priority, numbers):
+    """build() took the keys of the mapping for the numbers of molecules"""
+    _write(tmp_path, LIQUID)
+    crafter = Crafter()
+    crafter.structure = {
+        "type": "liquid", "molecules": ["CH4.pdb", "H2O.pdb"], "nmols": {0: 3, 1: 6},
+        "fixed_property": fixed, "priority_property": priority,
+        "cell_A": [20, 20, 20], "density_kgm3": 300,
+    }
+    assert _box(crafter)[0] == numbers
+
+
+def test_a_mapping_of_the_files_is_read_as_its_keys(tmp_path):
+    """from_yaml walks molecules for the files, which a mapping answers with its keys"""
+    message = r"structure.molecules is a dict, not a list: the files are read in the order"
+    edits = _edit_structure(
+        molecules={"CH4.pdb": None, "H2O.pdb": None},
+        fixed_property="nmols", priority_property="cell",
+    )
+    crafter = _load_warned(tmp_path, LIQUID, edits, message)
+    assert crafter.structure["molecules"] == ["CH4.pdb", "H2O.pdb"]
+    assert _box(crafter)[0] == (1, 2)
+
+
+@pytest.mark.parametrize("cif", [3, None, ["x"], "no_such.cif", "LiBH4.cif"])
+def test_a_cif_left_in_a_liquid_is_not_looked_up(tmp_path, cif):
+    """
+    It was, whatever the type: a value that is no path stopped the reading
+    with a TypeError, and with a file found the molecules were not looked up
+    next to the YAML file
+    """
+    yml = _write(tmp_path / "input", LIQUID, _edit_structure(cif=cif))
+    with pytest.warns(UserWarning, match=r"the structure section \(type liquid\): 'cif'"):
+        crafter = Crafter(yml)
+    assert crafter.structure["cif"] == cif
+    assert crafter.structure["molecules"] == [
+        os.path.join(str(tmp_path / "input"), name) for name in ("CH4.pdb", "H2O.pdb")
+    ]
+
+
+#: What a YAML file can hold in the place of a value
+ODD_VALUES = [
+    3, 2.5, "3", True, False, None, ABSENT, [], [3], [3, 3], [3] * 6, [3] * 7,
+    [[20, 0, 0], [0, 20, 0], [0, 0, 20]], {0: 3, 1: 3}, {"a": 3}, 10**310, 0, -3,
+    float("nan"), float("inf"), "1e400", "", datetime.date(2001, 1, 1), b"3", {"x"},
+]
+
+
+@pytest.mark.parametrize("base, section, key", [
+    (CRYSTAL, "geoopt", "software"), (CRYSTAL, "charge", "type"),
+    (CRYSTAL, "charge", "software"), (CRYSTAL, "forcefield", "fftype"),
+    (CRYSTAL, "forcefield", "iontype"), (CRYSTAL, "forcefield", "charge_scale_ion"),
+    (CRYSTAL, "forcefield", "charge_scale_neutral"), (CRYSTAL, "structure", "type"),
+    (CRYSTAL, "structure", "cif"), (CRYSTAL, "structure", "repeat"),
+    (LIQUID, "structure", "molecules"), (LIQUID, "structure", "nmols"),
+    (LIQUID, "structure", "fixed_property"), (LIQUID, "structure", "priority_property"),
+    (LIQUID, "structure", "cell_A"), (LIQUID, "structure", "density_kgm3"),
+    (LIQUID, "structure", "cif"),
+])
+def test_a_value_is_read_or_refused_by_name(tmp_path, base, section, key):
+    """
+    Whatever stands in the place of a value, the file is read or refused with
+    the key named. The check of a number stopped on an integer too large for
+    a float with an OverflowError, and the lookup of a file on a value that
+    is no path with a TypeError
+    """
+    for value in ODD_VALUES:
+        yml = _write(tmp_path, base, [(section, key, value)])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            try:
+                Crafter(yml)
+            except (ValueError, KeyError) as error:
+                assert key in str(error), (value, error)
+            except FileNotFoundError as error:
+                # the name of a file, which is not there
+                assert isinstance(value, (str, dict, set)), (value, error)
 
 
 @pytest.mark.parametrize("base, edits", [
