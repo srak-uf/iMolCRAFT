@@ -188,66 +188,39 @@ def _write(path, text):
         f.write(text)
 
 
-def test_a_block_inside_another_is_renamed_with_it(tmp_path, monkeypatch):
-    """The files of a sub-trainer wait for those of the trainer saving it"""
-    parent, child = tmp_path / "parent.pkl", tmp_path / "child.pkl"
-    parent.write_text("old parent")
-    child.write_text("old child")
+def test_replacing_leaves_nothing_behind_when_it_is_interrupted(tmp_path):
+    """Ctrl-C is no Exception; the next checkpoint must not find its traces"""
+    one, two = tmp_path / "state.pkl", tmp_path / "state.xml"
+    one.write_text("old pkl")
+    two.write_text("old xml")
+
+    with pytest.raises(KeyboardInterrupt):
+        with _replacing(str(one), str(two)) as (temp_one, temp_two):
+            _write(temp_one, "half a pic")
+            raise KeyboardInterrupt
+
+    assert (one.read_text(), two.read_text()) == ("old pkl", "old xml")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["state.pkl", "state.xml"]
+
+    with _replacing(str(one), str(two)) as (temp_one, temp_two):
+        _write(temp_one, "new pkl")
+        _write(temp_two, "new xml")
+    assert (one.read_text(), two.read_text()) == ("new pkl", "new xml")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["state.pkl", "state.xml"]
+
+
+def test_replacing_renames_in_the_order_it_was_given(tmp_path, monkeypatch):
+    """What goes first is what is left when the second rename does not happen"""
+    one, two = tmp_path / "state.pkl", tmp_path / "state.xml"
     renamed = []
     replace = os.replace
     monkeypatch.setattr(
         os, "replace", lambda src, dst: (renamed.append(dst), replace(src, dst))
     )
-
-    with _replacing(str(parent)) as (temp_parent,):
-        with _replacing(str(child)) as (temp_child,):
-            _write(temp_child, "new child")
-        assert child.read_text() == "old child" and renamed == []
-        _write(temp_parent, "new parent")
-
-    assert (parent.read_text(), child.read_text()) == ("new parent", "new child")
-    # the outer block first, whatever the order they were written in
-    assert renamed == [str(parent), str(child)]
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["child.pkl", "parent.pkl"]
-
-
-def test_a_failure_after_an_inner_block_keeps_the_files_of_all(tmp_path):
-    names = ["parent.pkl", "first.pkl", "second.pkl"]
-    parent, first, second = (tmp_path / name for name in names)
-    for path in (parent, first, second):
-        path.write_text("old")
-
-    with pytest.raises(OSError, match="disk full"):
-        with _replacing(str(parent)) as (temp_parent,):
-            _write(temp_parent, "new")
-            with _replacing(str(first)) as (temp_first,):
-                _write(temp_first, "new")
-            with _replacing(str(second)) as (temp_second,):
-                _write(temp_second, "half")
-                raise OSError("disk full")
-
-    assert [path.read_text() for path in (parent, first, second)] == ["old"] * 3
-    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(names)
-    # and the next checkpoint is one of its own
-    with _replacing(str(first)) as (temp_first,):
-        _write(temp_first, "new")
-    assert first.read_text() == "new" and parent.read_text() == "old"
-
-
-def test_an_inner_block_that_failed_is_never_renamed(tmp_path):
-    """Also when the block around it carries on: nothing half written is kept"""
-    parent, child = tmp_path / "parent.pkl", tmp_path / "child.pkl"
-    child.write_text("old child")
-
-    with _replacing(str(parent)) as (temp_parent,):
-        _write(temp_parent, "new parent")
-        with pytest.raises(OSError):
-            with _replacing(str(child)) as (temp_child,):
-                _write(temp_child, "half")
-                raise OSError("disk full")
-
-    assert (parent.read_text(), child.read_text()) == ("new parent", "old child")
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["child.pkl", "parent.pkl"]
+    with _replacing(str(one), str(two)) as (temp_one, temp_two):
+        _write(temp_two, "xml")
+        _write(temp_one, "pkl")
+    assert renamed == [str(one), str(two)]
 
 
 # ------------------------------------------------------------------ real trainers
@@ -482,18 +455,44 @@ def test_the_checkpoint_of_a_run_holds_its_last_epoch(kind, make_trainer):
             )
 
 
-def test_a_sub_trainer_that_cannot_be_saved_keeps_the_whole_checkpoint(
+@pytest.mark.parametrize("kind", ["dihedral", "distance", "thermodynamic", "sum"])
+def test_an_interrupted_write_leaves_the_next_one_working(
+    kind, make_trainer, monkeypatch
+):
+    trainer = make_trainer(kind)
+    state = f"train_state_{trainer.label}.pkl"
+    trainer.write_checkpoint(1)
+
+    def interrupted(obj, f):
+        f.write(b"half a pickle")
+        raise KeyboardInterrupt
+
+    trainer._epoch = 5
+    with monkeypatch.context() as patch:
+        patch.setattr(pickle, "dump", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            trainer.write_checkpoint(1)
+    assert _load(state)["epoch"] == 0
+    assert _temporary_files() == []
+
+    trainer._epoch = 7
+    trainer.write_checkpoint(1)
+    assert _load(state)["epoch"] == 7
+    assert _temporary_files() == []
+
+
+def test_a_sub_trainer_that_cannot_be_saved_leaves_every_file_whole(
     make_trainer, monkeypatch
 ):
-    """The joint trainer and the first sub-trainer used to be saved by then,
-    which left the three files of two different epochs"""
+    """The three checkpoints are written one trainer after another, so the
+    ones before the failure are of the new epoch and the others of the old;
+    each of them can be read, and the epoch that was run stays counted"""
     trainer = make_trainer("sum")
     trainer.fit(steps=1)
     names = [
         f"train_state_{t.label}.pkl"
         for t in (trainer, trainer.trainer1, trainer.trainer2)
     ]
-    joint_xml = open(f"chkpoint_{trainer.label}.xml").read()
 
     with monkeypatch.context() as patch:
         _failing(
@@ -502,18 +501,32 @@ def test_a_sub_trainer_that_cannot_be_saved_keeps_the_whole_checkpoint(
         with pytest.raises(OSError, match="refused"):
             trainer.fit(steps=1)
 
-    assert [_load(name)["epochs"] for name in names] == [[0], [0], [0]]
-    assert open(f"chkpoint_{trainer.label}.xml").read() == joint_xml
+    assert [_load(name)["epochs"] for name in names] == [[0, 1], [0, 1], [0]]
     assert _temporary_files() == []
-    # the epoch was run all the same, and the run goes on after it
     assert (trainer._epoch, trainer.epochs) == (2, [0, 1])
     trainer.fit(steps=1)
     assert [_load(name)["epochs"] for name in names] == [[0, 1, 2]] * 3
 
 
+def test_two_sub_trainers_of_one_label_are_saved_as_they_were_before(make_trainer):
+    """They share train_state_same.pkl, the second writing over the first"""
+    trainer = SumTrainer(
+        _move_the_parameters(make_trainer("dihedral", label="same")),
+        _move_the_parameters(make_trainer("dihedral", label="same")),
+        opt_fftypes=["NonbondedForce/charge"], lr=0.01,
+    )
+    trainer.setup()
+    trainer.fit(steps=2)
+
+    assert _load("train_state_same.pkl")["epochs"] == [0, 1]
+    assert _load("train_state_same_same.pkl")["epochs"] == [0, 1]
+    assert _temporary_files() == []
+
+
 @pytest.mark.parametrize("kind", ["thermodynamic", "sum"])
 def test_a_plot_that_fails_costs_no_checkpoint(kind, make_trainer, monkeypatch):
-    """The plots of the trainer being fitted come after its files are in place"""
+    """The plots come after the files are in place, the one of a SumTrainer
+    after those of its sub-trainers as well"""
     from imolcraft.trainer import base, trainer as module
 
     trainer = make_trainer(kind)
@@ -741,10 +754,35 @@ def test_a_sum_run_restored_with_new_sub_trainers_goes_on_with_the_next_epoch(
     assert restored.epochs == [0, 1, 2, 3, 4]
 
 
-def test_a_sub_trainer_of_another_checkpoint_is_told_at_restore(
+def test_a_run_restarted_twice_restarts_without_a_warning(make_trainer, tmp_path):
+    """Sub-trainers built anew at the first restart have a shorter history
+    than the joint trainer from then on, which is a sound set all the same"""
+    trainer = make_trainer("sum")
+    trainer.fit(steps=3)
+    checkpoint = f"train_state_{trainer.label}.pkl"
+
+    fresh = make_trainer("sum")
+    second = SumTrainer.from_checkpoint(checkpoint, fresh.trainer1, fresh.trainer2)
+    second.setup()
+    second.fit(steps=2)
+    assert second.epochs == [0, 1, 2, 3, 4]
+    assert second.trainer1.epochs == second.trainer2.epochs == [3, 4]
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        subs = _restored_subs(second, tmp_path)
+        third = SumTrainer.from_checkpoint(checkpoint, *subs)
+    third.setup()
+    third.fit(steps=1)
+    assert third.epochs == [0, 1, 2, 3, 4, 5]
+    assert subs[0].epochs == subs[1].epochs == [3, 4, 5]
+
+
+def test_a_restart_takes_the_parameters_of_the_joint_checkpoint_alone(
     make_trainer, tmp_path
 ):
-    """What a run leaves that died between the renames of the three files"""
+    """A sub-trainer restored from an earlier checkpoint, as a failure between
+    the three writes leaves one, is handed the parameters of the joint one"""
     trainer = make_trainer("sum")
     trainer.fit(steps=1)
     shutil.copy("train_state_run2.pkl", "earlier.pkl")
@@ -752,13 +790,21 @@ def test_a_sub_trainer_of_another_checkpoint_is_told_at_restore(
 
     subs = _restored_subs(trainer, tmp_path, ["train_state_run1.pkl", "earlier.pkl"])
     assert (subs[0].epochs, subs[1].epochs) == ([0, 1, 2], [0])
-    with pytest.warns(UserWarning, match="sub-trainer run2 was not restored") as caught:
-        restored = SumTrainer.from_checkpoint(f"train_state_{trainer.label}.pkl", *subs)
-    assert len(caught) == 1
-    # the parameters are those of the joint checkpoint all the same
+    earlier = np.array(subs[1].ffparams["NonbondedForce"]["charge"])
+    restored = SumTrainer.from_checkpoint(f"train_state_{trainer.label}.pkl", *subs)
+
+    now = np.array(trainer.trainer2.ffparams["NonbondedForce"]["charge"])
+    assert np.abs(now - earlier).max() > 1e-3
     np.testing.assert_array_equal(
-        restored.trainer2.ffparams["NonbondedForce"]["charge"],
-        trainer.trainer2.ffparams["NonbondedForce"]["charge"],
+        restored.trainer2.ffparams["NonbondedForce"]["charge"], now
+    )
+    assert (restored.epochs, restored._epoch) == ([0, 1, 2], 3)
+    assert jax.tree_util.tree_all(
+        jax.tree_util.tree_map(
+            lambda a, b: bool(jnp.array_equal(a, b)),
+            restored.opt_state,
+            trainer.opt_state,
+        )
     )
 
 

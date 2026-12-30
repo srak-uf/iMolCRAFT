@@ -1332,7 +1332,9 @@ class ThermodynamicTrainer(BaseTrainer):
 
         The pickle and the force field are written first and renamed only
         when both are complete, so a write that fails leaves the previous
-        checkpoint. The plots are drawn after that.
+        checkpoint. The plots are drawn after that. The two renames cannot
+        happen at once; the digest the pickle records of its force field is
+        what lets :meth:`from_checkpoint` tell files of two checkpoints.
 
         Parameters
         ----------

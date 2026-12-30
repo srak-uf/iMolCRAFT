@@ -18,22 +18,25 @@ fixes and backwards-compatible additions moves the patch number.
   `checkpoint_frequency`, so `fit(250)` with the default of 100 left epochs
   201 to 249 out of it. It now also writes at the end of the last epoch of
   every call, for every trainer and for the sub-trainers of a `SumTrainer`.
-  The files of a checkpoint (the pickle, `chkpoint_{label}.xml` and, for a
-  `SumTrainer`, the files of its sub-trainers) are written under temporary
-  names and renamed only when all of them are complete. A failure while they
-  are written leaves every file of the previous checkpoint; it used to leave
-  a truncated pickle, or a `SumTrainer` saved without one of its
-  sub-trainers. The renames follow one another, the pickle first, and a run
-  that dies between two of them, or a rename that fails, still leaves files
-  of two checkpoints. That is now told at the restart: the pickle of a `ThermodynamicTrainer` gains
-  the key `initial_ffxml_sha256`, a digest of the force field it was written
-  with, and `from_checkpoint` raises a `ValueError` when
-  `chkpoint_{label}.xml` is another file, naming the file under `xmlfiles/`
-  that holds the right one. An edited `chkpoint_{label}.xml` is refused the
-  same way; `initial_ffxml` says which force field to go on with and is not
-  checked. `SumTrainer.from_checkpoint` warns of a sub-trainer whose history
-  does not end with the epochs of the joint trainer. Checkpoints without the
-  key are read as before.
+  A trainer writes its pickle and its `chkpoint_{label}.xml` under temporary
+  names and renames them only when both are complete, so a failure while
+  they are written leaves its previous checkpoint instead of a truncated
+  pickle. The two renames follow one another, the pickle first, and a run
+  that dies between them, or a second rename that fails, still leaves the
+  new pickle next to the earlier force field. That is told at the restart:
+  the pickle of a `ThermodynamicTrainer` gains the key
+  `initial_ffxml_sha256`, a digest of the force field it was written with,
+  and `from_checkpoint` raises a `ValueError` when `chkpoint_{label}.xml` is
+  another file, naming the file under `xmlfiles/` that holds the right one.
+  An edited `chkpoint_{label}.xml` is refused the same way; `initial_ffxml`
+  says which force field to go on with and is not checked. Checkpoints
+  without the key are read as before.
+  A `SumTrainer` and its sub-trainers write their checkpoints one trainer
+  after another, as before, so a failure in between leaves the three from
+  different checkpoints; a restart takes the parameters and the optimizer
+  state from the checkpoint of the `SumTrainer` alone. Its plot is now drawn
+  after the sub-trainers are saved, so a plot that fails costs none of the
+  three.
   A `checkpoint_frequency` that is not a whole number of 1 or more raises
   `ValueError` before the first step; `0` used to raise `ZeroDivisionError`
   after it. When writing the checkpoint raises, the epoch still counts, so a

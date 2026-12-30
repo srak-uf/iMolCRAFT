@@ -874,14 +874,21 @@ Both files are first written under a temporary name (`*.tmp`) and renamed, the
 pickle first, only when both are complete. Whatever goes wrong while they are
 written, the previous checkpoint is still there, whole. The two renames cannot
 happen at once, though: a run that dies between them, or a second rename that
-fails, leaves the new pickle next to the force field of the checkpoint before. The pickle therefore records
-a digest of the force field it was written with (`initial_ffxml_sha256`), and
-`from_checkpoint` raises a `ValueError` rather than read the two together. It
-does the same when `chkpoint_{label}.xml` was edited after the run. The message
-names the file under `xmlfiles/` that holds the force field of the pickle, if
-there is one. Pass that file, or whichever force field you want to go on with,
-as `initial_ffxml`, which is never checked. A checkpoint written before the
-digest was recorded is read as it always was.
+fails, leaves the new pickle next to the force field of the checkpoint before.
+The pickle therefore records a digest of the force field it was written with
+(`initial_ffxml_sha256`), and `from_checkpoint` raises a `ValueError` rather
+than read the two together. It does the same when `chkpoint_{label}.xml` was
+edited after the run. The message names the file under `xmlfiles/` that holds
+the force field of the pickle, if there is one. Pass that file, or whichever
+force field you want to go on with, as `initial_ffxml`, which is never
+checked. A checkpoint written before the digest was recorded is read as it
+always was.
+
+All of this holds for one trainer. A `SumTrainer` and its two sub-trainers
+each write a checkpoint of their own, one trainer after another, and the three
+are not replaced together: a failure in between leaves them from different
+checkpoints. A restart takes the parameters and the optimizer state from the
+checkpoint of the `SumTrainer` alone.
 
 A run that stops part way through `fit()` is left with the checkpoint of the
 last such epoch, and the epochs after it have to be run again: nothing is
@@ -959,7 +966,9 @@ It takes the same `optimizer_algo`, `lr`, `clip`, `param_floors` and
 `restart_xml` arguments as the trainers it combines, and
 `SumTrainer.from_checkpoint(path, trainer1, trainer2)` restores it. Its
 `setup()` sets up both sub-trainers, so call it once on the `SumTrainer` (also
-after `from_checkpoint`) and not on the sub-trainers.
+after `from_checkpoint`) and not on the sub-trainers. The joint trainer and the
+two sub-trainers write their checkpoints one after another, see *Results and
+restarts* above.
 -->
 
 ## Advantages
