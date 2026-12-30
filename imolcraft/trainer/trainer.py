@@ -1081,7 +1081,9 @@ class ThermodynamicTrainer(BaseTrainer):
         # the force field the trainer starts from is the one of this epoch
         self._record_validation(self._epoch)
         self.estimator.optimize_mbar()
-        self.opt_state = self.optimizer.init(self.ffparams)
+        # one restored by from_checkpoint(setup=False) is kept
+        if getattr(self, "opt_state", None) is None:
+            self.opt_state = self.optimizer.init(self.ffparams)
 
     def get_loss_gradients(self) -> Tuple[Any, Any]:
         """
@@ -1510,14 +1512,13 @@ class ThermodynamicTrainer(BaseTrainer):
         trainer.ffxml = initial_ffxml
 
         # setup samples the restored force field and fills the MBAR estimator,
-        # without which the trainer cannot be fitted. It also initializes the
-        # optimizer, so the recorded state is put back afterwards.
+        # without which the trainer cannot be fitted.
+        trainer.opt_state = dump_dict["opt_state"]
         if setup:
             trainer.setup()
 
         trainer.losses = dump_dict["losses"]
         trainer.epochs = dump_dict["epochs"]
-        trainer.opt_state = dump_dict["opt_state"]
         trainer._epoch = dump_dict["epoch"]
         trainer.resample_counter = dump_dict.get("resample_counter", 0)
         trainer.validation_history = dump_dict.get("validation_history", [])

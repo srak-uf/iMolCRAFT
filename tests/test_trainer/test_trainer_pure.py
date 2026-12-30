@@ -2856,3 +2856,39 @@ def test_a_restored_sum_keeps_groups_of_its_own(sum_trainer_env, tmp_path, store
     assert len(restored.rescharges[0]["hc"]) == 2
     np.testing.assert_allclose(
         _joint_xml(restored)["NonbondedForce"]["charge"], _charge(trainer), atol=1e-7)
+
+
+@pytest.mark.parametrize("setup_in_restore", [True, False])
+def test_setup_keeps_the_restored_optimizer_state(
+    thermo_trainer_env, monkeypatch, setup_in_restore
+):
+    import jax
+    from imolcraft.trainer import ThermodynamicTrainer
+    from imolcraft.trainer import trainer as module
+
+    # setup without MD and MBAR
+    monkeypatch.setattr(ThermodynamicTrainer, "_run_md", lambda self, i, name: None)
+    monkeypatch.setattr(ThermodynamicTrainer, "_add_sample", lambda self, *args: None)
+    monkeypatch.setattr(ThermodynamicTrainer, "_update_validation", lambda self, *args: None)
+    monkeypatch.setattr(module, "get_target_gt", lambda *args: {})
+    monkeypatch.setattr(module, "get_target_pred_frame", lambda *args: {})
+    monkeypatch.setattr(module.MBAREstimator, "optimize_mbar", lambda self: None)
+
+    trainer = thermo_trainer_env([_sampling_block()])
+    trainer.setup()
+    start = trainer.opt_state
+    grads = jax.tree_util.tree_map(jnp.ones_like, trainer.ffparams)
+    _, trainer.opt_state = trainer.optimizer.update(grads, trainer.opt_state)
+    trainer.write_checkpoint(1)
+
+    restored = ThermodynamicTrainer.from_checkpoint(
+        "train_state_engine.pkl", loss_fn=lambda *args: 0.0, setup=setup_in_restore)
+    if not setup_in_restore:
+        restored.setup()
+
+    def equal(one, other):
+        return all(np.array_equal(a, b) for a, b in zip(
+            jax.tree_util.tree_leaves(one), jax.tree_util.tree_leaves(other), strict=True))
+
+    assert equal(restored.opt_state, trainer.opt_state)
+    assert not equal(restored.opt_state, start)
