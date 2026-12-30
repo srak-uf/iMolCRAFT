@@ -15,8 +15,10 @@ import MDAnalysis
 
 import matplotlib.pyplot as plt
 import math
+import warnings
 
-from ..calculator.md import VALID_ENSEMBLES
+from ..calculator.md import VALID_ENSEMBLES, MDCalculator
+from ..config import warn_unknown_keys
 from ..analyzer.analyzer import (
     calc_density_frame,
     calc_cellpar_frame,
@@ -30,6 +32,8 @@ from .properties import (
     REQUIRED_TARGET_KEYS,
     REQUIRED_VALIDATION_KEYS,
     SCALAR_TARGETS,
+    TARGET_KEYS,
+    VALIDATION_KEYS,
     VALIDATION_ONLY_PROPERTIES,
 )
 
@@ -41,10 +45,26 @@ DEFAULT_DISTRIBUTION_METRIC = "wrightfactor"
 #: record says whether the property comes out too high or too low.
 DEFAULT_SCALAR_METRIC = "relerr"
 
+#: Sections of the YAML file.
+YAML_SECTIONS = ("sampling", "targets", "validation")
+
+#: Keys of the sampling section: what the trainer reads itself, and the
+#: settings of the MD.
+SAMPLING_KEYS = ("init_structure", "neff") + tuple(MDCalculator.SETTINGS)
+
+#: MD settings the trainer takes as arguments of its own, overriding whatever
+#: a sampling block says.
+TRAINER_ARGUMENTS = ("device", "md_log", "md_logfile")
+
 
 def parser_dmffyaml(yaml_file):
     """
     Parse the YAML file for DMFF to extract relevant information.
+
+    A key the file carries and nothing reads is reported with a
+    ``UserWarning`` naming the key that was probably meant, since its default
+    is used in its place. :func:`imolcraft.config.template` returns a file
+    holding every key.
 
     Parameters
     ----------
@@ -71,12 +91,24 @@ def parser_dmffyaml(yaml_file):
     with open(yaml_file, "r") as file:
         data = yaml.safe_load(file)
 
+    # a key nothing reads is most often a misspelled one, whose default would
+    # otherwise be used without a word
+    warn_unknown_keys(data, YAML_SECTIONS, "the top level of the YAML file")
+
     # Check for required keys and set defaults if not present
     if "sampling" not in data:
         data["sampling"] = default_params["sampling"]
     for key in default_params["sampling"]:
         if key not in data["sampling"]:
             data["sampling"][key] = default_params["sampling"][key]
+
+    warn_unknown_keys(data["sampling"], SAMPLING_KEYS, "the sampling section")
+    overridden = sorted(set(data["sampling"]) & set(TRAINER_ARGUMENTS))
+    if overridden:
+        warnings.warn(
+            f"{', '.join(overridden)} in the sampling section: not read from "
+            "the YAML file but taken by ThermodynamicTrainer as an argument."
+        )
 
     # Check for necessarykeys_sampling, necessarykeys_forcefield
     for key in necessarykeys_sampling:
@@ -132,18 +164,17 @@ def parser_dmffyaml(yaml_file):
                 f"Invalid target type {target_name}. Must be one of "
                 f"{list(REQUIRED_TARGET_KEYS)}."
             )
-        required = REQUIRED_TARGET_KEYS[target_name]
+        # a scalar target is one block, rdf / adf hold one per pair or triplet
+        target = data["targets"][target_name]
         if target_name in SCALAR_TARGETS:
-            for key in required:
-                if key not in data["targets"][target_name]:
-                    raise KeyError(f"Missing {key} for target {target_name}.")
+            blocks = {target_name: target}
         else:
-            for key in data["targets"][target_name].keys():
-                for required_key in required:
-                    if required_key not in data["targets"][target_name][key]:
-                        raise KeyError(
-                            f"Missing {required_key} for target {target_name}: {key}."
-                        )
+            blocks = {f"{target_name}: {key}": block for key, block in target.items()}
+        for name, block in blocks.items():
+            for key in REQUIRED_TARGET_KEYS[target_name]:
+                if key not in block:
+                    raise KeyError(f"Missing {key} for target {name}.")
+            warn_unknown_keys(block, TARGET_KEYS[target_name], f"target {name}")
 
     # validation targets are optional, an empty section keeps the callers from
     # having to special-case a missing key
@@ -193,6 +224,7 @@ def _check_validation(validation_params):
         for key in REQUIRED_VALIDATION_KEYS[prop]:
             if key not in block:
                 raise KeyError(f"Missing {key} for validation target {name}.")
+        warn_unknown_keys(block, VALIDATION_KEYS[prop], f"validation target {name}")
         is_distribution = PROPERTY_KINDS[prop] == "distribution"
         metrics = _DISTRIBUTION_LOSSES if is_distribution else _SCALAR_DEVIATIONS
         default = (

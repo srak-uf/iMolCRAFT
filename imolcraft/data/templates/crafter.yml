@@ -1,0 +1,51 @@
+# Template of the YAML file read by imolcraft.crafter.Crafter, printed by
+# `python -m imolcraft.config crafter`.
+#
+# All four sections are required. A key that is not listed here is reported
+# with a warning when the file is read.
+
+geoopt:
+    software: psi4            # psi4 | g16
+    method: wb97xd            # DFT method (written wb97x-d for Psi4 automatically)
+    basis: 6-311+g(2d,p)      # basis set
+    # With software: g16 every further key is a keyword of the ASE Gaussian
+    # calculator, e.g. `opt: maxcycle=256` (the default).
+
+charge:
+    type: resp                # resp | am1bcc (am1bcc is not available with software: psi4)
+    software: psi4            # psi4 | g16
+    # Level of theory of the RESP fit; hf / 6-31G* when left out. With g16 also
+    # `ioplist` and `pop`.
+    # params:
+    #     method: hf
+    #     basis: 6-31g(d)
+
+forcefield:
+    fftype: gaff-2.11         # gaff-2.11 | gaff-2.1 | gaff-1.81 | gaff-1.8 | gaff-1.4
+    # Ion parameters: Gmanr | Madrid | Wu-Wick | SMM (Li+ only), or the path of
+    # an OpenMM XML file. The value below is the one used when left out.
+    iontype: amber/ions/ionsff99_tip3p.xml
+    charge_scale_ion: 0.8     # scale factor of the charges of ions; no scaling when left out
+    # Scale factor of the charges of neutral molecules. Ignored when
+    # charge_scale_ion is given as well.
+    # charge_scale_neutral: 1.0
+    # GAFF atom types forced on the FSA anion; the default is
+    # {FSA: {S: s6, N: n, O: o, F: f}}.
+    # fsa_assign:
+    #     FSA: {S: s6, N: n, O: o, F: f}
+
+# A crystal, read from a structure file and repeated into a supercell.
+structure:
+    type: crystal
+    cif: structure.cif        # CIF or any format ASE reads; also looked for next to this file
+    repeat: [1, 1, 1]         # supercell repetition along a, b, c
+
+# A liquid, packed with packmol. Replace the section above with this one.
+# structure:
+#     type: liquid
+#     molecules: [Li.pdb, BF4.pdb, SL.pdb]  # one PDB file per species
+#     nmols: [1, 1, 10]                     # number of each species, or their ratio when it is derived
+#     density_kgm3: 1304                    # target density, kg/m^3
+#     cell_A: [40, 40, 40]                  # box lengths, angstrom
+#     fixed_property: cell                  # nmols | cell | density: what is kept as given
+#     priority_property: density            # cell | density: what is honoured when the rest is derived

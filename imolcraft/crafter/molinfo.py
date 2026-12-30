@@ -3,6 +3,7 @@ import os
 import pickle
 import shutil
 import tempfile
+import warnings
 
 import networkx as nx
 import numpy as np
@@ -24,6 +25,7 @@ from ..calculator import (
     Psi4ChargeCalculator,
     Psi4GeoOptimizer,
 )
+from ..config import warn_unknown_keys
 from ..io.rdkit import atoms2rdkit
 from .asemol import (
     aseatoms2pdb,
@@ -61,6 +63,37 @@ MOLINFO_KEYS = {
 
 #: Top-level sections accepted in the input YAML file.
 YAML_SECTIONS = ["geoopt", "charge", "forcefield", "structure"]
+
+#: Keys the ``geoopt`` section may carry with ``software: psi4``. With ``g16``
+#: every further key is a keyword of the ASE Gaussian calculator, so there is
+#: nothing to check that section against.
+PSI4_GEOOPT_KEYS = ("software", "method", "basis")
+
+#: Keys the ``charge`` section may carry.
+CHARGE_KEYS = ("type", "software", "params")
+
+#: Keys the ``forcefield`` section may carry.
+FORCEFIELD_KEYS = (
+    "fftype",
+    "iontype",
+    "charge_scale_ion",
+    "charge_scale_neutral",
+    "fsa_assign",
+)
+
+#: Keys the ``structure`` section may carry, by its ``type``.
+STRUCTURE_KEYS = {
+    "crystal": ("type", "cif", "repeat"),
+    "liquid": (
+        "type",
+        "molecules",
+        "nmols",
+        "fixed_property",
+        "priority_property",
+        "density_kgm3",
+        "cell_A",
+    ),
+}
 
 #: Partial charge schemes accepted by ``get_partial_charges``.
 VALID_CHARGE_TYPES = ["resp", "am1bcc"]
@@ -190,6 +223,11 @@ class Crafter:
         - forcefield: Parameters for force field generation.
         - structure: Information about the molecular structure (crystal or liquid).
 
+        All four are required. A key inside one of them that nothing reads is
+        reported with a ``UserWarning`` naming the key that was probably
+        meant; :func:`imolcraft.config.template` returns a file holding every
+        key.
+
         Parameters
         ----------
         filename : str
@@ -222,6 +260,38 @@ class Crafter:
             raise ValueError(
                 f"Unknown keys in the yaml file: {unknown}. "
                 f"Please check the file. Valid keys are {YAML_SECTIONS}."
+            )
+        missing = [section for section in YAML_SECTIONS if section not in data]
+        if missing:
+            raise KeyError(
+                f"Missing sections in the yaml file: {missing}. "
+                f"All of {YAML_SECTIONS} are required."
+            )
+
+        # a key nothing reads is most often a misspelled one, whose default
+        # would otherwise be used without a word. A section left empty reads
+        # as None and has no key to check.
+        geoopt, charge, forcefield, structure = (
+            data[section] or {} for section in YAML_SECTIONS
+        )
+        if geoopt.get("software") == "psi4":
+            warn_unknown_keys(
+                geoopt, PSI4_GEOOPT_KEYS, "the geoopt section (software psi4)"
+            )
+        warn_unknown_keys(charge, CHARGE_KEYS, "the charge section")
+        warn_unknown_keys(forcefield, FORCEFIELD_KEYS, "the forcefield section")
+        structure_type = structure.get("type")
+        if structure_type in STRUCTURE_KEYS:
+            warn_unknown_keys(
+                structure,
+                STRUCTURE_KEYS[structure_type],
+                f"the structure section (type {structure_type})",
+            )
+        else:
+            warnings.warn(
+                f"structure.type is {structure_type!r}, not one of "
+                f"{list(STRUCTURE_KEYS)}: prep() reads no structure and build() "
+                "cannot build one."
             )
 
         return data

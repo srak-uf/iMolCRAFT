@@ -68,7 +68,23 @@ structure:
   repeat: [2, 2, 2]            # Supercell repetition (a, b, c)
 ```
 
-Relative paths in `structure` are resolved against the directory of the YAML file when they are not found as given. A top-level section other than `geoopt`, `charge`, `forcefield` and `structure` raises an error.
+Relative paths in `structure` are resolved against the directory of the YAML file when they are not found as given. All four sections `geoopt`, `charge`, `forcefield` and `structure` are required, and any other top-level section raises an error.
+
+A key inside a section that nothing reads is reported with a warning when the file is loaded, together with the key that was probably meant:
+
+```text
+UserWarning: Unknown in the forcefield section and ignored: 'charge_scale_ions' (did you mean 'charge_scale_ion'?).
+```
+
+The `geoopt` section is exempt with `software: g16`, where every further key is a keyword of Gaussian. A `structure.type` other than `crystal` or `liquid` is reported the same way.
+
+A commented template holding every key is printed by
+
+```bash
+python -m imolcraft.config crafter > craft_params.yml
+```
+
+or returned as a string by `imolcraft.config.template("crafter")`.
 
 ### Output Files
 
@@ -122,7 +138,7 @@ A conformer within 0.2 Å RMSD of an already optimized copy of the same species 
 | `params` | dict | `{method: hf, basis: 6-31g(d)}` | Optional overrides of the RESP level of theory. With `g16` also `ioplist` and `pop` |
 
 ```{note}
-`method` and `basis` written directly under `charge:` (as in older examples) are ignored. Put them under `charge.params`.
+`method` and `basis` written directly under `charge:` (as in older examples) are ignored, with a warning. Put them under `charge.params`.
 ```
 
 ### Force Field (`forcefield`)

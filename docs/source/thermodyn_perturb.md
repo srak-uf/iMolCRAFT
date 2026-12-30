@@ -168,6 +168,15 @@ iMolCRAFT provides the parser from the [yml file](https://github.com/srak-uf/iMo
 params = parser_dmffyaml("dmff.yml")
 ```
 
+A commented template of that file, holding every key with the value it takes
+when left out, is printed by
+
+```bash
+python -m imolcraft.config trainer > dmff.yml
+```
+
+or returned as a string by `imolcraft.config.template("trainer")`.
+
 File format for RDF/ADF data (space or tab-separated, 2 columns):
 ```
 # distance_or_angle   distribution_value
@@ -637,6 +646,17 @@ own before the trainer sees the blocks: it requires `init_structure`,
 `temperature_K: 300`, `nstxout: 100`, `rcut_nm: 1.2`, `nonbondedmethod: PME`
 and `dispcorr: false`. It also writes the parsed file next to the input as
 `<name>_parsed.yaml`.
+
+A key it does not know is reported with a warning, together with the key that
+was probably meant, in the `sampling` section, in every target and validation
+block and at the top level of the file:
+
+    UserWarning: Unknown in the sampling section and ignored: 'temprature_K' (did you mean 'temperature_K'?).
+
+`device`, `md_log` and `md_logfile` are reported as well when they appear in
+the `sampling` section: the trainer takes them as arguments and does not read
+them from the file. A sampling block handed to the trainer as a Python dict
+is not checked.
 ```
 
 #### Choosing the MD Software

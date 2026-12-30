@@ -74,7 +74,7 @@ structure:
   priority_property: cell
 ```
 
-See {doc}`crystal` for the meaning of the `geoopt`, `charge` and `forcefield` keys; they are the same for both structure types.
+See {doc}`crystal` for the meaning of the `geoopt`, `charge` and `forcefield` keys; they are the same for both structure types. `python -m imolcraft.config crafter` prints a template of the whole file, with the `structure` section of a liquid as a commented block; a misspelled key is reported with a warning when the file is loaded.
 
 ### Output Files
 

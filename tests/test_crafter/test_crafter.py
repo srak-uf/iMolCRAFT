@@ -1,5 +1,8 @@
+from imolcraft.config import template
 from imolcraft.crafter.molinfo import Crafter
 import os
+import shutil
+import warnings
 import numpy as np
 from ase import Atoms
 from ase.io import write
@@ -229,3 +232,94 @@ def test_g16_optstructure_is_the_optimized_geometry(tmp_path, monkeypatch):
     assert stable.get_potential_energy() == pytest.approx(-74.96 * Hartree)
     # reading the energy of the moved atoms must not start Gaussian again
     assert (tmp_path / "runs").read_text().splitlines() == ["run"]
+
+
+#: The level of theory of RESP written directly under ``charge``, as the test
+#: YAML still has it. Nothing reads it there: it belongs under charge.params.
+MISPLACED_RESP_LEVEL = "  basis: 6-31g(d)\n  method: hf\n"
+
+
+def _edited_craft_yaml(tmp_path, old="", new="", misplaced=False):
+    """
+    The test YAML in tmp_path with ``old`` replaced once by ``new``
+
+    The misplaced level of theory is taken out unless ``misplaced`` asks for it,
+    so that only the edit under test can raise a warning.
+    """
+    data_dir = os.path.join(os.path.dirname(__file__), "..", "data")
+    shutil.copy(os.path.join(data_dir, "LiBH4.cif"), tmp_path / "LiBH4.cif")
+    with open(os.path.join(data_dir, "craft_params.yml")) as f:
+        text = f.read()
+    assert MISPLACED_RESP_LEVEL in text
+    if not misplaced:
+        text = text.replace(MISPLACED_RESP_LEVEL, "")
+    assert old in text
+    (tmp_path / "craft_params.yml").write_text(text.replace(old, new, 1))
+    return str(tmp_path / "craft_params.yml")
+
+
+def test_from_yaml_reads_a_valid_file_without_a_warning(tmp_path):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        Crafter(_edited_craft_yaml(tmp_path))
+
+
+def test_from_yaml_reports_a_level_of_theory_outside_charge_params(tmp_path):
+    """It was dropped without a word, and RESP ran at its default level"""
+    message = "the charge section.*'basis', 'method'.*Valid keys are: params, software, type"
+    with pytest.warns(UserWarning, match=message):
+        Crafter(_edited_craft_yaml(tmp_path, misplaced=True))
+
+
+@pytest.mark.parametrize("old, new, message", [
+    ("charge_scale_ion:", "charge_scale_ions:",
+     r"the forcefield section.*'charge_scale_ions' \(did you mean 'charge_scale_ion'\?\)"),
+    # a key of a liquid in the structure of a crystal
+    ("  repeat: [1,1,2]\n", "  repeat: [1,1,2]\n  nmols: [1, 1]\n",
+     r"the structure section \(type crystal\).*'nmols'"),
+    # Psi4 takes the method and the basis only
+    ("  software: psi4\ncharge:", "  software: psi4\n  opt: maxcycle=256\ncharge:",
+     r"the geoopt section \(software psi4\).*'opt'"),
+    ("  type: crystal\n", "  type: cristal\n", "structure.type is 'cristal'"),
+])
+def test_from_yaml_reports_an_unknown_key(tmp_path, old, new, message):
+    with pytest.warns(UserWarning, match=message):
+        Crafter(_edited_craft_yaml(tmp_path, old, new))
+
+
+def test_from_yaml_leaves_the_keywords_of_gaussian_alone(tmp_path):
+    """With g16 every further key of geoopt is handed to the ASE calculator"""
+    yml = _edited_craft_yaml(
+        tmp_path,
+        "  software: psi4\ncharge:",
+        "  software: g16\n  opt: maxcycle=256\n  nprocshared: 8\ncharge:",
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        crafter = Crafter(yml)
+    assert crafter.params_geoopt["nprocshared"] == 8
+
+
+def test_from_yaml_names_the_missing_sections(tmp_path):
+    yml = tmp_path / "craft_params.yml"
+    text = open(_edited_craft_yaml(tmp_path)).read()
+    yml.write_text(text[:text.index("forcefield:")] + text[text.index("structure:"):])
+    with pytest.raises(KeyError, match=r"Missing sections.*\['forcefield'\]"):
+        Crafter(str(yml))
+
+
+def test_from_yaml_accepts_an_empty_section(tmp_path):
+    """A section left empty reads as None, e.g. geoopt when prep(do_opt=False)"""
+    yml = tmp_path / "craft_params.yml"
+    text = open(_edited_craft_yaml(tmp_path)).read()
+    yml.write_text("geoopt:\n" + text[text.index("charge:"):])
+    assert Crafter(str(yml)).params_geoopt is None
+
+
+def test_the_crafter_template_is_read_without_a_warning(tmp_path):
+    (tmp_path / "craft_params.yml").write_text(template("crafter"))
+    (tmp_path / "structure.cif").touch()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        crafter = Crafter(str(tmp_path / "craft_params.yml"))
+    assert crafter.structure["type"] == "crystal"

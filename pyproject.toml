@@ -55,7 +55,7 @@ include = ["imolcraft*"]
 namespaces = false
 
 [tool.setuptools.package-data]
-imolcraft = ["data/*.xml", "data/*.ini", "data/mdp/*.mdp"]
+imolcraft = ["data/*.xml", "data/*.ini", "data/mdp/*.mdp", "data/templates/*.yml"]
 
 [tool.pytest.ini_options]
 minversion = "7.0"

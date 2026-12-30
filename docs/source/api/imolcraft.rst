@@ -17,6 +17,14 @@ Subpackages
 Submodules
 ----------
 
+imolcraft.config module
+-----------------------
+
+.. automodule:: imolcraft.config
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 imolcraft.provenance module
 ---------------------------
 

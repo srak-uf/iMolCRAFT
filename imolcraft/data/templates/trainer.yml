@@ -1,0 +1,116 @@
+# Template of the YAML file read by imolcraft.trainer.dmff_utils.parser_dmffyaml,
+# printed by `python -m imolcraft.config trainer`.
+#
+# The keys marked "required" and `ensemble` carry example values. Every other
+# key of `sampling` is written with the value it takes when left out, so a line
+# that is not changed can be deleted. A key that is not listed here is
+# reported with a warning when the file is parsed.
+#
+# `device`, `md_log` and `md_logfile` are arguments of ThermodynamicTrainer and
+# are not read from this file.
+
+sampling:
+    # --- required -----------------------------------------------------------
+    init_structure: supercell_bonds.pdb  # PDB or CIF the MD starts from; also looked for next to this file
+    relax_steps: 20000                   # MD steps of the relaxation, discarded
+    prod_steps: 100000                   # MD steps of the production run, which is what gets reweighted
+    neff: 50                             # effective sample count below which the MD is run again
+
+    # --- thermodynamic state ------------------------------------------------
+    ensemble: anisonpt        # nve | nvt | isonpt | anisonpt | trinpt; nvt when left out
+    temperature_K: 300        # K
+    pressure_bar: 1.0         # bar; required for the NPT ensembles
+    rcut_nm: 1.2              # nonbonded cutoff, nm
+    nonbondedmethod: PME      # PME | LJPME
+    dispcorr: false           # long-range dispersion correction; must stay false with LJPME
+
+    # --- MD run -------------------------------------------------------------
+    software: openmm          # openmm | gromacs
+    dt_fs: 1.0                # time step, fs
+    nstxout: 100              # MD steps between trajectory frames
+    useHbondConstraint: true  # constrain the bonds to hydrogen
+
+    # --- annealing before the relaxation ------------------------------------
+    # anneal_T: [300.0, 400.0, 300.0] with anneal_steps: [5000, 5000] heats from
+    # 300 K to 400 K over 5000 steps and cools back over 5000 steps.
+    anneal_T: null            # temperature corners, K; null skips the annealing
+    anneal_steps: null        # MD steps of each leg, one entry fewer than anneal_T
+
+    # --- software: openmm only ----------------------------------------------
+    anneal_interval: 100      # MD steps between updates of the annealing temperature
+    rigidWater: false         # keep water molecules rigid
+
+    # --- software: gromacs only ---------------------------------------------
+    # A value other than the one written here is refused under software: openmm.
+    compressibility_bar: 4.5e-05  # 1/bar
+    tau_t_ps: 1.0                 # thermostat time constant, ps
+    tau_p_ps: 5.0                 # barostat time constant, ps
+    tcoupl: nose-hoover           # thermostat (tcoupl of the mdp)
+    pcoupl: Parrinello-Rahman     # barostat (pcoupl of the mdp)
+    relax_pcoupl: null            # barostat of the relaxation only, e.g. C-rescale; null uses pcoupl
+    min_steps: 4096               # steps of the energy minimization
+    emtol: 100.0                  # convergence of the minimization, kJ/mol/nm
+    gmx_bin: null                 # GROMACS executable; null takes $IMOLCRAFT_GMX_BIN, or gmx
+    mpi_command: null             # launcher of mdrun, e.g. "mpirun -np 32"; null takes $IMOLCRAFT_GMX_MPI_COMMAND
+    ntmpi: null                   # mdrun -ntmpi; null takes $IMOLCRAFT_GMX_NTMPI
+    ntomp: null                   # mdrun -ntomp; null takes $IMOLCRAFT_GMX_NTOMP
+    maxwarn: 0                    # grompp -maxwarn
+    mdp_templates: null           # {stage: path} of .mdp files replacing the shipped ones
+    mdp_extra: null               # {mdp key: value} written last into every stage
+    workdir: gmxfiles             # directory of the GROMACS files
+
+# What the force field is fitted to. Delete the targets that are not used,
+# keeping at least one.
+targets:
+    # A scalar is given as its reference value `gt` and its `weight` in the loss.
+    density_gcm3:             # g/cm^3
+        gt: 1.30
+        weight: 1.0
+    La_A:                     # cell lengths in angstrom: La_A, Lb_A, Lc_A
+        gt: 20.0
+        weight: 1.0
+    # A distribution takes one block per pair or triplet, under a name of your
+    # choice. `gt` is a text file with x in the first column and the reference
+    # distribution in the second.
+    rdf:
+        Li-O:
+            elem1: Li
+            elem2: O
+            rcut12_A: 8.0             # largest distance, angstrom
+            gt: reference_rdf_Li_O.txt
+            weight: 1.0
+            dr_A: 0.01                # bin width, angstrom (optional)
+            intermolecular: false     # count pairs of different molecules only (optional)
+    adf:
+        C-N-Li:                       # angle elem1-elem2-elem3
+            elem1: C
+            elem2: N
+            elem3: Li
+            rcut12_A: 1.4             # largest elem1-elem2 distance, angstrom
+            rcut23_A: 2.9             # largest elem2-elem3 distance, angstrom
+            gt: reference_adf_C_N_Li.txt
+            weight: 1.0
+
+# Optional: properties recorded at every resampling but not fitted, under a name
+# of your choice. `property` is one of the targets above or dself_cm2s.
+validation:
+    dself_Li:
+        property: dself_cm2s          # self-diffusion coefficient, cm^2/s
+        select: element Li            # MDAnalysis selection of the atoms to follow
+        gt: 1.0e-06                   # reference (optional for a scalar)
+        metric: relerr                # relerr | absrelerr | sqrelerr | diff (optional, needs gt)
+        msd_type: xyz                 # xyz | xy | xz | yz | x | y | z (optional)
+        fit_range: [0.1, 0.5]         # fraction of the lag-time axis fitted (optional)
+        start: null                   # first frame, last frame and stride of the MSD (optional)
+        stop: null
+        step: null
+    rho:
+        property: density_gcm3
+        gt: 1.30
+    rdf_Li_Li:
+        property: rdf
+        elem1: Li
+        elem2: Li
+        rcut12_A: 8.0
+        gt: reference_rdf_Li_Li.txt   # required for a distribution
+        metric: wrightfactor          # wrightfactor | jsdivergence (optional)
