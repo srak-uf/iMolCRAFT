@@ -29,6 +29,7 @@ moves the minor number.
   `Quantity` and `unit` from `imolcraft.crafter.ffxml`. Importing
   `imolcraft.crafter` or `imolcraft.trainer` still switches JAX to 64 bit, now
   through the environment variable `JAX_ENABLE_X64` if JAX is not loaded yet.
+  Programs started from there inherit it, so JAX runs in 64 bit in them too.
   The molecules `gafftemplate2xml` takes are annotated as `Any`, no longer as
   the OpenFF `Molecule`.
 - The LAMMPS exporter (`exporter(..., fmt="lmp")`) writes the data file

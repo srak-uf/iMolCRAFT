@@ -13,10 +13,16 @@ import imolcraft.trainer
 
 
 def _run(code):
-    """Last line a fresh interpreter prints for ``code``"""
+    """
+    Last line a fresh interpreter prints for ``code``
+
+    JAX starts in 32 bit mode there: the packages imported above have set
+    JAX_ENABLE_X64 in this process, and a child would inherit it.
+    """
     out = subprocess.run(
         [sys.executable, "-c", code], capture_output=True, text=True, check=True,
         cwd=os.path.dirname(os.path.dirname(imolcraft.__file__)),
+        env={**os.environ, "JAX_ENABLE_X64": "0"},
     )
     return (out.stdout.strip().splitlines() or [""])[-1]
 
@@ -85,8 +91,16 @@ def test_jax_arrays_made_after_an_import_are_in_double_precision(module, before)
     assert _run(code) == "float64"
 
 
+def test_an_import_keeps_the_precision_chosen_after_loading_dmff():
+    code = (
+        "import dmff, jax; jax.config.update('jax_enable_x64', False)\n"
+        "import imolcraft.trainer.selection\nprint(jax.numpy.array(0.1).dtype)"
+    )
+    assert _run(code) == "float32"
+
+
 def test_the_selection_alone_reads_a_checkpoint_in_double_precision(tmp_path):
-    """dmff is not loaded here, and in 32 bit mode JAX would round the losses"""
+    """Even with JAX back in 32 bit mode, which would round the losses"""
     path = tmp_path / "train_state_x.pkl"
     write = (
         "import jax, pickle; jax.config.update('jax_enable_x64', True); "
@@ -95,6 +109,7 @@ def test_the_selection_alone_reads_a_checkpoint_in_double_precision(tmp_path):
     )
     read = (
         "from imolcraft.trainer.selection import load_history; "
+        "import jax; jax.config.update('jax_enable_x64', False); "
         f"print(load_history({str(path)!r})['losses'][0] == 0.1)"
     )
     assert _run(write) == "" and _run(read) == "True"
