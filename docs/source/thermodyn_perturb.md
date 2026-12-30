@@ -709,7 +709,9 @@ Two things cannot be recorded and have to be supplied again:
 
 The MD is rebuilt from the recorded recipe rather than re-derived from
 `sampling_params`, so a default that changed since the checkpoint was written
-cannot silently change what gets sampled.
+cannot silently change what gets sampled. Passing `sampling_params` replaces the
+recorded recipe as a whole: give complete blocks, since an optional key left out
+takes its default and not the recorded value.
 
 #### Simulated Annealing
 

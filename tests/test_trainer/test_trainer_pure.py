@@ -2201,6 +2201,52 @@ def test_the_checkpoint_records_the_software_and_restores_the_backend(
     assert all(c.backend.md_log == "stdout" for c in restored.md_calculators)
 
 
+def test_new_sampling_params_replace_the_recorded_md(thermo_trainer_env, tmp_path):
+    """The MD has to sample the state the reweighting assumes"""
+    from imolcraft.trainer import ThermodynamicTrainer
+
+    trainer = thermo_trainer_env([_sampling_block(anneal_interval=7)], device="CUDA")
+    trainer.opt_state = None
+    trainer.write_checkpoint(1)
+
+    block = _sampling_block(temperature_K=400.0, prod_steps=20, pressure_bar=5.0)
+    del block["anneal_interval"]
+    restored = ThermodynamicTrainer.from_checkpoint(
+        str(tmp_path / "train_state_engine.pkl"),
+        loss_fn=lambda *args: 0.0, sampling_params=[block], setup=False,
+    )
+    backend = restored.md_calculators[0].backend
+    assert restored.T_K == [400.0] and backend.temperature_K == 400.0
+    assert restored.P_bar == [5.0] and backend.pressure_bar == 5.0
+    assert backend.prod_steps == 20
+    # a key left out takes the default, not the value of the checkpoint
+    assert backend.anneal_interval == backend.SETTINGS["anneal_interval"]
+    # what belongs to the run is still restored
+    assert backend.device == "CUDA" and backend.md_log == "none"
+
+
+def test_a_new_sampling_block_brings_its_own_structure(thermo_trainer_env, tmp_path):
+    """MD and potential have to agree on the atoms, for a bare dict as well"""
+    from imolcraft.trainer import ThermodynamicTrainer
+
+    trainer = thermo_trainer_env([_sampling_block()])
+    trainer.opt_state = None
+    trainer.write_checkpoint(1)
+
+    pdbfile = str(tmp_path / "two.pdb")
+    _two_molecule_pdb(pdbfile, [(2.0, 0, 0), (0, 2.0, 0), (0, 0, 2.0)])
+    block = _sampling_block(init_structure=pdbfile)
+    for sampling_params in (block, [block]):
+        restored = ThermodynamicTrainer.from_checkpoint(
+            str(tmp_path / "train_state_engine.pkl"),
+            loss_fn=lambda *args: 0.0, sampling_params=sampling_params, setup=False,
+        )
+        assert restored.pdbfile == [pdbfile]
+        assert restored.md_calculators[0].init_structure == pdbfile
+        n_atoms = trainer.topology[0].getNumAtoms()
+        assert restored.topology[0].getNumAtoms() == 2 * n_atoms
+
+
 def test_a_checkpoint_written_before_the_choice_restores_as_openmm(
     thermo_trainer_env, tmp_path
 ):
