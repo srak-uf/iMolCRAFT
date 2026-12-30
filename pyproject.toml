@@ -34,7 +34,7 @@ classifiers = [
 dynamic = ["version"]
 
 [project.optional-dependencies]
-test = ["pytest"]
+test = ["pytest", "pytest-xdist"]
 docs = [
     "sphinx",
     "myst-parser",

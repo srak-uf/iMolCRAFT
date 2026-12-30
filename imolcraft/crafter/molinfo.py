@@ -9,6 +9,7 @@ import numpy as np
 import yaml
 from ase import Atoms
 from ase.calculators.gaussian import Gaussian
+from ase.calculators.singlepoint import SinglePointCalculator
 from ase.io import read, write
 from openff import toolkit
 from openff.toolkit import Quantity
@@ -676,6 +677,14 @@ class Crafter:
                     _ = atoms_tmp.get_potential_energy()
                     if software == "psi4":
                         atoms_tmp.positions = atoms_tmp.calc.atoms.positions
+                    else:
+                        # the ASE calculator leaves the optimized geometry in
+                        # the log, and would run again once the atoms move
+                        optimized = read(trajectory[i], index=-1)
+                        atoms_tmp.positions = optimized.positions
+                        atoms_tmp.calc = SinglePointCalculator(
+                            atoms_tmp, **optimized.calc.results
+                        )
                     print(f"Finished geometry optimization of {key}_{i}")
 
             energies = [

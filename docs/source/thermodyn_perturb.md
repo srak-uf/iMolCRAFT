@@ -666,7 +666,7 @@ sampling:
 Both programs read the same keys (`rcut_nm`, `temperature_K`, `dt_fs`,
 `ensemble`, `pressure_bar`, `anneal_T`, ...), in the same units. GROMACS adds
 its own (`compressibility_bar`, `tau_t_ps`, `tau_p_ps`, `tcoupl`, `pcoupl`,
-`min_steps`, `emtol`, `gmx_bin`, `mpi_command`, `ntmpi`, `ntomp`, `maxwarn`,
+`relax_pcoupl`, `min_steps`, `emtol`, `gmx_bin`, `mpi_command`, `ntmpi`, `ntomp`, `maxwarn`,
 `mdp_templates`, `mdp_extra`, `workdir`; see `GMXCalculator`), while
 `anneal_interval` and `rigidWater` mean something to OpenMM only.
 `imolcraft.calculator.SOFTWARE_SETTINGS` lists which key belongs to which. A
@@ -709,7 +709,9 @@ Two things cannot be recorded and have to be supplied again:
 
 The MD is rebuilt from the recorded recipe rather than re-derived from
 `sampling_params`, so a default that changed since the checkpoint was written
-cannot silently change what gets sampled.
+cannot silently change what gets sampled. Passing `sampling_params` replaces the
+recorded recipe as a whole: give complete blocks, since an optional key left out
+takes its default and not the recorded value.
 
 #### Simulated Annealing
 

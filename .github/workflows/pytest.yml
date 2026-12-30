@@ -6,17 +6,61 @@ on:
         - dev
         - main
     types: [opened, reopened, synchronize]
+  # A pull request reads its own caches and those of its base and the default
+  # branch, so the environment has to be built once on one of these. The
+  # schedule does it for the new key of every week (Monday, UTC). GitHub only
+  # runs it from the workflow file on main; it checks out dev, whose env.yml
+  # the pull requests start from.
+  push:
+    branches:
+        - dev
+  schedule:
+    - cron: "17 0 * * 1"
   workflow_dispatch:
 
-jobs:
-  pytest:
-    runs-on: ubuntu-latest
+# A newer push makes the run of the previous one pointless
+concurrency:
+  group: pytest-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+jobs:
+  env:
+    runs-on: ubuntu-latest
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+      sha: ${{ steps.key.outputs.sha }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'dev' || '' }}
 
-      - name: Install Python
+      # env.yml installs three packages from the tip of a branch and leaves
+      # most versions open. The commits are part of the key, so the next
+      # run after a push to DMFF gets it, and the week makes the rest at most 7 days old.
+      - name: Compute the cache key
+        id: key
+        run: |
+          set -euo pipefail
+          tips=""
+          for repo in jax-md/jax-md srak-uf/DMFF srak-uf/openff-recharge; do
+            tip=$(git ls-remote --exit-code "https://github.com/$repo.git" HEAD)
+            tips="$tips $tip"
+          done
+          hash=$( { cat env.yml; echo "$tips"; date -u +%G-%V; } | sha256sum | cut -c1-24)
+          echo "key=imc-cpu-${{ runner.os }}-$hash" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Look for the environment
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: /home/runner/miniconda3/envs/imc_cpu
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+
+      - name: Build the environment
+        if: steps.cache.outputs.cache-hit != 'true'
         uses: conda-incubator/setup-miniconda@v3
         with:
           activate-environment: imc_cpu
@@ -25,16 +69,51 @@ jobs:
           channels: conda-forge
           environment-file: env.yml
           auto-activate-base: false
-      
+
+      - name: Save the environment
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /home/runner/miniconda3/envs/imc_cpu
+          key: ${{ steps.key.outputs.key }}
+
+  pytest:
+    needs: env
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [analyzer, calculator, crafter, io, trainer]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.env.outputs.sha }}
+
+      - name: Install conda
+        uses: conda-incubator/setup-miniconda@v3
+        with:
+          activate-environment: imc_cpu
+          auto-activate-base: false
+
+      - name: Restore the environment
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: /home/runner/miniconda3/envs/imc_cpu
+          key: ${{ needs.env.outputs.key }}
+
+      # Saving a cache only warns when it fails, and a cache can be evicted
+      - name: Build the environment without a cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: bash -el {0}
+        run: conda env update -n imc_cpu -f env.yml
+
       - name: Install iMolCRAFT
         shell: bash -el {0}
         run: pip install '.[test]'
 
       - name: Run tests
         shell: bash -el {0}
-        run: |
-          pytest tests/test_analyzer -m "not g16"
-          pytest tests/test_calculator -m "not g16"
-          pytest tests/test_crafter -m "not g16"
-          pytest tests/test_io -m "not g16"
-          pytest tests/test_trainer -m "not g16"
+        run: pytest tests/test_${{ matrix.suite }} -m "not g16" --durations=10

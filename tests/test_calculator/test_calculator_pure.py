@@ -5,6 +5,7 @@ import os
 import numpy as np
 import pytest
 from ase import Atoms
+from ase.build import molecule
 from rdkit import Chem
 
 from imolcraft.calculator.dihedral import (
@@ -14,6 +15,7 @@ from imolcraft.calculator.dihedral import (
     rotate_dihedral,
 )
 from imolcraft.calculator.distance import change_distance
+from imolcraft.calculator import psi4geoopt
 from imolcraft.calculator.psi4geoopt import Psi4GeoOptimizer
 
 TESTS = os.path.join(os.path.dirname(__file__), "..")
@@ -336,6 +338,28 @@ def test_do_ffscan_normalises_a_bare_index(dihed_idx, tmp_path, monkeypatch):
     assert calls == [calc.scan_list[0]]
 
 
+@pytest.mark.parametrize("angles", ["QM", None])
+def test_do_ffscan_takes_the_angles_of_each_dihedral(angles, tmp_path, monkeypatch):
+    """A QM scan starts at the angle of the input geometry, so the grids differ"""
+    from imolcraft.calculator import DihedralCalculator
+    from imolcraft.calculator import dihedral as dihedral_module
+
+    calc = DihedralCalculator(molecule("CH3CH2OH"), "t", directory=str(tmp_path))
+    grids = [[-10.0, 0.0, 10.0], [-14.0, -4.0, 6.0]]
+    for scan, grid in zip(calc.qm_scan, grids, strict=True):
+        scan["angle_deg"] = grid
+    calls = []
+
+    def fake_scan(ffxml, angles, dihed_atidx, **kwargs):
+        calls.append(angles)
+        return (), (), ()
+
+    monkeypatch.setattr(dihedral_module, "scan_ff_dihedral", fake_scan)
+    calc.do_ffscan("unused.xml", angles=angles, ini_geom="FF")
+
+    assert calls == grids
+
+
 def test_resolve_angles_uses_the_default_grid(tmp_path):
     calc = _dihedral_calculator(tmp_path)
     angles = calc._resolve_angles(0, None)
@@ -391,3 +415,20 @@ def test_get_rotatable_dihedral_never_yields_none(smiles, add_hs):
         assert all(isinstance(i, int) for i in dihedral)
         assert len(set(dihedral)) == 4
         assert all(isinstance(e, str) and e for e in elems)
+
+
+@pytest.mark.parametrize("allocated, threads", [(1, 1), (6, 4), (8, 8)])
+def test_psi4_runs_on_the_allocated_cores_only(monkeypatch, allocated, threads):
+    """A job pinned to a few cores of a large machine must not use them all"""
+    monkeypatch.setattr(psi4geoopt.multiprocessing, "cpu_count", lambda: 64)
+    monkeypatch.setattr(
+        psi4geoopt.os, "sched_getaffinity", lambda pid: set(range(allocated)),
+        raising=False,
+    )
+    assert Psi4GeoOptimizer(ETHANE.copy(), "hf", "6-31g").threads == threads
+
+
+def test_psi4_uses_every_core_where_affinity_is_unknown(monkeypatch):
+    monkeypatch.setattr(psi4geoopt.multiprocessing, "cpu_count", lambda: 11)
+    monkeypatch.delattr(psi4geoopt.os, "sched_getaffinity", raising=False)
+    assert Psi4GeoOptimizer(ETHANE.copy(), "hf", "6-31g").threads == 8

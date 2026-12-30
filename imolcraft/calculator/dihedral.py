@@ -261,14 +261,13 @@ class DihedralCalculator:
                     atoms_list=self.qm_scan[di]["atoms"],
                 )
             else:
-                angles = self._resolve_angles(di, angles)
                 (
                     self.ff_scan[di]["angle_deg"],
                     self.ff_scan[di]["energy_kjmol"],
                     self.ff_scan[di]["atoms"],
                 ) = scan_ff_dihedral(
                     ffxml,
-                    angles,
+                    self._resolve_angles(di, angles),
                     self.scan_list[di],
                     geoopt_atoms=self.atoms,
                 )

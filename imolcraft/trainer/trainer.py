@@ -54,6 +54,35 @@ def _state_name(idx: int) -> str:
     return f"sample_{idx}"
 
 
+def _make_molecules_whole(traj, system) -> None:
+    """
+    Rejoin, in place, the molecules of a trajectory whose atoms were each
+    wrapped into the box, as GROMACS writes them.
+
+    DMFF takes minimum images, but the OpenMM reference energy computes the
+    nonbonded exceptions (1-4 pairs and exclusions) without periodic images,
+    so split molecules make the two disagree frame by frame and the MBAR
+    weights collapse onto a few frames.
+
+    Atoms only move by lattice vectors, so any cell shape is fine. Molecules
+    are not wrapped back afterwards: which image a whole molecule sits in does
+    not change its energy.
+
+    ``system`` is the OpenMM System of the same particles. It says which atom
+    a virtual site is built from, which the bonds of the PDB do not.
+    """
+    # a copy, as the added pairs are not bonds of the force field
+    traj.topology = traj.topology.copy()
+    atoms = list(traj.topology.atoms)
+    for i in range(system.getNumParticles()):
+        if system.isVirtualSite(i):
+            parent = system.getVirtualSite(i).getParticle(0)
+            traj.topology.add_bond(atoms[parent], atoms[i])
+    # mdtraj fails without any bond, e.g. in a box of monatomic ions
+    if traj.topology.n_bonds > 0:
+        traj.make_molecules_whole(inplace=True)
+
+
 def _validation_record(
     values_per_replica: List[dict], epoch: int, ffxml: str
 ) -> dict:
@@ -753,7 +782,9 @@ class ThermodynamicTrainer(BaseTrainer):
                     )
             self.potentials = [pots]
             self.topology = [self.topology]
-            # self.efuncs = [jit(self.potentials[0].getPotentialFunc())]
+            # Not under jit, here and below: on a GPU the jitted energies, vmapped
+            # over the frames, scattered by about 1.4 kJ/mol against the plain ones
+            # and OpenMM, which costs effective samples.
             self.efuncs = [self.potentials[0].getPotentialFunc()]
         elif isinstance(self.sampling_params, list):
             self.pdbfile = []
@@ -779,7 +810,7 @@ class ThermodynamicTrainer(BaseTrainer):
                         ),
                     )
                 self.potentials.append(pots)
-                self.efuncs.append(jit(pots.getPotentialFunc()))
+                self.efuncs.append(pots.getPotentialFunc())
                 self.topology.append(self.pdb[i].topology)
                 if self.num_vsites > 0:
                     modeller = Modeller(self.pdb[i].topology, self.pdb[i].positions)
@@ -925,6 +956,8 @@ class ThermodynamicTrainer(BaseTrainer):
             platform=self.device,
         )
         traj = md.load(xtcfile, top=self.pdbfile_vsite[idx])
+        if self.md_calculators[idx].software == "gromacs":
+            _make_molecules_whole(traj, state.ctx.getSystem())
         self.estimator.add_state(state)
         self.estimator.add_sample(Sample(traj, state_name))
         self._fresh_frames[idx] = True
@@ -1366,6 +1399,9 @@ class ThermodynamicTrainer(BaseTrainer):
         which is what to pass when something has to be changed before the MD
         starts. The trainer cannot be fitted until setup has run, since it is
         what fills the MBAR estimator.
+
+        The groups of equivalent atoms are those of the checkpoint, unless
+        ``initial_ffxml`` is given: they are then found from its charges.
         """
         with open(trainer_checkpoint, "rb") as f:
             dump_dict = pickle.load(f)
@@ -1394,7 +1430,8 @@ class ThermodynamicTrainer(BaseTrainer):
                 "arguments"
             )
 
-        if initial_ffxml is None:
+        own_xml = initial_ffxml is None
+        if own_xml:
             initial_ffxml = dump_dict.get("initial_ffxml")
             if initial_ffxml is None:
                 raise KeyError(
@@ -1410,8 +1447,15 @@ class ThermodynamicTrainer(BaseTrainer):
             optimizer_algo = dump_dict["optimizer_algo"]
         if opt_fftypes is None:
             opt_fftypes = dump_dict["opt_fftypes"]
+        # the recorded MD belongs to the recorded sampling parameters; new ones
+        # define their own, which __init__ builds
+        md_params = None
         if sampling_params is None:
             sampling_params = dump_dict["sampling_params"]
+            md_params = dump_dict.get("md_params")
+        elif isinstance(sampling_params, dict) and pdbfile is None:
+            # a single block takes the structure of its potential from pdbfile
+            restart_args["pdbfile"] = sampling_params["init_structure"]
         if target_params is None:
             target_params = dump_dict["target_params"]
         # checkpoints written before the validation section have no such key
@@ -1439,12 +1483,27 @@ class ThermodynamicTrainer(BaseTrainer):
             **restart_args,
         )
 
+        # The constructor grouped the equivalent atoms by the trained charges, and
+        # groups that came close are one then. A file given by the caller may list
+        # other atoms, so its own charges decide.
+        if own_xml and "rescharges" in dump_dict:
+            charges = [
+                atom["charge"]
+                for residue in trainer.ff.ffinfo["Residues"]
+                for atom in residue["particles"]
+            ]
+            # each atom keeps the charge of the file, which is what the MD reads
+            trainer.ffparams["NonbondedForce"]["charge"] = jnp.array(charges, dtype=float)
+            trainer.rescharges = update_rescharges_from_params(
+                dump_dict["rescharges"], trainer.ffparams
+            )
+
         # the MD is restored from the recorded recipe rather than re-derived
         # from the sampling parameters, so a default that changed since the
         # checkpoint was written cannot change what gets sampled
-        if "md_params" in dump_dict:
+        if md_params is not None:
             trainer.md_calculators = [
-                MDCalculator.from_dict(record) for record in dump_dict["md_params"]
+                MDCalculator.from_dict(record) for record in md_params
             ]
             # these three belong to the run rather than to the state, so an
             # override given here wins over what the record happens to hold
