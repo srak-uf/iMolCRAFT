@@ -198,6 +198,9 @@ class _ScanTrainerMixin:
 
     def _push_params_to_ff(self) -> None:
         """Write the optimized parameters back into the Hamiltonian."""
+        if self.is_amoeba:
+            self.ff.getParameters().parameters = self.ffparams
+            return
         self.ff = update_ffinfo_from_params(self.ff, self.ffparams)
         self.rescharges = update_rescharges_from_params(self.rescharges, self.ffparams)
         self.ff = update_ffinfo_from_rescharges(self.ff, self.rescharges)
@@ -613,6 +616,7 @@ class ThermodynamicTrainer(BaseTrainer):
         md_log: str = "stdout",
         md_logfile: Optional[str] = None,
         target_log: str = "medium",
+        frames_per_batch: Optional[int] = None,
     ) -> None:
         """
         Initialize the ThermodynamicTrainer.
@@ -680,6 +684,23 @@ class ThermodynamicTrainer(BaseTrainer):
             effective sample sizes and reweighted scalars (``'low'``), plus
             the reweighted RDF/ADF curves (``'medium'``, default), plus the
             per-frame values of every resampled replica (``'all'``, large).
+        frames_per_batch : int, optional
+            Evaluate the energies of the sampled frames this many at a time
+            when reweighting, which bounds the memory of the derivative (see
+            :mod:`imolcraft.trainer.batch_energy`). Default 8 for an AMOEBA
+            force field and None (all frames at once, as before) for a
+            fixed-charge one. The loss function has to accept a
+            ``frames_per_batch`` keyword when it is set, as
+            :func:`~imolcraft.trainer.loss.loss_thermodynamicperturbation` does.
+
+        Notes
+        -----
+        With an AMOEBA force field the sampling blocks may also give
+        ``polarization`` (``"mutual"``, the default, or ``"direct"``) and
+        ``mutualInducedTargetEpsilon``, which the MD and the energies of the
+        sampled frames use alike. The DMFF potential is built with the PME
+        mesh the OpenMM platform of the MD chooses, and the sampled energies
+        come from OpenMM.
         """
         # params
         self.sampling_params = sampling_params
@@ -693,6 +714,7 @@ class ThermodynamicTrainer(BaseTrainer):
         self._nan_resampled = False
 
         self.device = device
+        self.frames_per_batch_given = frames_per_batch
         self.md_log = md_log
         self.md_logfile = md_logfile
         if target_log not in TARGET_LOG_MODES:
@@ -730,7 +752,11 @@ class ThermodynamicTrainer(BaseTrainer):
             "nan_resample_retries": nan_resample_retries,
             "param_floors": param_floors,
             "target_log": self.target_log,
+            "frames_per_batch": frames_per_batch,
         }
+        if frames_per_batch is None and self.is_amoeba:
+            frames_per_batch = 8
+        self.frames_per_batch = frames_per_batch
 
         # MD + Energy function setup
         if isinstance(self.sampling_params, dict):
@@ -738,19 +764,7 @@ class ThermodynamicTrainer(BaseTrainer):
             self.pdbfile = [self.pdbfile]
             self.pdbfile_vsite = [self.pdbfile_vsite]
             self.sampling_params = [self.sampling_params]
-            nonbondedmethod = resolve_nonbondedmethod(
-                self.sampling_params[0]["nonbondedmethod"]
-            )
-
-            pots = self.ff.createPotential(
-                    self.pdb[0].topology,
-                    nonbondedMethod=nonbondedmethod,
-                    nonbondedCutoff=self.sampling_params[0]["rcut_nm"]
-                    * unit.nanometer,
-                    useDispersionCorrection=self.sampling_params[0].get(
-                        "dispcorr", False
-                    ),
-                    )
+            pots = self._create_potential(self.pdb[0].topology, self.sampling_params[0])
             self.potentials = [pots]
             self.topology = [self.topology]
             # self.efuncs = [jit(self.potentials[0].getPotentialFunc())]
@@ -766,18 +780,7 @@ class ThermodynamicTrainer(BaseTrainer):
             for i, sampling_param in enumerate(self.sampling_params):
                 self.pdbfile.append(sampling_param["init_structure"])
                 self.pdb.append(app.PDBFile(self.pdbfile[i]))
-                nonbondedmethod = resolve_nonbondedmethod(
-                    self.sampling_params[i]["nonbondedmethod"]
-                )
-                pots = self.ff.createPotential(
-                        self.pdb[i].topology,
-                        nonbondedMethod=nonbondedmethod,
-                        nonbondedCutoff=self.sampling_params[i]["rcut_nm"]
-                        * unit.nanometer,
-                        useDispersionCorrection=self.sampling_params[i].get(
-                            "dispcorr", False
-                        ),
-                    )
+                pots = self._create_potential(self.pdb[i].topology, self.sampling_params[i])
                 self.potentials.append(pots)
                 self.efuncs.append(jit(pots.getPotentialFunc()))
                 self.topology.append(self.pdb[i].topology)
@@ -899,6 +902,33 @@ class ThermodynamicTrainer(BaseTrainer):
         if not isinstance(self.loss_fn, list):
             self.loss_fn = [self.loss_fn for _ in range(len(self.sampling_params))]
 
+    def _create_potential(self, topology, sampling_param: dict):
+        """DMFF potential of one replica, with the nonbonded settings of its MD."""
+        nonbondedmethod = resolve_nonbondedmethod(sampling_param["nonbondedmethod"])
+        if self.is_amoeba:
+            from .amoeba.training import create_replica_potential
+
+            return create_replica_potential(
+                self.ff, topology, nonbondedmethod, float(sampling_param["rcut_nm"]),
+                bool(sampling_param.get("dispcorr", False)),
+                polarization=sampling_param.get("polarization", "mutual"),
+                platform=self.device,
+            )
+        return self.ff.createPotential(
+            topology,
+            nonbondedMethod=nonbondedmethod,
+            nonbondedCutoff=sampling_param["rcut_nm"] * unit.nanometer,
+            useDispersionCorrection=sampling_param.get("dispcorr", False),
+        )
+
+    def _pair_cutoff(self, idx: int) -> float:
+        """Cutoff (nm) of the neighbour lists of the reweighting."""
+        if self.is_amoeba:
+            from .amoeba.training import pair_cutoff
+
+            return pair_cutoff(self.rc_nm[idx])
+        return self.rc_nm[idx]
+
     def _run_md(self, idx: int, state_name: str) -> str:
         """Run the MD of one replica with the current force field."""
         return self.md_calculators[idx].run(
@@ -913,17 +943,36 @@ class ThermodynamicTrainer(BaseTrainer):
         The state is described by the PDB without virtual sites, while the
         trajectory carries them, hence the two different topologies.
         """
-        state = OpenMMSampleState(
-            state_name,
-            self.ffxml,
-            self.pdbfile[idx],  # without virtual sites
-            temperature=self.T_K[idx],
-            pressure=self.P_bar[idx],
-            nonbondedMethod=self.nonbondedmethod[idx],
-            nonbondedCutoff=self.rc_nm[idx] * unit.nanometer,
-            useDispersionCorrection=self.dispcorr[idx],
-            platform=self.device,
-        )
+        if self.is_amoeba:
+            from .amoeba.training import AmoebaSampleState
+
+            state = AmoebaSampleState(
+                state_name,
+                self.ffxml,
+                self.pdbfile[idx],
+                temperature=self.T_K[idx],
+                pressure=self.P_bar[idx],
+                nonbondedMethod=self.nonbondedmethod[idx],
+                nonbondedCutoff=self.rc_nm[idx] * unit.nanometer,
+                useDispersionCorrection=self.dispcorr[idx],
+                polarization=self.sampling_params[idx].get("polarization", "mutual"),
+                mutualInducedTargetEpsilon=self.sampling_params[idx].get(
+                    "mutualInducedTargetEpsilon", 1e-5
+                ),
+                platform=self.device,
+            )
+        else:
+            state = OpenMMSampleState(
+                state_name,
+                self.ffxml,
+                self.pdbfile[idx],  # without virtual sites
+                temperature=self.T_K[idx],
+                pressure=self.P_bar[idx],
+                nonbondedMethod=self.nonbondedmethod[idx],
+                nonbondedCutoff=self.rc_nm[idx] * unit.nanometer,
+                useDispersionCorrection=self.dispcorr[idx],
+                platform=self.device,
+            )
         traj = md.load(xtcfile, top=self.pdbfile_vsite[idx])
         self.estimator.add_state(state)
         self.estimator.add_sample(Sample(traj, state_name))
@@ -1066,6 +1115,9 @@ class ThermodynamicTrainer(BaseTrainer):
         self.utarget = []
         self.wresults = []
         self.losses_per_replica = []
+        options = {}
+        if self.frames_per_batch is not None:
+            options["frames_per_batch"] = self.frames_per_batch
         for i in range(len(self.sampling_params)):
             (loss_tmp, (utarget, wresults)), grads_tmp = value_and_grad(
                 self.loss_fn[i], argnums=0, has_aux=True
@@ -1073,13 +1125,14 @@ class ThermodynamicTrainer(BaseTrainer):
                 self.ffparams,
                 self.efuncs[i],
                 self.potentials[i].meta["cov_map"],
-                self.rc_nm[i],
+                self._pair_cutoff(i),
                 self.ensemble[i],
                 self.T_K[i],
                 self.estimator,
                 self.target_gt[i],
                 self.target_pred_frame[i],
                 pressure=self.P_bar[i],
+                **options,
             )
             loss += loss_tmp
             grads = tree_map(lambda x, y: x + y, grads, grads_tmp)
@@ -1207,14 +1260,12 @@ class ThermodynamicTrainer(BaseTrainer):
             self.resample = [True for i in range(len(self.sampling_params))]
         self._nan_resampled = False
 
-        self.ff = update_ffinfo_from_params(self.ff, self.ffparams)
-        self.rescharges = update_rescharges_from_params(self.rescharges, self.ffparams)
-        self.ff = update_ffinfo_from_rescharges(self.ff, self.rescharges)
-        self.ff.getParameters().parameters = self.ffparams
+        self._params_to_ff()
         os.makedirs("xmlfiles", exist_ok=True)
         self.ff.renderXML(f"xmlfiles/epoch_{self.label}-{self._epoch+1}.xml")
         self.ffxml = f"xmlfiles/epoch_{self.label}-{self._epoch+1}.xml"
-        self.ffparams = get_chgparams_from_rescharges(self.ffparams, self.rescharges)
+        if not self.is_amoeba:
+            self.ffparams = get_chgparams_from_rescharges(self.ffparams, self.rescharges)
 
         print("Effective sample sizes:")
         neff = [None for _ in self.sampling_params]
@@ -1343,6 +1394,7 @@ class ThermodynamicTrainer(BaseTrainer):
         nan_resample_retries: Optional[int] = None,
         param_floors: Optional[dict] = None,
         target_log: Optional[str] = None,
+        frames_per_batch: Optional[int] = None,
         setup: bool = True,
     ) -> "ThermodynamicTrainer":
         """
@@ -1383,6 +1435,7 @@ class ThermodynamicTrainer(BaseTrainer):
             "nan_resample_retries": nan_resample_retries,
             "param_floors": param_floors,
             "target_log": target_log,
+            "frames_per_batch": frames_per_batch,
         }
         restart_args.update({k: v for k, v in given.items() if v is not None})
         missing = [k for k in ("ffxml_list", "nums_ffxml", "pdbfile")

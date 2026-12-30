@@ -1,6 +1,14 @@
 imolcraft.trainer package
 =========================
 
+Subpackages
+-----------
+
+.. toctree::
+   :maxdepth: 4
+
+   imolcraft.trainer.amoeba
+
 Submodules
 ----------
 
@@ -8,6 +16,14 @@ imolcraft.trainer.base module
 -----------------------------
 
 .. automodule:: imolcraft.trainer.base
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+imolcraft.trainer.batch\_energy module
+--------------------------------------
+
+.. automodule:: imolcraft.trainer.batch_energy
    :members:
    :show-inheritance:
    :undoc-members:

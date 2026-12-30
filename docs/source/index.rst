@@ -12,7 +12,7 @@ Overview
 --------
 **iMolCRAFT** (**I**\ onic **Mol**\ ecular **CR**\ ystal **A**\ utomatic **F**\ orce-field **T**\ ool) is a Python package for automated force-field development, specialized in liquid electrolytes and molecular crystal electrolytes. It is built on `DMFF <https://github.com/deepmodeling/DMFF>`_ and JAX, OpenMM, GROMACS and Psi4.
 
-* **Crafter**: extracts molecules from crystal structures or packs liquid boxes from PDB files, computes RESP charges and assigns GAFF parameters
+* **Crafter**: extracts molecules from crystal structures or packs liquid boxes from PDB files, computes RESP charges and assigns GAFF parameters, or packs Poltype2 AMOEBA molecules and ions into a polarizable liquid
 * **Exporter**: writes GROMACS (and, experimentally, LAMMPS) input files
 * **Calculator**: runs QM scans (Psi4 / Gaussian 16) and MD with OpenMM or GROMACS through one interface (``MDCalculator``)
 * **Trainer**: optimizes force-field parameters by automatic differentiation against QM energy profiles (dihedral, distance) and against thermodynamic properties (density, cell parameters, RDF, ADF, ...) through MBAR reweighting, with post-hoc epoch selection from the validation history
@@ -35,6 +35,7 @@ Overview
 
    crystal
    liquid
+   amoeba
    exporter
    dihedral
    thermodyn_perturb

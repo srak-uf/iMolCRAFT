@@ -4,6 +4,14 @@ imolcraft.crafter package
 Submodules
 ----------
 
+imolcraft.crafter.amoeba module
+-------------------------------
+
+.. automodule:: imolcraft.crafter.amoeba
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 imolcraft.crafter.asemol module
 -------------------------------
 

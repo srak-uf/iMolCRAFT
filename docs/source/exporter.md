@@ -18,14 +18,16 @@ does not affect any iMolCRAFT functionality. If you want to run the exported inp
 LAMMPS separately (for example in its own conda environment).
 ```
 
-## `exporter(pdb, system, filename, fmt)`
+## `exporter(pdb, system, filename, fmt, ffxml=None, settings=None)`
 
 | Argument | Description |
 |----------|-------------|
 | `pdb` | PDB file with CONECT records (the topology) |
-| `system` | OpenMM `System` serialized to XML |
+| `system` | OpenMM `System` serialized to XML (not used by `fmt="tinker"`; pass `None`) |
 | `filename` | Output name without extension |
-| `fmt` | `"gmx"` (GROMACS) or `"lmp"` (LAMMPS). Anything else raises `ValueError` |
+| `fmt` | `"gmx"` (GROMACS), `"lmp"` (LAMMPS) or `"tinker"` (Tinker-HP / Tinker9, AMOEBA only). Anything else raises `ValueError` |
+| `ffxml` | `fmt="tinker"` only: the AMOEBA force field XML (`amoeba.xml` of the Crafter) |
+| `settings` | `fmt="tinker"` only: run settings of the key file replacing the defaults |
 
 The argument is called `fmt`, not `format`; `format=` raises a `TypeError`.
 
@@ -33,6 +35,7 @@ The argument is called `fmt`, not `format`; `format=` raises a `TypeError`.
 |-------|---------------|-------|
 | `gmx` | `{filename}.top`, `{filename}.gro` | Written through ParmEd; existing files are overwritten. OpenMM virtual sites are not translated to `[ virtual_sites2 ]` |
 | `lmp` | `{filename}.data` | Written through OpenFF Interchange (sets `INTERCHANGE_EXPERIMENTAL=1` in the process). One molecule is built per residue name, so residues with the same name must be the same molecule |
+| `tinker` | `{filename}.prm`, `{filename}.xyz`, `{filename}.key` | AMOEBA boxes of the Crafter; see [AMOEBA liquids](amoeba.md#production-md-with-tinker-hp--tinker9) |
 
 ## Example
 
