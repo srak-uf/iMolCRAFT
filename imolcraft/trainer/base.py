@@ -696,7 +696,8 @@ class SumTrainer(BaseTrainer):
         self.label = f"{self.trainer1.label}_{self.trainer2.label}"
 
         if restart_xml is None:
-            self.ffxml = merge_xml(self.ffxml_list, f"{self.label}.xml")
+            # what the trainers use now, which may have come from a restart_xml
+            self.ffxml = merge_xml([trainer1.ffxml, trainer2.ffxml], f"{self.label}.xml")
         else:
             # not merged as well: that would overwrite a restart file of this name
             print(f"Restarting training from {restart_xml}...")

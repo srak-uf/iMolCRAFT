@@ -76,6 +76,8 @@ moves the minor number.
   the groups of equivalent atoms of the run. They were found again from the
   trained charges, so two groups of one atom type whose charges had come within
   0.001 e became one and stayed so for the rest of the run.
+- A new `SumTrainer` merges the XML files its trainers use now, not those they
+  were first created from; the atoms can differ after a `restart_xml`.
 - Virtual-site weights are no longer exchanged between molecules when the
   force field is written back to XML. DMFF kept them in the order in which the
   molecules first appear in the box, iMolCRAFT writes them in the order of the

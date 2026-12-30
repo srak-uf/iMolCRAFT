@@ -1309,7 +1309,6 @@ def test_only_the_thermodynamic_half_of_a_sum_resamples(sum_trainer_env):
         ThermodynamicTrainer._retry_invalid_loss, thermo
     )
     thermo._epoch = 7
-    thermo.ffxml = "xmlfiles/epoch_x-7.xml"
     thermo.nan_resample_retries = 1
     thermo.sampling_params = [{}, {}]
     thermo.resample = [False, False]
@@ -1321,6 +1320,7 @@ def test_only_the_thermodynamic_half_of_a_sum_resamples(sum_trainer_env):
         plain, thermo,
         opt_fftypes=["NonbondedForce/charge"], weight=[1.0, 1.0], lr=0.01, clip=0.1,
     )
+    thermo.ffxml = "xmlfiles/epoch_x-7.xml"
     joint.setup()
     for sub in (plain, thermo):
         sub.get_loss_gradients = (
@@ -2790,3 +2790,36 @@ def test_a_new_sum_takes_the_groups_of_its_trainers(sum_trainer_env, tmp_path):
     # and does not share them
     joint.rescharges[0]["hc"].clear()
     assert len(first.rescharges[0]["hc"]) == 2
+
+
+def test_a_new_sum_takes_the_atoms_its_trainers_have_now(thermo_trainer_env):
+    """One of them went on from a force field that adds virtual sites"""
+    from imolcraft.trainer.base import SumTrainer
+
+    first = thermo_trainer_env([_sampling_block()], label="v", restart_xml=VSITE_FFXML)
+    second = thermo_trainer_env([_sampling_block()], label="n")
+    assert _charge(first).size > _charge(second).size
+    joint = SumTrainer(first, second, opt_fftypes=["NonbondedForce/charge"])
+    np.testing.assert_allclose(
+        _joint_xml(joint)["NonbondedForce"]["charge"], _charge(joint), atol=1e-7)
+
+
+def test_a_restart_evaluates_the_charges_the_md_reads(thermo_trainer_env):
+    """Also when atoms of one group do not have the same charge yet"""
+    from imolcraft.trainer import ThermodynamicTrainer
+    from imolcraft.trainer.dmff_utils import update_ffinfo_from_params
+
+    trainer = thermo_trainer_env([_sampling_block()])
+    group = next(g["index"] for residue in trainer.rescharges for atoms in residue.values()
+                 for g in atoms.values() if len(g["index"]) > 1)
+    charge = trainer.ffparams["NonbondedForce"]["charge"]
+    trainer.ffparams["NonbondedForce"]["charge"] = charge.at[group[0]].add(5e-4)
+    update_ffinfo_from_params(trainer.ff, trainer.ffparams)
+    trainer.opt_state = None
+    trainer.write_checkpoint(1)
+    restored = ThermodynamicTrainer.from_checkpoint(
+        "train_state_engine.pkl", loss_fn=lambda *args: 0.0, setup=False)
+    read = [float(atom["charge"]) for residue in restored.ff.ffinfo["Residues"]
+            for atom in residue["particles"]]
+    np.testing.assert_allclose(_charge(restored), read, atol=1e-7)
+    np.testing.assert_allclose(_charge(restored), _charge(trainer), atol=1e-7)

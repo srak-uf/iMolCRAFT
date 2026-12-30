@@ -1483,11 +1483,10 @@ class ThermodynamicTrainer(BaseTrainer):
                 for residue in trainer.ff.ffinfo["Residues"]
                 for atom in residue["particles"]
             ]
+            # each atom keeps the charge of the file, which is what the MD reads
+            trainer.ffparams["NonbondedForce"]["charge"] = jnp.array(charges, dtype=float)
             trainer.rescharges = update_rescharges_from_params(
-                dump_dict["rescharges"], {"NonbondedForce": {"charge": charges}}
-            )
-            trainer.ffparams = get_chgparams_from_rescharges(
-                trainer.ffparams, trainer.rescharges
+                dump_dict["rescharges"], trainer.ffparams
             )
 
         # the MD is restored from the recorded recipe rather than re-derived
