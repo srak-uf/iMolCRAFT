@@ -1,0 +1,176 @@
+#!/usr/bin/env python
+"""
+The external programs iMolCRAFT starts as shell commands.
+
+Gaussian, antechamber, parmchk2, packmol and Psi4 are run through
+:func:`run_shell`, so that a program that is not installed and a run that
+failed are reported where they happen, with the command, instead of surfacing
+later as an output file that is missing or cannot be read.
+
+``python -m imolcraft.external`` lists the programs and where each one was
+found, which answers whether an environment is complete before a long run
+finds out.
+"""
+import argparse
+import os
+import shlex
+import shutil
+import subprocess
+
+_CONDA = (
+    "It comes with the conda environment of env.yml / env_cuda.yml: activate "
+    "imc_cpu or imc_cuda."
+)
+
+#: The programs, what each is needed for and where it comes from.
+PROGRAMS = {
+    "antechamber": ("GAFF atom types and AM1-BCC / RESP charges", _CONDA),
+    "parmchk2": ("the GAFF parameters antechamber leaves out", _CONDA),
+    "packmol": ("packing a liquid box", _CONDA),
+    "psi4": ("geometry optimization with software: psi4", _CONDA),
+    "gmx": ("MD sampling with software: gromacs", _CONDA),
+    "g16": (
+        "software: g16 and the QM dihedral / distance scans",
+        "Gaussian 16 is not part of the conda environment: load its module "
+        "or source its profile so that g16 is on PATH.",
+    ),
+}
+
+#: Environment variable naming the GROMACS executable, as GMXCalculator reads
+#: it (``GMX_ENV["gmx_bin"]``); repeated here to keep this module free of the
+#: scientific stack.
+GMX_BIN_ENV = "IMOLCRAFT_GMX_BIN"
+
+#: Lines of a failed program's output quoted in the error.
+_OUTPUT_TAIL = 20
+
+
+def _kill_tree(process):
+    """Kill the shell of a command together with the program it started."""
+    # imported here: only an interrupted run needs it
+    import psutil
+
+    try:
+        shell = psutil.Process(process.pid)
+        tree = [shell, *shell.children(recursive=True)]
+    except psutil.NoSuchProcess:
+        return
+    for member in tree:
+        try:
+            member.kill()
+        except psutil.NoSuchProcess:
+            pass
+
+
+def run_shell(cmd, check=True, echo=False, output=None):
+    """
+    Run the shell command of an external program to its end.
+
+    Parameters
+    ----------
+    cmd : str
+        The command, starting with the name of the program. It goes through
+        the shell, so redirections work.
+    check : bool, optional
+        Whether a non-zero exit code is an error. Default True. False is for
+        the caller that judges the run by what it left behind.
+    echo : bool, optional
+        Whether to print the output while the program runs, for one whose
+        progress is worth watching. Default False.
+    output : str, optional
+        File the command writes, for the caller that judges the run by it. One
+        left by an earlier run is removed before the program starts, so that
+        it is not taken for the result of this one.
+
+    Returns
+    -------
+    str
+        What the program printed, standard error included.
+
+    Raises
+    ------
+    FileNotFoundError
+        The program is not on PATH. Checked before anything is started, so
+        that the shell does not leave an empty output file behind.
+    RuntimeError
+        The program ended with a non-zero exit code and ``check`` is True.
+
+    Notes
+    -----
+    A run that is interrupted, with the stop button of a notebook for
+    instance, kills the program: left running, it would go on writing files
+    the next run writes as well.
+    """
+    program = shlex.split(cmd)[0]
+    if shutil.which(program) is None:
+        purpose, source = PROGRAMS.get(program, ("", ""))
+        needed = f", needed for {purpose}" if purpose else ""
+        raise FileNotFoundError(
+            f"{program} not found on PATH{needed}. {source}".rstrip()
+        )
+    if output is not None and os.path.exists(output):
+        os.remove(output)
+    lines = []
+    with subprocess.Popen(
+        cmd,
+        shell=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        errors="replace",
+    ) as process:
+        try:
+            for line in process.stdout:
+                if echo:
+                    print(line, end="", flush=True)
+                lines.append(line)
+            process.wait()
+        except BaseException:
+            _kill_tree(process)
+            raise
+    if check and process.returncode != 0:
+        tail = "".join(lines[-_OUTPUT_TAIL:]).rstrip()
+        raise RuntimeError(
+            f"{program} failed with exit code {process.returncode}: {cmd}"
+            + (f"\n{tail}" if tail else "")
+        )
+    return "".join(lines)
+
+
+def main(argv=None):
+    """
+    Command line: ``python -m imolcraft.external``.
+
+    Prints one line per program with the path it was found at, or what it is
+    needed for and where to get it when it is missing. GROMACS is looked up
+    under the name ``$IMOLCRAFT_GMX_BIN`` gives, as the calculator does.
+
+    Parameters
+    ----------
+    argv : sequence of str, optional
+        Arguments; ``sys.argv[1:]`` when omitted.
+
+    Returns
+    -------
+    int
+        0, whatever is missing: no workflow needs every program.
+    """
+    argparse.ArgumentParser(
+        prog="python -m imolcraft.external",
+        description="List the external programs iMolCRAFT starts and where "
+                    "each one was found.",
+    ).parse_args(argv)
+
+    for program, (purpose, source) in PROGRAMS.items():
+        if program == "gmx":
+            program = os.environ.get(GMX_BIN_ENV) or program
+        path = shutil.which(program)
+        if path is None:
+            print(f"{program:<12} not found: needed for {purpose}. {source}")
+        else:
+            print(f"{program:<12} {path}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

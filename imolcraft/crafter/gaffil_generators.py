@@ -1,5 +1,4 @@
 import shutil
-import subprocess
 from inspect import signature
 from io import StringIO
 from typing import Any, Dict, List, Optional
@@ -10,6 +9,7 @@ from openff.toolkit.topology import Molecule
 from openff.units import unit
 from openmmforcefields.generators import GAFFTemplateGenerator
 
+from ..external import run_shell
 from ..io.mol2 import read_mol2, write_mol2
 
 #: Default GAFF atom types assigned to the FSA anion.
@@ -135,7 +135,7 @@ class GAFFilTemplateGenerator(GAFFTemplateGenerator):
             f"antechamber -i {mol2file} -fi mol2 -o {mol2file}.gaff "
             f"-fo mol2 -at {atom_type} -c dc -dr no"
         )
-        _ = subprocess.getoutput(cmd)
+        run_shell(cmd)
 
         gaffmol2 = read_mol2(f"{mol2file}.gaff")
         chgmol2 = read_mol2(f"{mol2file}")
@@ -172,5 +172,5 @@ class GAFFilTemplateGenerator(GAFFTemplateGenerator):
             f"parmchk2 -i {mol2file} -f mol2 -p gaff.dat -o {frcmod_filename} "
             f"-s {self._gaff_major_version} -a Y"
         )
-        _ = subprocess.getoutput(cmd)
+        run_shell(cmd)
         return frcmod_filename

@@ -40,4 +40,6 @@ Tests are grouped by directory under `tests/` and tagged with pytest markers: `g
 
 ## Troubleshooting/issues
 
+`python -m imolcraft.external` lists the external programs iMolCRAFT starts (antechamber, parmchk2, packmol, psi4, gmx and g16) with the path each one was found at. Gaussian 16 is the only one the conda environment does not provide. A program that is missing when a run needs it is reported by name before anything is started, and a run of Gaussian, antechamber, parmchk2 or psi4 that exits with an error stops with its command and the end of what it printed. There are two exceptions: antechamber is retried when it fails to write the RESP charges, and packmol goes on with a warning when it wrote a box that does not meet its distance tolerance.
+
 Contact us at [issues](https://github.com/srak-uf/iMolCRAFT/issues) or by [email](<mailto:sasaki.r.1788@m.isct.ac.jp>) when you have trouble.
