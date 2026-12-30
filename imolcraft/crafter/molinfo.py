@@ -403,11 +403,16 @@ def _check_structure(structure):
     # a key the pair does not read may hold anything, as before
     cell = structure.get("cell_A")
     if "cell_A" in reads and cell is not None:
-        # a box that is only written into the input of packmol may hold a
-        # number in quotes, which is written as the number is
+        # a length that is only written into the input of packmol may be a
+        # number in quotes, which is written as the number is; one the
+        # numbers of molecules are derived from enters their arithmetic.
+        # The angles go to ASE alone, which reads a number in quotes
         sides = []
         if isinstance(cell, (list, tuple)):
-            sides = [_number(x, text=not derived) for x in cell]
+            sides = [
+                _number(x, text=not derived or index >= 3)
+                for index, x in enumerate(cell)
+            ]
         # ASE, which sets the cell of the box, reads six numbers as three
         # lengths and three angles; packmol is given the lengths alone
         if len(sides) not in (3, 6) or None in sides or min(sides[:3]) <= 0:

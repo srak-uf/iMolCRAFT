@@ -75,7 +75,7 @@ fixes and backwards-compatible additions moves the patch number.
   and, with `software: psi4`, in `geoopt`; the warning names the key that was
   probably meant. `device`, `md_log` or `md_logfile` in a `sampling` section
   (the trainer takes them as arguments) are reported the same way. These are
-  `UserWarning`s: every file that was read before is still read.
+  `UserWarning`s: no file is refused for a key nothing reads.
 - **`Crafter` checks its settings when the YAML file is read**, before any QM
   runs. A value the step that reads it cannot work with raises a `ValueError`
   that names the key and the values it takes: an unknown `geoopt.software`,

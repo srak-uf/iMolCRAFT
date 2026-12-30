@@ -4,8 +4,8 @@ The settings of the Crafter are checked when the YAML file is read
 A value its step can never work with used to surface after the QM
 calculations of prep(): the charge settings once the geometries were
 optimized, the force field and the structure in build(). It is refused now. A
-setting prep() or build() could work with is still read, with a warning where
-it will probably not do what was meant.
+setting that works, but probably not as it was meant, is read with a warning.
+The changelog lists the kinds of file that ran before and are refused.
 """
 import copy
 import datetime
@@ -598,9 +598,13 @@ def test_a_box_written_in_quotes_is_packed(tmp_path, cell):
     ({"fixed_property": "density", "priority_property": "cell"}, (27, 54)),
     ({"fixed_property": "nmols", "priority_property": "cell"}, (1, 2)),
 ])
-def test_a_box_of_three_lengths_and_three_right_angles_is_packed(tmp_path, pair, numbers):
-    """ASE, which sets the cell of the box, reads six numbers as lengths and angles"""
-    edits = _edit_structure(cell_A=[20, 20, 20, 90, 90, 90], **pair)
+@pytest.mark.parametrize("angles", [[90, 90, 90], ["90", "90.0", 90]])
+def test_a_box_of_three_lengths_and_three_right_angles_is_packed(
+    tmp_path, pair, numbers, angles
+):
+    """ASE, which sets the cell of the box, reads six numbers as lengths and
+    angles, and an angle in quotes as its number, whatever the pair"""
+    edits = _edit_structure(cell_A=[20, 20, 20, *angles], **pair)
     packed, lengths = _box(_load(tmp_path, LIQUID, edits))
     assert packed == numbers
     if pair.get("fixed_property") != "density":
