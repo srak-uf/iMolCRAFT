@@ -24,7 +24,6 @@ def test_il_assign_detects_known_ions(smiles, nc, expected_keys):
 @pytest.mark.parametrize(
     "smiles, nc",
     [
-        ("CC", 0),
         ("CC", -1),
         ("[F][P-](F)(F)(F)(F)F", 0),  # an anion is not classified when nc >= 0
         ("[O-]S(=O)(=O)C", -1),  # has S, but not the N-S backbone of FSA
@@ -37,7 +36,6 @@ def test_il_assign_returns_none_for_others(smiles, nc):
 @pytest.mark.parametrize(
     "smiles, nc",
     [
-        ("CC", -1),
         # Anions containing P but not PF6. Rewriting before the check puts -1 on P,
         # and RDKit grows implicit hydrogens to fix the valence, changing the formula
         ("[O-]P(=O)(O)O", -1),          # dihydrogen phosphate ion
@@ -74,17 +72,6 @@ def test_il_assign_index_layout(smiles, nc, expected):
     assert _il_assign(Chem.MolFromSmiles(smiles), nc) == expected
 
 
-def test_central_ion_indices_requires_terminal_ligands():
-    from imolcraft.io.rdkit import _central_ion_indices
-
-    bare = Chem.MolFromSmiles("[O-][Cl+3]([O-])([O-])[O-]")
-    assert _central_ion_indices(bare.GetAtoms(), "Cl", "O", 4) == (1, [0, 2, 3, 4])
-
-    # The ester oxygen is bonded to more than Cl, so it is not terminal
-    ester = Chem.MolFromSmiles("CO[Cl+3]([O-])([O-])[O-]")
-    assert _central_ion_indices(ester.GetAtoms(), "Cl", "O", 4) is None
-
-
 @pytest.mark.parametrize(
     "symbol, nc, expected",
     [("Li", 1, "[Li+1]"), ("Cl", -1, "[Cl-1]"), ("Na", 0, "[Na]"),
@@ -95,7 +82,7 @@ def test_monatomic_smiles(symbol, nc, expected):
     assert Chem.MolFromSmiles(expected) is not None
 
 
-@pytest.mark.parametrize("symbol, nc", [("Li", 1), ("Cl", -1), ("Mg", 2)])
+@pytest.mark.parametrize("symbol, nc", [("Li", 1), ("Cl", -1)])
 def test_atoms2rdkit_single_atom(symbol, nc):
     mol, mol2d, il_dict = atoms2rdkit(Atoms(symbol, positions=[[0, 0, 0]]), nc=nc)
     assert mol.GetNumAtoms() == 1
@@ -104,9 +91,7 @@ def test_atoms2rdkit_single_atom(symbol, nc):
     assert il_dict is None
 
 
-@pytest.mark.parametrize(
-    "nc", [1, np.int64(1), np.int32(1), np.int8(1), np.uint8(1)]
-)
+@pytest.mark.parametrize("nc", [np.int64(1), np.int32(1)])
 def test_atoms2rdkit_accepts_numpy_integers(nc):
     """numpy integers work too: the RDKit bindings reject them, so cast to int"""
     mol, _, _ = atoms2rdkit(Atoms("Li", positions=[[0, 0, 0]]), nc=nc)

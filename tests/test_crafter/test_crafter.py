@@ -91,11 +91,13 @@ class TestCrafter_crystal:
                     "craft_params.yml"
                 )
             )
+            # The level of theory of the yaml only makes Psi4 slower
+            self.crafter.params_geoopt.update(method="hf", basis="6-31g")
             self.crafter.prep(do_opt=True, do_charge=True)
             assert len(self.crafter.mol_info["MOL_0"]["partial_charges"]) == 5
             MOL0_charges = self.crafter.mol_info["MOL_0"]["partial_charges"]
             assert np.isclose(np.sum(MOL0_charges), -0.8)
-            assert np.isclose(MOL0_charges[0], 0.1108411888503414, atol=1e-4)
+            assert np.isclose(MOL0_charges[0], 0.11043248565777526, atol=1e-4)
             assert np.isclose(MOL0_charges[1], MOL0_charges[2], atol=1e-4)
             assert np.isclose(MOL0_charges[1], MOL0_charges[3], atol=1e-4)
             assert np.isclose(MOL0_charges[1], MOL0_charges[4], atol=1e-4)

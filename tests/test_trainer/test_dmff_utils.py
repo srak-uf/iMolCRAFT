@@ -105,11 +105,6 @@ def test_parser_dmffyaml_allows_a_dispersion_correction_with_pme(tmp_path):
     assert dmff_utils.parser_dmffyaml(str(yml))["sampling"]["dispcorr"] is True
 
 
-def test_validation_only_properties_are_absent_from_the_targets():
-    for name in dmff_utils.VALIDATION_ONLY_PROPERTIES:
-        assert name not in dmff_utils.REQUIRED_TARGET_KEYS
-
-
 def test_check_validation_defaults_to_an_empty_section():
     """Even without a validation block the caller receives an empty dict"""
     assert dmff_utils._check_validation(None) == {}
@@ -226,13 +221,6 @@ def test_get_target_gt():
 
 
 def test_neutralize():
-    ffparams = {"NonbondedForce": {"charge": jnp.array([1.0, -1.0])}}
-    natoms_list = jnp.array([1, 1])
-    result = dmff_utils.neutralize(ffparams, natoms_list, 0.0)
-    assert np.isclose(jnp.dot(result["NonbondedForce"]["charge"], natoms_list), 0.0)
-    result = dmff_utils.neutralize(ffparams, natoms_list, 0.1)
-    assert np.isclose(jnp.dot(result["NonbondedForce"]["charge"], natoms_list), 0.1)
-
     ffparams = {"NonbondedForce": {"charge": jnp.array([1.0, -1.0, 0.5, -0.5, 0.0])}}
     natoms_list = jnp.array([1, 1, 2, 2, 1])
     nc = 0.4

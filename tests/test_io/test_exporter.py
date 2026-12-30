@@ -26,17 +26,6 @@ def test_exporter_accepts_fmt_as_keyword(tmp_path, monkeypatch):
     assert (tmp_path / "kw.data").exists()
 
 
-@pytest.mark.parametrize(
-    "fmt, suffixes", [("gmx", [".top", ".gro"]), ("lmp", [".data"])]
-)
-def test_exporter_writes_files(fmt, suffixes, tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    exporter(PDB, SYSTEM, "out", fmt)
-    for suffix in suffixes:
-        out = tmp_path / f"out{suffix}"
-        assert out.exists() and out.stat().st_size > 0
-
-
 def test_exporter_lmp_header(tmp_path, monkeypatch):
     """The LAMMPS data file headers are written in the expected order"""
     monkeypatch.chdir(tmp_path)

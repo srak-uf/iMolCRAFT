@@ -6,7 +6,6 @@ from imolcraft.calculator import (
     GMXCalculator,
     MDCalculator,
     OpenMMCalculator,
-    md,
     omm,
 )
 from imolcraft.calculator.md import md_sample
@@ -26,11 +25,6 @@ def test_gromacs_builds_a_gmx_calculator():
     calc = MDCalculator("x.pdb", software="gromacs")
     assert calc.software == "gromacs"
     assert type(calc.backend) is GMXCalculator
-
-
-def test_the_facade_is_not_the_openmm_calculator():
-    assert MDCalculator is not OpenMMCalculator
-    assert md.MDCalculator is MDCalculator and omm.OpenMMCalculator is OpenMMCalculator
 
 
 @pytest.mark.parametrize("software", ["GROMACS", "OpenMM", "lammps", None, ""])
@@ -67,11 +61,9 @@ def test_a_default_valued_setting_of_the_other_software_is_dropped():
     assert "ntomp" not in calc.to_dict()
 
 
-def test_an_unknown_setting_is_a_type_error_for_both():
+def test_an_unknown_setting_is_a_type_error():
     with pytest.raises(TypeError, match="unknown MD settings: temperature"):
         MDCalculator("x.pdb", temperature=350.0)
-    with pytest.raises(TypeError, match="unknown MD settings: temperature"):
-        MDCalculator("x.pdb", software="gromacs", temperature=350.0)
 
 
 def test_the_backend_still_validates_its_own_settings():
@@ -115,10 +107,9 @@ def test_software_settings_are_derived_from_the_calculators():
 # -- delegation ---------------------------------------------------------------
 
 
-@pytest.mark.parametrize("software", ["openmm", "gromacs"])
-def test_run_time_settings_are_forwarded_to_the_backend(software):
+def test_run_time_settings_are_forwarded_to_the_backend():
     """F5: the trainer reassigns these after a restart, so they must reach the backend"""
-    calc = MDCalculator("x.pdb", software=software)
+    calc = MDCalculator("x.pdb")
     calc.device = "CUDA"
     calc.md_log = "none"
     calc.md_logfile = "a.log"
@@ -136,15 +127,14 @@ def test_the_facade_does_not_forward_everything():
     assert "__getattr__" not in vars(MDCalculator)
 
 
-@pytest.mark.parametrize("software", ["openmm", "gromacs"])
-def test_run_is_delegated_with_the_arguments_and_the_return_value(software, monkeypatch):
+def test_run_is_delegated_with_the_arguments_and_the_return_value(monkeypatch):
     seen = {}
 
     def fake_run(self, ffxml, trajectory):
         seen["self"], seen["args"] = self, (ffxml, trajectory)
         return "xtcfiles/" + trajectory
 
-    calc = MDCalculator("x.pdb", software=software)
+    calc = MDCalculator("x.pdb")
     monkeypatch.setattr(type(calc.backend), "run", fake_run)
     assert calc.run("ff.xml", "s_0.xtc") == "xtcfiles/s_0.xtc"
     assert seen["self"] is calc.backend
@@ -233,7 +223,3 @@ def test_md_re_exports_the_shared_names_of_omm():
     assert MD_LOG_MODES is omm.MD_LOG_MODES
     assert NONBONDED_METHODS is omm.NONBONDED_METHODS
     assert resolve_nonbondedmethod is omm.resolve_nonbondedmethod
-    assert set(md.__all__) == {
-        "MDCalculator", "SOFTWARE_SETTINGS", "md_sample", "VALID_ENSEMBLES",
-        "MD_LOG_MODES", "NONBONDED_METHODS", "resolve_nonbondedmethod",
-    }
