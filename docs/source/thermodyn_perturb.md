@@ -888,15 +888,16 @@ whose force field could not be read back when it was written.
 
 A file is replaced in this way only in the plain case: it is an existing
 regular file of your own that you may write to, with no hard link, no access
-control list and no setuid, setgid or sticky bit, in a directory that allows
-creating files and gives a new file the same group and no access control list.
+control list, no extended attribute of your own (`user.*`) and no setuid,
+setgid or sticky bit, in a directory that allows creating files and gives a new
+file the same group and no access control list.
 Anything else is written in place as before, so a failure during that write
 can still leave it truncated:
 
 - the first checkpoint of a run, when there is no file yet;
 - a checkpoint file that is a symbolic link, has a hard link, is not your own,
-  carries an access control list or one of those bits, or may not be written
-  to;
+  carries an access control list, such an attribute or one of those bits, or
+  may not be written to;
 - one in a directory that does not allow creating files, or in which a new
   file comes out in another group or with an access control list (a default
   one set on the directory);
@@ -904,8 +905,9 @@ can still leave it truncated:
   say).
 
 A file that is replaced keeps its permission bits. It is a new file otherwise:
-other extended attributes of the old file are not carried over, and there has
-to be room for both files while the new one is written. The temporary file has
+the extended attributes the system keeps (`security.*`, `trusted.*`) are those
+of a new file, and there has to be room for both files while the new one is
+written. The temporary file has
 a name no other file has, so nothing that is already there is touched. A run
 that is killed outright while it writes (SIGKILL, a SIGTERM that nothing
 handles, such as a batch system sends at the time limit, or a power cut) can

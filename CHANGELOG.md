@@ -23,15 +23,17 @@ fixes and backwards-compatible additions moves the patch number.
   files can be replaced, a failure while they are written leaves its
   previous checkpoint instead of a truncated pickle. A file is replaced only
   in the plain case: an existing regular file of the user's own that may be
-  written to, with no hard link, no access control list and no setuid,
-  setgid or sticky bit, in a directory that allows creating files and gives
-  a new file the same group and no access control list. Everything else is
+  written to, with no hard link, no access control list, no extended
+  attribute of the user's (`user.*`) and no setuid, setgid or sticky bit, in
+  a directory that allows creating files and gives a new file the same group
+  and no access control list. Everything else is
   written in place as before, so a failure during that write can still
   leave it truncated; that includes the first checkpoint of a run, when
   there is no file yet, and a file for which no temporary file can be made.
   A file that is replaced keeps its permission bits; it is a new file
-  otherwise, without the other extended attributes of the old one, and the
-  directory needs room for both while it is written. The temporary file is
+  otherwise, with the extended attributes the system gives a new file
+  (`security.*`, `trusted.*`), and the directory needs room for both while
+  it is written. The temporary file is
   `<name>.<random>.tmp` next to the file; a run that is killed outright
   while it writes can leave it behind, and it is safe to delete.
   The two renames follow one another, the pickle first, and a run that dies

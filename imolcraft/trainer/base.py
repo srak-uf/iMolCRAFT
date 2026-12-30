@@ -41,17 +41,23 @@ DEFAULT_PARAM_FLOORS = {
 }
 
 
-def _has_acl(path: str) -> bool:
+def _has_attributes_of_its_own(path: str) -> bool:
     """
-    Whether a file carries a POSIX access control list: one of its own,
-    which a new file in its place would not have, or one the directory
-    handed down to it. Linux lists it among the extended attributes; where
-    they cannot be listed, none is taken to be there.
+    Whether a file carries extended attributes a new file in its place would
+    not have, or would have and it does not: a POSIX access control list, of
+    its own or handed down by the directory, and the attributes a user sets
+    (``user.*``). Those the system keeps (``security.*``, ``trusted.*``) are
+    not looked at: a new file gets its own. Where the attributes cannot be
+    listed, none is taken to be there.
     """
     try:
-        return "system.posix_acl_access" in os.listxattr(path, follow_symlinks=False)
+        names = os.listxattr(path, follow_symlinks=False)
     except (AttributeError, OSError):
         return False
+    return any(
+        name == "system.posix_acl_access" or name.startswith("user.")
+        for name in names
+    )
 
 
 def _replaceable(path: str) -> bool:
@@ -61,14 +67,16 @@ def _replaceable(path: str) -> bool:
     what writing into ``path`` gives.
 
     That is an existing regular file of the user's own that may be written
-    to, with no second name, no access control list and no setuid, setgid or
-    sticky bit, in a directory that allows creating a file. A symbolic link,
-    a file with a hard link, somebody else's file, one with an access
-    control list or one of those bits, one that may not be written to and
+    to, with no second name, no access control list, no extended attribute
+    of the user's (``user.*``) and no setuid, setgid or sticky bit, in a
+    directory that allows creating a file. A symbolic link, a file with a
+    hard link, somebody else's file, one with an access control list, such
+    an attribute or one of those bits, one that may not be written to and
     any file in a directory that does not allow creating one are not: a new
     file in their place would cut the link, change the owner, drop the list
-    (and hand its mask to the group, which is what the mode shows of it),
-    keep the bits a write clears, or succeed where the write is refused.
+    (and hand its mask to the group, which is what the mode shows of it) or
+    the attribute, keep the bits a write clears, or succeed where the write
+    is refused.
 
     Nor is a name nothing has yet. There is no earlier file to keep then,
     and a plain write decides the mode of the new one by itself.
@@ -88,7 +96,7 @@ def _replaceable(path: str) -> bool:
         and found.st_nlink == 1
         and found.st_uid == os.geteuid()
         and os.access(path, os.W_OK)
-        and not _has_acl(path)
+        and not _has_attributes_of_its_own(path)
     )
 
 
@@ -117,7 +125,8 @@ def _temporary_for(path: str) -> Optional[str]:
     try:
         os.fchmod(fd, 0o600)
         usable = (
-            os.fstat(fd).st_gid == os.lstat(path).st_gid and not _has_acl(temp)
+            os.fstat(fd).st_gid == os.lstat(path).st_gid
+            and not _has_attributes_of_its_own(temp)
         )
     except OSError:
         pass
@@ -150,9 +159,9 @@ def _replacing(*paths: str):
 
     A temporary file is for its owner alone while it is written and takes
     the permission bits of the file it replaces just before the renames. It
-    is a new file all the same: other extended attributes of the old file
-    are not carried over, and the directory holds both files until the
-    rename. Its name, ``<name>.<random>.tmp``, is nobody else's, so nothing
+    is a new file all the same: the extended attributes the system keeps
+    (``security.*``, ``trusted.*``) are those of a new file, and the
+    directory holds both files until the rename. Its name, ``<name>.<random>.tmp``, is nobody else's, so nothing
     that is there already is touched. For the same reason nothing clears
     away the temporary file of a run that was killed outright while it
     wrote (SIGKILL, a SIGTERM nothing handles, a power cut) and never got

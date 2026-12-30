@@ -1108,6 +1108,26 @@ def test_a_checkpoint_with_an_access_control_list_keeps_it(make_trainer):
     assert _temporary_files() == []
 
 
+def test_a_checkpoint_with_an_attribute_of_the_users_keeps_it(make_trainer):
+    """A new file in its place would come without the note somebody put on it"""
+    trainer = make_trainer("dihedral")
+    state = "train_state_run.pkl"
+    trainer.write_checkpoint(1)
+    try:
+        os.setxattr(state, "user.note", b"the run of the paper")
+    except OSError:
+        pytest.skip("no extended attributes of the user here")
+    assert not _replaceable(state)
+    before = _inode(state)
+
+    trainer._epoch = 5
+    trainer.write_checkpoint(1)
+    assert os.getxattr(state, "user.note") == b"the run of the paper"
+    assert _inode(state) == before
+    assert _load(state)["epoch"] == 5
+    assert _temporary_files() == []
+
+
 def test_a_directory_that_hands_down_an_access_control_list_gets_a_plain_write(
     make_trainer, tmp_path
 ):
