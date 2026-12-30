@@ -5,6 +5,7 @@ import os
 import numpy as np
 import pytest
 from ase import Atoms
+from ase.build import molecule
 from rdkit import Chem
 
 from imolcraft.calculator.dihedral import (
@@ -334,6 +335,28 @@ def test_do_ffscan_normalises_a_bare_index(dihed_idx, tmp_path, monkeypatch):
     calc.do_ffscan("unused.xml", dihed_idx=dihed_idx, ini_geom="FF")
 
     assert calls == [calc.scan_list[0]]
+
+
+@pytest.mark.parametrize("angles", ["QM", None])
+def test_do_ffscan_takes_the_angles_of_each_dihedral(angles, tmp_path, monkeypatch):
+    """A QM scan starts at the angle of the input geometry, so the grids differ"""
+    from imolcraft.calculator import DihedralCalculator
+    from imolcraft.calculator import dihedral as dihedral_module
+
+    calc = DihedralCalculator(molecule("CH3CH2OH"), "t", directory=str(tmp_path))
+    grids = [[-10.0, 0.0, 10.0], [-14.0, -4.0, 6.0]]
+    for scan, grid in zip(calc.qm_scan, grids, strict=True):
+        scan["angle_deg"] = grid
+    calls = []
+
+    def fake_scan(ffxml, angles, dihed_atidx, **kwargs):
+        calls.append(angles)
+        return (), (), ()
+
+    monkeypatch.setattr(dihedral_module, "scan_ff_dihedral", fake_scan)
+    calc.do_ffscan("unused.xml", angles=angles, ini_geom="FF")
+
+    assert calls == grids
 
 
 def test_resolve_angles_uses_the_default_grid(tmp_path):
