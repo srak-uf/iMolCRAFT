@@ -1,6 +1,5 @@
 import copy
 import os
-import subprocess
 import tempfile
 
 import networkx as nx
@@ -21,6 +20,7 @@ from openmm.unit import (
 )
 from rdkit import Chem
 
+from imolcraft.external import run_shell
 from imolcraft.io.rdkit import atoms2rdkit
 
 #: Default Gaussian settings of a relaxed dihedral scan.
@@ -188,7 +188,7 @@ class DihedralCalculator:
             comfile = os.path.join(self.directory, f"{label}.com")
             logfile = os.path.join(self.directory, f"{label}.log")
             cmd = f"g16 < {comfile}  > {logfile}"
-            output = subprocess.getoutput(cmd)
+            output = run_shell(cmd)
             print(f"g16dihedral -- {g16.label}")
             print(cmd)
             print(output)

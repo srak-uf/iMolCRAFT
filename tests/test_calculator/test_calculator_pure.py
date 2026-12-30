@@ -139,7 +139,7 @@ def test_am1bcc_declares_pdb_input_format(tmp_path, monkeypatch):
 
     captured = {}
 
-    def fake_getoutput(cmd):
+    def fake_run_shell(cmd):
         captured["cmd"] = cmd
         # Write a minimal mol2 instead of running antechamber
         out = cmd.split("-o ")[1].split()[0]
@@ -149,7 +149,7 @@ def test_am1bcc_declares_pdb_input_format(tmp_path, monkeypatch):
                 f.write(f"{i+1} C 0.0 0.0 0.0 C 1 MOL -0.125\n")
         return ""
 
-    monkeypatch.setattr(charge_module.subprocess, "getoutput", fake_getoutput)
+    monkeypatch.setattr(charge_module, "run_shell", fake_run_shell)
     calc.get_partialcharges()
 
     assert " -fi pdb " in captured["cmd"]
@@ -415,3 +415,113 @@ def test_psi4_uses_every_core_where_affinity_is_unknown(monkeypatch):
     monkeypatch.setattr(psi4geoopt.multiprocessing, "cpu_count", lambda: 11)
     monkeypatch.delattr(psi4geoopt.os, "sched_getaffinity", raising=False)
     assert Psi4GeoOptimizer(ETHANE.copy(), "hf", "6-31g").threads == 8
+
+
+def _fake_program(directory, name, body):
+    """An executable shell script called ``name`` in ``directory``"""
+    path = directory / name
+    path.write_text(f"#!/bin/sh\n{body}\n")
+    path.chmod(0o755)
+
+
+@pytest.fixture
+def bin_dir(tmp_path, monkeypatch):
+    """The only directory on PATH, to be filled with fake programs"""
+    directory = tmp_path / "bin"
+    directory.mkdir()
+    monkeypatch.setenv("PATH", str(directory))
+    return directory
+
+
+def _distance_calculator(tmp_path):
+    from imolcraft.calculator import DistanceCalculator
+
+    return DistanceCalculator(
+        ETHANE, 0, label="t", scan_idx=[[0, 1]], scan_ranges=[[1.06, 1.07]],
+        directory=str(tmp_path),
+    )
+
+
+def _resp_calculator(tmp_path):
+    from imolcraft.calculator import ChargeCalculator
+
+    return ChargeCalculator(ETHANE, "resp", 0, "t", directory=str(tmp_path))
+
+
+#: Each driver of Gaussian, as a function of tmp_path starting its QM run.
+G16_RUNS = {
+    "dihedral": lambda tmp_path: _dihedral_calculator(tmp_path).do_qmscan(),
+    "distance": lambda tmp_path: _distance_calculator(tmp_path).do_qmscan(),
+    "resp": lambda tmp_path: _resp_calculator(tmp_path).get_partialcharges(),
+}
+
+
+@pytest.mark.parametrize("run", G16_RUNS.values(), ids=G16_RUNS.keys())
+def test_a_failed_gaussian_run_stops_the_qm_driver(run, tmp_path, bin_dir):
+    """It used to go on and trip over the unfinished log, or return None for a scan"""
+    _fake_program(bin_dir, "g16", 'echo " Error termination"; exit 1')
+    with pytest.raises(RuntimeError, match=r"g16 failed with exit code 1: g16 < .*\.com"):
+        run(tmp_path)
+
+
+@pytest.mark.parametrize("run", G16_RUNS.values(), ids=G16_RUNS.keys())
+def test_a_missing_gaussian_is_reported_before_the_run(run, tmp_path, bin_dir):
+    with pytest.raises(FileNotFoundError, match="g16 not found on PATH"):
+        run(tmp_path)
+
+
+def test_resp_retries_antechamber_until_it_writes_the_mol2(tmp_path, bin_dir):
+    """A failed attempt is not an error as long as a later one succeeds"""
+    _fake_program(bin_dir, "g16", "exit 0")
+    # fails twice, then writes the mol2 named after -o; shell builtins only,
+    # since nothing else is on PATH
+    _fake_program(bin_dir, "antechamber", f"""
+for attempt in 1 2; do
+    if [ ! -e "{tmp_path}/failed_$attempt" ]; then
+        : > "{tmp_path}/failed_$attempt"
+        exit 1
+    fi
+done
+while [ "$1" != "-o" ]; do shift; done
+printf '@<TRIPOS>ATOM\\n1 C 0.0 0.0 0.0 C 1 MOL -0.5\\n' > "$2"
+""")
+    calc = _resp_calculator(tmp_path)
+    calc.get_partialcharges()
+
+    assert calc.partial_charges == [-0.5]
+    assert (tmp_path / "failed_2").exists()
+
+
+def test_a_missing_psi4_is_reported_before_the_run(tmp_path, bin_dir):
+    optimizer = Psi4GeoOptimizer(
+        ETHANE, "hf", "sto-3g", charge=0, multiplicity=1, label=str(tmp_path / "x")
+    )
+    with pytest.raises(FileNotFoundError, match="psi4 not found on PATH"):
+        optimizer.calculate(ETHANE)
+
+
+def test_a_failed_psi4_run_is_reported_with_its_exit_code(tmp_path, bin_dir):
+    _fake_program(bin_dir, "psi4", "exit 2")
+    optimizer = Psi4GeoOptimizer(
+        ETHANE, "hf", "sto-3g", charge=0, multiplicity=1, label=str(tmp_path / "x")
+    )
+    with pytest.raises(RuntimeError, match="psi4 failed with exit code 2"):
+        optimizer.calculate(ETHANE)
+
+
+def test_resp_does_not_take_the_mol2_of_an_earlier_run_for_a_failed_one(
+    tmp_path, bin_dir
+):
+    """
+    The retry loop stops at the first mol2 it finds, so one left by an earlier
+    run of the same label would end it with the charges of that run
+    """
+    _fake_program(bin_dir, "g16", "exit 0")
+    _fake_program(bin_dir, "antechamber", f': > "{tmp_path}/started"; exit 1')
+    stale = tmp_path / "t_resp.mol2"
+    stale.write_text("@<TRIPOS>ATOM\n1 C 0.0 0.0 0.0 C 1 MOL 9.9\n")
+
+    with pytest.raises(ValueError, match="Antechamber failed to generate the mol2"):
+        _resp_calculator(tmp_path).get_partialcharges()
+    assert (tmp_path / "started").exists()
+    assert not stale.exists()

@@ -11,8 +11,43 @@ fixes and backwards-compatible additions moves the patch number.
 
 ## [Unreleased]
 
+### Changed
+
+- **A failed external program stops the run.** Gaussian (the dihedral and
+  distance scans and the ESP of RESP), antechamber (GAFF atom types and
+  AM1-BCC), parmchk2 and Psi4 are now started through
+  `imolcraft.external.run_shell`, which raises a `RuntimeError` with the
+  command and the end of what the program printed when the exit code is not
+  zero (Gaussian prints into its log, which the command names).
+  The exit code used to be ignored for all but Psi4, so the failure surfaced
+  later as an output file that was missing or could not be read; a failed
+  dihedral scan returned `None` for its angles and energies instead of
+  raising. The log of a scan that stopped half way stays on disk, though
+  `load_g16scan` may not be able to read it.
+  RESP keeps retrying antechamber until the mol2 is written, and packmol is
+  judged by the box it writes rather than by its exit code, as before. Both
+  now remove the file an earlier run left under the same name first: it
+  used to be taken for the result of a run that failed, so that RESP could
+  return the charges, and `pdb2packmol` the box, of the earlier run.
+  Interrupting a run kills the program it started.
+
 ### Added
 
+- A program that is not on `PATH` is reported with a `FileNotFoundError`
+  before anything is started, saying what needs it and where it comes from
+  (`g16 not found on PATH, needed for software: g16 and the QM dihedral /
+  distance scans. Gaussian 16 is not part of the conda environment: ...`). It
+  used to show up as an empty log that failed to parse, or as
+  `Psi4 optimization failed with exit code 32512`.
+- `python -m imolcraft.external` lists the external programs (antechamber,
+  parmchk2, packmol, psi4, gmx, g16) with the path each was found at, or what
+  needs it when it is missing.
+- `pdb2packmol` warns when packmol could not satisfy its distance tolerance
+  (`ENDED WITHOUT PERFECT PACKING`). The box it wrote is still used, as it
+  was, but no longer without a word. A packmol run that writes no box at all
+  raises a `RuntimeError` instead of failing on the missing file. The output
+  of packmol is printed while it runs, as before, now through Python's
+  standard output.
 - **Misspelled YAML keys are reported.** A key nothing reads used to be taken
   for an absent one, so a misspelled setting ran with its default without a
   word. `parser_dmffyaml` now warns about such keys in the `sampling`

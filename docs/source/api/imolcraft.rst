@@ -33,6 +33,14 @@ imolcraft.provenance module
    :show-inheritance:
    :undoc-members:
 
+imolcraft.external module
+-------------------------
+
+.. automodule:: imolcraft.external
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 Module contents
 ---------------
 

@@ -43,6 +43,8 @@ def _loaded_after(statement, modules):
     ("import imolcraft.trainer.trainer", ["cclib", "torch", "openff.toolkit"]),
     ("from imolcraft.calculator import MDCalculator", ["cclib", "torch", "openff.toolkit"]),
     ("from imolcraft.io import read_mol2", ["parmed", "openff.toolkit"]),
+    # looks programs up on PATH
+    ("import imolcraft.external", ["dmff", "jax", "openmm", "numpy"]),
 ])
 def test_an_import_loads_only_what_it_needs(statement, unwanted):
     assert _loaded_after(statement, unwanted) == "[]"

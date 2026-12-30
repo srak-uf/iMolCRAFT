@@ -1,6 +1,7 @@
 import math
 import os
 import random
+import warnings
 from collections import defaultdict
 
 import ase
@@ -14,6 +15,7 @@ from ase.io import read, write
 from openmm.app import PDBFile
 
 import imolcraft
+from imolcraft.external import run_shell
 
 # -------------------------------
 # Future implementation
@@ -26,6 +28,9 @@ _PDB_ATOM_FORMAT = (
     "{:6s}{:5d} {:^4s}{:1s}{:3s} {:1s}{:4d}{:1s}   "
     "{:8.3f}{:8.3f}{:8.3f}{:6.2f}{:6.2f}          {:>2s}{:2s}"
 )
+
+#: What packmol prints when it gives up on the distance tolerance.
+_PACKMOL_IMPERFECT = "ENDED WITHOUT PERFECT PACKING"
 
 #: Number of atoms below which the supercell bond shortcut is not worth it.
 _SUPERCELL_FAST_MIN_ATOMS = 1000
@@ -863,7 +868,20 @@ def pdb2packmol(
             f.write(f"  number  {nmols[i]} \n")
             f.write("end structure \n")
 
-    _ = os.system("packmol < " + "pack_tmp.inp")
+    # packmol ends with an error code when it cannot satisfy the distance
+    # tolerance, yet writes the best box it found: that one is kept, as it
+    # always was, so the run is judged by the file and not by the exit code
+    output = run_shell(
+        "packmol < pack_tmp.inp", check=False, echo=True, output="packmol_tmp.pdb"
+    )
+    if not os.path.exists("packmol_tmp.pdb"):
+        raise RuntimeError("packmol wrote no structure; see its output above.")
+    if _PACKMOL_IMPERFECT in output:
+        warnings.warn(
+            "packmol could not satisfy its distance tolerance: the box may "
+            "hold overlapping molecules. Lower the density or enlarge the cell "
+            "if the MD does not relax it."
+        )
     atoms_packtmp = read("packmol_tmp.pdb")
     atoms_packtmp.cell = cell
     atoms_packtmp.pbc = True
