@@ -12,7 +12,9 @@ found, which answers whether an environment is complete before a long run
 finds out.
 """
 import argparse
+import hashlib
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -43,6 +45,12 @@ GMX_BIN_ENV = "IMOLCRAFT_GMX_BIN"
 
 #: Lines of a failed program's output quoted in the error.
 _OUTPUT_TAIL = 20
+
+#: The last line of the log of a Gaussian job that ran to its end, whole, so
+#: that a log cut off inside it does not pass, and how much of the end of the
+#: log is read to find it.
+_G16_NORMAL_END = re.compile(r"\s*Normal termination of Gaussian \d+ at .+\.")
+_G16_TAIL_BYTES = 1024
 
 
 def _kill_tree(process):
@@ -135,6 +143,91 @@ def run_shell(cmd, check=True, echo=False, output=None):
             + (f"\n{tail}" if tail else "")
         )
     return "".join(lines)
+
+
+def _g16_finished(logfile):
+    """Whether ``logfile`` is the log of a Gaussian job that ran to its end."""
+    try:
+        with open(logfile, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(f.tell() - _G16_TAIL_BYTES, 0))
+            lines = f.read().decode(errors="replace").strip().splitlines()
+    except OSError:
+        return False
+    return bool(lines) and _G16_NORMAL_END.fullmatch(lines[-1]) is not None
+
+
+def _g16_record(job, logfile):
+    """What ties a log to its input: the digests of the input and of the log."""
+    with open(logfile, "rb") as f:
+        log_digest = hashlib.file_digest(f, "sha256").hexdigest()
+    return f"input {hashlib.sha256(job).hexdigest()}\nlog {log_digest}\n".encode()
+
+
+def run_g16(comfile, logfile, reuse=False):
+    """
+    Run Gaussian on ``comfile`` into ``logfile``, or reuse a finished run.
+
+    A job that ends normally leaves a record next to its log, as
+    ``<logfile>.record``: the digests of the input it ran and of the log. With
+    ``reuse=True``, when the same input is asked for again and the log is
+    still the one that run wrote, the log already holds the result and
+    Gaussian is not started. That is what lets a script killed half way
+    through its scans pick up where it stopped.
+
+    The record is what ties a log to an input, since a log alone could have
+    come from any. Gaussian is therefore run even then for an input that
+    differs in a single byte, for a log that did not end normally, for a log
+    that was replaced or edited since, and for a log without a readable record
+    (Gaussian run by hand, or by an earlier version).
+
+    Three things the record cannot see. An input that reads another file, a
+    checkpoint through ``guess=read`` for instance, gives a result the input
+    alone does not determine, and of an input of several steps (``--Link1--``)
+    only the last line of the log is looked at: do not reuse such jobs. And
+    two processes running the same input and log names at once overwrite each
+    other, as they always did.
+
+    Parameters
+    ----------
+    comfile : str
+        Gaussian input file.
+    logfile : str
+        Log file Gaussian writes.
+    reuse : bool, optional
+        Whether a finished run of the same input may stand in for a new one.
+        Default False, which starts Gaussian whatever is on disk. The record is
+        written either way, so a run made without it can be reused later.
+
+    Raises
+    ------
+    FileNotFoundError, RuntimeError
+        As :func:`run_shell`. A failed run leaves no record behind.
+    """
+    record = f"{logfile}.record"
+    with open(comfile, "rb") as f:
+        job = f.read()
+
+    if reuse and os.path.exists(record) and _g16_finished(logfile):
+        with open(record, "rb") as f:
+            recorded = f.read()
+        if recorded == _g16_record(job, logfile):
+            print(f"Reusing {logfile}: Gaussian already ran this input")
+            return
+
+    # the log is about to be overwritten, so its record no longer holds
+    if os.path.exists(record):
+        os.remove(record)
+    # quoted, or the shell could run and write other files than the recorded ones
+    cmd = f"g16 < {shlex.quote(comfile)}  > {shlex.quote(logfile)}"
+    print(cmd)
+    output = run_shell(cmd)
+    if output:
+        print(output, end="")
+    # an exit code of zero is not taken on trust: the log has to say so too
+    if _g16_finished(logfile):
+        with open(record, "wb") as f:
+            f.write(_g16_record(job, logfile))
 
 
 def main(argv=None):

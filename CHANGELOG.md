@@ -30,9 +30,28 @@ fixes and backwards-compatible additions moves the patch number.
   used to be taken for the result of a run that failed, so that RESP could
   return the charges, and `pdb2packmol` the box, of the earlier run.
   Interrupting a run kills the program it started.
+- `load_g16scan` no longer rewrites the log it reads. The version banner some
+  builds of Gaussian print is adjusted for cclib in memory, and the file stays
+  as Gaussian wrote it, which `reuse=True` (below) depends on.
 
 ### Added
 
+- **Finished QM scans can be reused.** `DihedralCalculator.do_qmscan`,
+  `DistanceCalculator.do_qmscan` and `Crafter.get_dihedral_qm` take `reuse`,
+  False by default. With `reuse=True` a Gaussian job that already ran to its
+  end with the very same input is read from its log instead of being started
+  again, so a script the queue killed part way through its scans picks up
+  where it stopped. A job that ends normally now leaves a record next to its
+  log, `<label>.log.record`, whatever `reuse` says: the digests of the input
+  it ran and of the log. A log is reused only if both still match; a changed
+  level of theory or geometry, a log that did not end with a whole `Normal
+  termination` line, a log that was replaced or edited since and a log
+  without a record are run. An input that reads another file (a checkpoint
+  through `guess=read`) is not determined by its text alone and should not be
+  reused, nor should one of several `--Link1--` steps, and two processes must
+  not run the same label in the same directory at once. The single point
+  behind RESP and the geometry optimizations are not covered and run every
+  time.
 - A program that is not on `PATH` is reported with a `FileNotFoundError`
   before anything is started, saying what needs it and where it comes from
   (`g16 not found on PATH, needed for software: g16 and the QM dihedral /

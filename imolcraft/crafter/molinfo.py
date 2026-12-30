@@ -802,7 +802,7 @@ class Crafter:
     # ------------------------------------------------------------------
     # dihedral scans
     # ------------------------------------------------------------------
-    def get_dihedral_qm(self, keys=None, do_calc=True):
+    def get_dihedral_qm(self, keys=None, do_calc=True, reuse=False):
         """
         Get dihedral angles using quantum mechanical calculations
 
@@ -811,6 +811,9 @@ class Crafter:
         keys: list of keys to get dihedral angles
         do_calc: bool
             If True, perform dihedral angle scan calculation. Default is True.
+        reuse: bool
+            If True, a scan Gaussian already ran to its end with the same input
+            is read from its log instead of being run again. Default is False.
         """
         for key in self._keys_or_all(keys):
             info = self.mol_info[key]
@@ -824,7 +827,7 @@ class Crafter:
                     atoms=atoms, label=key, directory=info["directory"]
                 )
 
-            info["DihedCalc"].do_qmscan(do_calc=do_calc)
+            info["DihedCalc"].do_qmscan(do_calc=do_calc, reuse=reuse)
 
     def get_dihedral_ff(self, keys=None, do_calc=True):
         """

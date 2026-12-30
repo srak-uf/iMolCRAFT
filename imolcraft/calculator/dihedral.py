@@ -1,4 +1,5 @@
 import copy
+import io
 import os
 import tempfile
 
@@ -20,7 +21,7 @@ from openmm.unit import (
 )
 from rdkit import Chem
 
-from imolcraft.external import run_shell
+from imolcraft.external import run_g16
 from imolcraft.io.rdkit import atoms2rdkit
 
 #: Default Gaussian settings of a relaxed dihedral scan.
@@ -163,7 +164,7 @@ class DihedralCalculator:
             {"angle_deg": [], "energy_kjmol": [], "atoms": []} for _ in range(n_scans)
         ]
 
-    def do_qmscan(self, dihed_idx=None, do_calc=True):
+    def do_qmscan(self, dihed_idx=None, do_calc=True, reuse=False):
         """
         Perform dihedral angle calculations using quantum mechanical methods.
 
@@ -173,6 +174,12 @@ class DihedralCalculator:
             List of indices of the dihedral angles to be calculated.
         do_calc: bool
             If True, perform the calculations. If False, only prepare the input files.
+        reuse: bool
+            If True, a scan Gaussian already ran to its end with the very same
+            input is read from its log instead of being run again, so a script
+            killed part way can pick up where it stopped. See
+            :func:`imolcraft.external.run_g16` for what is not covered. False
+            (default) runs every scan.
         """
         if dihed_idx is None:
             dihed_idx = [i for i in range(len(self.scan_list))]
@@ -187,11 +194,8 @@ class DihedralCalculator:
 
             comfile = os.path.join(self.directory, f"{label}.com")
             logfile = os.path.join(self.directory, f"{label}.log")
-            cmd = f"g16 < {comfile}  > {logfile}"
-            output = run_shell(cmd)
             print(f"g16dihedral -- {g16.label}")
-            print(cmd)
-            print(output)
+            run_g16(comfile, logfile, reuse=reuse)
 
             (
                 self.qm_scan[di]["angle_deg"],
@@ -296,13 +300,16 @@ class DihedralCalculator:
         )
 
 
-def _fix_g16_version_line(g16logfile):
+def _g16_log_for_cclib(g16logfile):
     """
-    Join the date of the Gaussian version banner to the revision.
+    The text of a Gaussian log, with the platform in its version banner made
+    one word.
 
-    cclib expects five whitespace separated fields there, so
-    "Gaussian 16: Apple_M1-G16RevC.02 7-Dec-2021" has to become
-    "Gaussian 16: Apple_M1-G16RevC.02_7-Dec-2021". The file is rewritten.
+    cclib expects four whitespace separated fields there, so
+    "Gaussian 16: Apple M1-G16RevC.02 7-Dec-2021" has to become
+    "Gaussian 16: Apple_M1-G16RevC.02 7-Dec-2021". The file itself is left as
+    Gaussian wrote it: it is the record of the run, and
+    :func:`imolcraft.external.run_g16` reuses it only as long as it is.
     """
     with open(g16logfile) as f:
         lines = f.readlines()
@@ -318,8 +325,7 @@ def _fix_g16_version_line(g16logfile):
             lines[i + 1] = " ".join(parts) + "\n"
             break
 
-    with open(g16logfile, mode="w") as f:
-        f.writelines(lines)
+    return "".join(lines)
 
 
 def load_g16scan(g16logfile):
@@ -345,9 +351,7 @@ def load_g16scan(g16logfile):
     import cclib
 
     try:
-        _fix_g16_version_line(g16logfile)
-
-        dihed_cclib = cclib.io.ccread(g16logfile)
+        dihed_cclib = cclib.io.ccread(io.StringIO(_g16_log_for_cclib(g16logfile)))
         energy = dihed_cclib.scanenergies
         angle = dihed_cclib.scanparm[0]
 
