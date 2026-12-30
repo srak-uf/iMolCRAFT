@@ -17,6 +17,21 @@ moves the minor number.
 
 ### Changed
 
+- `imolcraft.calculator`, `imolcraft.crafter`, `imolcraft.io` and
+  `imolcraft.trainer` import a submodule when one of its names is first used
+  instead of importing all of them up front, and `cclib` and the OpenFF
+  toolkit are loaded by the functions that need them.
+  `python -m imolcraft.trainer.selection` starts in a fraction of a second.
+  Every public name is still importable from where it was. Names of other
+  packages that happened to be importable from here, never meant as API, are
+  gone: `cclib` from `imolcraft.calculator` and its `dihedral` and
+  `psi4geoopt`, `Molecule` from `imolcraft.io` and its `mol2`, and `Molecule`,
+  `Quantity` and `unit` from `imolcraft.crafter.ffxml`. Importing
+  `imolcraft.crafter` or `imolcraft.trainer` still switches JAX to 64 bit, now
+  through the environment variable `JAX_ENABLE_X64` if JAX is not loaded yet.
+  Programs started from there inherit it, so JAX runs in 64 bit in them too.
+  The molecules `gafftemplate2xml` takes are annotated as `Any`, no longer as
+  the OpenFF `Molecule`.
 - The LAMMPS exporter (`exporter(..., fmt="lmp")`) writes the data file
   straight from the OpenMM System instead of going through OpenFF Interchange.
   Terms with equal parameters now share one atom / bond / angle / dihedral /

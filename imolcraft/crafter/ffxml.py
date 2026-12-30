@@ -5,11 +5,13 @@ from typing import Any, List, Optional
 import numpy as np
 import openmmforcefields
 from dmff import Hamiltonian
-from openff.toolkit import Molecule, Quantity
-from openff.units import unit
 
 import imolcraft
 from imolcraft.io.mol2 import read_mol2
+
+# openff.toolkit takes seconds to load and the trainers, which only edit XML
+# files here, never need it, so the functions that do import it themselves and
+# its Molecule is annotated as Any.
 
 #: SMILES of the anion handled by the dedicated PF6 template.
 _PF6_SMILES = "F[P-](F)(F)(F)(F)F"
@@ -149,7 +151,7 @@ def _get_element_angles(atoms, elem1, elem2, elem3, rcut=2.0):
     return np.array(angles), np.array(angles_idx)
 
 
-def _write_pf6_xml(molecule_off: Molecule, ffxml: str) -> None:
+def _write_pf6_xml(molecule_off: Any, ffxml: str) -> None:
     """
     Write a PF6 force field XML with charges taken from ``molecule_off``.
 
@@ -185,7 +187,7 @@ def _write_pf6_xml(molecule_off: Molecule, ffxml: str) -> None:
     ff.renderXML(ffxml)
 
 
-def _write_ion_xml(molecule: Molecule, ion_ffxml: str, outxml: str) -> None:
+def _write_ion_xml(molecule: Any, ion_ffxml: str, outxml: str) -> None:
     """
     Write a force field XML for a single-atom ion.
 
@@ -244,8 +246,11 @@ def _write_ion_xml(molecule: Molecule, ion_ffxml: str, outxml: str) -> None:
     ff.renderXML(outxml)
 
 
-def _fill_charges_and_conformer(molecule: Molecule) -> None:
+def _fill_charges_and_conformer(molecule: Any) -> None:
     """Fill in partial charges / conformer from the molecule's mol2 file."""
+    from openff.toolkit import Quantity
+    from openff.units import unit
+
     mol2_dict = read_mol2(molecule.mol2file)
     if molecule.partial_charges is None:
         partial_charges = [atominfo[8] for atominfo in mol2_dict["@<TRIPOS>ATOM"]]
@@ -256,7 +261,7 @@ def _fill_charges_and_conformer(molecule: Molecule) -> None:
 
 
 def gafftemplate2xml(
-        mmm: List[Molecule],
+        mmm: List[Any],
         fftemplate_gen: Any,
         ion_ffxml: Optional[str] = None
         ) -> List[str]:
@@ -265,7 +270,7 @@ def gafftemplate2xml(
 
     Parameters
     ----------
-    mmm : list
+    mmm : list of openff.toolkit.Molecule
         List of molecules to generate XML files.
     fftemplate_gen : openmmforcefields.GAFFTemplateGenerator
         GAFFTemplateGenerator object.
@@ -280,6 +285,8 @@ def gafftemplate2xml(
     list
         List of paths to the generated XML files.
     """
+    from openff.toolkit import Molecule
+
     ffxmlfiles = []
     for i, molecule in enumerate(mmm):
         outxml = f"./gaffxml_{i}.xml"

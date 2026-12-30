@@ -56,6 +56,4 @@ Module contents
 ---------------
 
 .. automodule:: imolcraft.trainer
-   :members:
-   :show-inheritance:
-   :undoc-members:
+   :no-members:

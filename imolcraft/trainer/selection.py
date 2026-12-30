@@ -192,7 +192,11 @@ def load_history(source: str | os.PathLike | dict | object) -> dict:
         ``validation`` section, or the checkpoint is of another trainer).
     """
     if isinstance(source, (str, os.PathLike)):
-        with open(_resolve_pkl(os.fspath(source)), "rb") as fh:
+        # A checkpoint holds 64 bit JAX arrays, which JAX would cut to 32 bit
+        # on loading if someone had switched it back since the import.
+        from jax.experimental import enable_x64
+
+        with open(_resolve_pkl(os.fspath(source)), "rb") as fh, enable_x64():
             source = pickle.load(fh)
     history: dict = {}
     for key in HISTORY_KEYS:
