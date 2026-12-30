@@ -472,12 +472,16 @@ def test_scan_trainers_keep_the_mean_charge_of_equivalent_atoms(sum_trainer_env)
     trainer.__class__ = ScanDummy
     charges = trainer.ffparams["NonbondedForce"]["charge"]
     # the two carbons (atoms 0 and 4) are equivalent; move one of them
-    trainer.ffparams["NonbondedForce"]["charge"] = charges.at[0].add(0.02)
+    # in a float type of its own, as an "after_update" hook may leave it
+    trainer.ffparams["NonbondedForce"]["charge"] = (
+        charges.at[0].add(0.02).astype(jnp.float32)
+    )
     total = float(trainer.ffparams["NonbondedForce"]["charge"].sum())
 
     trainer._push_params_to_ff()
 
     after = trainer.ffparams["NonbondedForce"]["charge"]
+    assert after.dtype == jnp.float32
     assert float(after[0]) == pytest.approx(float(charges[0]) + 0.01, abs=1e-7)
     assert float(after[4]) == pytest.approx(float(after[0]), abs=1e-7)
     assert float(after.sum()) == pytest.approx(total, abs=1e-6)

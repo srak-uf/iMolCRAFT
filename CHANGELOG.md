@@ -100,9 +100,11 @@ fixes and backwards-compatible additions moves the patch number.
   the net charge as it is. **This changes the result of a fit that optimizes
   `NonbondedForce/charge`** on a molecule with equivalent atoms, also as a
   sub-trainer of a `SumTrainer`: the charges of equivalent atoms can no
-  longer drift apart. A fit of other parameters is unaffected. A checkpoint
-  of a `DihedralTrainer` written before this is restored with the charges it
-  holds, which are averaged at the end of the first step.
+  longer drift apart. A fit of other parameters is unaffected as long as the
+  charges of equivalent atoms are equal: an `after_update` hook that sets
+  the charge of only some of them has its values averaged as well. A
+  checkpoint of a `DihedralTrainer` written before this is restored with
+  the charges it holds, which are averaged at the end of the first step.
 
 ## [0.5.0] — 2026-12-31
 
