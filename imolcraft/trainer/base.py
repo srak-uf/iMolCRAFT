@@ -438,7 +438,8 @@ class BaseTrainer:
 
         self.losses = []
         self.epochs = []
-        # best-so-far snapshot, filled in by fit()
+        # best-so-far snapshot, filled in by fit(): the smallest finite loss,
+        # its epoch and the parameters it was measured with
         self.best_params = None
         self.best_epoch = None
         self.best_loss = None
@@ -644,15 +645,20 @@ class BaseTrainer:
         for i_epoch in range(start_epoch, end_epoch):
             start_time = time.time()
             self.before_step()
+            # the parameters this epoch's loss is measured with; the step
+            # replaces them with the updated ones
+            params = self.ffparams
             self.training_step()
-            self.after_step()
             if not _loss_is_invalid(self.loss) and (
                 self.best_loss is None or self.loss < self.best_loss
             ):
-                self.best_params = self.ffparams
+                self.best_params = params
                 self.best_epoch = self._epoch
                 self.best_loss = self.loss
+                # before after_step, which puts the updated parameters into
+                # self.ff: until then it holds the ones of this loss
                 self.ff.renderXML(f"{self.label}_best.xml")
+            self.after_step()
             self.epochs.append(self._epoch)
             self.losses.append(self.loss)
             if i_epoch % checkpoint_frequency == 0:

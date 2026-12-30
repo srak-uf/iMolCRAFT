@@ -338,7 +338,10 @@ to look at to check that the MSD is straight over the fitted window.
 ##### Choosing the epoch from the validation
 
 The trainer's `best_epoch` / `best_params` (and the `*_best.xml` it writes)
-are the epoch of smallest **loss**. The validation says something else: it is
+are the epoch of smallest **loss** and the parameters that loss was measured
+with, those the epoch starts from: `*_best.xml` is the force field of
+`xmlfiles/epoch_{label}-{best_epoch}.xml`, or the initial one when
+`best_epoch` is 0. The validation says something else: it is
 measured on trajectories run with the parameters of the epoch and never enters
 the loss. `imolcraft.trainer.selection` turns the validation history into a
 choice of epoch, after the run, without touching `best_epoch`:

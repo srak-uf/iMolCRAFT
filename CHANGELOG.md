@@ -90,6 +90,16 @@ fixes and backwards-compatible additions moves the patch number.
   surface as a bare `KeyError` once the trainer was set up.
 - `Crafter` names the sections its YAML file lacks instead of raising a bare
   `KeyError` for the first of them.
+- **`{label}_best.xml` and `best_params` are the force field of the smallest
+  loss.** The loss of an epoch is measured with the parameters the epoch
+  starts from, and `fit()` took the snapshot after the update, so the file
+  and `best_params` held the parameters one step later than `best_loss` and
+  `best_epoch` say: those of `xmlfiles/epoch_{label}-{best_epoch + 1}.xml`.
+  They are now the ones of `xmlfiles/epoch_{label}-{best_epoch}.xml`. The
+  trainers fitting a scan write no such files and are corrected alike.
+  `best_loss` and `best_epoch` are unchanged. A checkpoint
+  written before this keeps the `best_params` it holds until a smaller loss
+  replaces them.
 
 ## [0.5.0] — 2026-12-31
 
