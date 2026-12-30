@@ -3,9 +3,12 @@ The checkpoint a training run leaves behind: at which epochs ``fit`` writes
 it, that a write which fails cannot damage the one on disk, and which epoch a
 restored run goes on with.
 """
+import hashlib
 import os
 import pickle
+import shutil
 import types
+import warnings
 
 import jax
 import jax.numpy as jnp
@@ -91,6 +94,28 @@ def test_an_interrupted_fit_writes_nothing_on_the_way_out(tmp_path):
     assert stub.epochs == [0, 1]
 
 
+def test_an_epoch_whose_checkpoint_fails_is_not_run_twice(tmp_path):
+    """The epoch is in the histories, so the next call goes on after it:
+    the counter used to stay behind, and the epochs read [0, 0, 1]"""
+    stub, written, stepped = _fit_stub(tmp_path)
+    save = stub.write_checkpoint
+
+    def disk_full(frequency):
+        # the number the hook reads is still the one of the epoch it saves
+        assert stub._epoch == stub.epochs[-1]
+        raise OSError("disk full")
+
+    stub.write_checkpoint = disk_full
+    with pytest.raises(OSError, match="disk full"):
+        BaseTrainer.fit(stub, steps=3, checkpoint_frequency=1)
+    assert (stub._epoch, stub.epochs, stepped) == (1, [0], [0])
+
+    stub.write_checkpoint = save
+    BaseTrainer.fit(stub, steps=2, checkpoint_frequency=1)
+    assert stub.epochs == stepped == [0, 1, 2]
+    assert written == [(1, 1), (2, 1)]
+
+
 @pytest.mark.parametrize(
     "frequency", [0, -1, 2.5, None, "10", float("nan"), float("inf")]
 )
@@ -158,6 +183,73 @@ def test_replacing_writes_a_file_that_was_not_there(tmp_path):
     assert [p.name for p in tmp_path.iterdir()] == ["state.pkl"]
 
 
+def _write(path, text):
+    with open(path, "w") as f:
+        f.write(text)
+
+
+def test_a_block_inside_another_is_renamed_with_it(tmp_path, monkeypatch):
+    """The files of a sub-trainer wait for those of the trainer saving it"""
+    parent, child = tmp_path / "parent.pkl", tmp_path / "child.pkl"
+    parent.write_text("old parent")
+    child.write_text("old child")
+    renamed = []
+    replace = os.replace
+    monkeypatch.setattr(
+        os, "replace", lambda src, dst: (renamed.append(dst), replace(src, dst))
+    )
+
+    with _replacing(str(parent)) as (temp_parent,):
+        with _replacing(str(child)) as (temp_child,):
+            _write(temp_child, "new child")
+        assert child.read_text() == "old child" and renamed == []
+        _write(temp_parent, "new parent")
+
+    assert (parent.read_text(), child.read_text()) == ("new parent", "new child")
+    # the outer block first, whatever the order they were written in
+    assert renamed == [str(parent), str(child)]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["child.pkl", "parent.pkl"]
+
+
+def test_a_failure_after_an_inner_block_keeps_the_files_of_all(tmp_path):
+    names = ["parent.pkl", "first.pkl", "second.pkl"]
+    parent, first, second = (tmp_path / name for name in names)
+    for path in (parent, first, second):
+        path.write_text("old")
+
+    with pytest.raises(OSError, match="disk full"):
+        with _replacing(str(parent)) as (temp_parent,):
+            _write(temp_parent, "new")
+            with _replacing(str(first)) as (temp_first,):
+                _write(temp_first, "new")
+            with _replacing(str(second)) as (temp_second,):
+                _write(temp_second, "half")
+                raise OSError("disk full")
+
+    assert [path.read_text() for path in (parent, first, second)] == ["old"] * 3
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(names)
+    # and the next checkpoint is one of its own
+    with _replacing(str(first)) as (temp_first,):
+        _write(temp_first, "new")
+    assert first.read_text() == "new" and parent.read_text() == "old"
+
+
+def test_an_inner_block_that_failed_is_never_renamed(tmp_path):
+    """Also when the block around it carries on: nothing half written is kept"""
+    parent, child = tmp_path / "parent.pkl", tmp_path / "child.pkl"
+    child.write_text("old child")
+
+    with _replacing(str(parent)) as (temp_parent,):
+        _write(temp_parent, "new parent")
+        with pytest.raises(OSError):
+            with _replacing(str(child)) as (temp_child,):
+                _write(temp_child, "half")
+                raise OSError("disk full")
+
+    assert (parent.read_text(), child.read_text()) == ("new parent", "old child")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["child.pkl", "parent.pkl"]
+
+
 # ------------------------------------------------------------------ real trainers
 class _NoScans:
     """Stands in for the calculator of a scan trainer: it holds no scan, so
@@ -214,6 +306,35 @@ def _move_the_parameters(trainer):
     return trainer
 
 
+def _move_the_charges(trainer):
+    """
+    A training step of a ThermodynamicTrainer that moves the charges without
+    a loss, so that ``fit`` runs everything else of an epoch as it is: the
+    force field file of the epoch, the histories and the checkpoint.
+    """
+    def training_step():
+        trainer.loss = 1.0
+        # no estimator to weigh them with: after_step resamples, without MD
+        trainer.utarget = [None for _ in trainer.sampling_params]
+        charge = trainer.ffparams["NonbondedForce"]["charge"]
+        trainer.ffparams["NonbondedForce"]["charge"] = charge + 0.01
+
+    trainer.training_step = training_step
+    return trainer
+
+
+def _failing(monkeypatch, module, name, when):
+    """Make ``module.name`` raise OSError for the calls ``when`` picks"""
+    real = getattr(module, name)
+
+    def call(*args, **kwargs):
+        if when(*args, **kwargs):
+            raise OSError("refused")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(module, name, call)
+
+
 @pytest.fixture
 def make_trainer(tmp_path, monkeypatch):
     """
@@ -264,6 +385,7 @@ def make_trainer(tmp_path, monkeypatch):
             loss_fn=None, sampling_params=[block],
             target_params=[{"density_gcm3": {"weight": 1.0, "gt": 0.4}}],
             opt_fftypes=["NonbondedForce/charge"], label=label, md_log="none",
+            target_log="none",
         )
 
     def joint(label):
@@ -360,6 +482,140 @@ def test_the_checkpoint_of_a_run_holds_its_last_epoch(kind, make_trainer):
             )
 
 
+def test_a_sub_trainer_that_cannot_be_saved_keeps_the_whole_checkpoint(
+    make_trainer, monkeypatch
+):
+    """The joint trainer and the first sub-trainer used to be saved by then,
+    which left the three files of two different epochs"""
+    trainer = make_trainer("sum")
+    trainer.fit(steps=1)
+    names = [
+        f"train_state_{t.label}.pkl"
+        for t in (trainer, trainer.trainer1, trainer.trainer2)
+    ]
+    joint_xml = open(f"chkpoint_{trainer.label}.xml").read()
+
+    with monkeypatch.context() as patch:
+        _failing(
+            patch, pickle, "dump", lambda obj, f: f.name.startswith(names[2])
+        )
+        with pytest.raises(OSError, match="refused"):
+            trainer.fit(steps=1)
+
+    assert [_load(name)["epochs"] for name in names] == [[0], [0], [0]]
+    assert open(f"chkpoint_{trainer.label}.xml").read() == joint_xml
+    assert _temporary_files() == []
+    # the epoch was run all the same, and the run goes on after it
+    assert (trainer._epoch, trainer.epochs) == (2, [0, 1])
+    trainer.fit(steps=1)
+    assert [_load(name)["epochs"] for name in names] == [[0, 1, 2]] * 3
+
+
+@pytest.mark.parametrize("kind", ["thermodynamic", "sum"])
+def test_a_plot_that_fails_costs_no_checkpoint(kind, make_trainer, monkeypatch):
+    """The plots of the trainer being fitted come after its files are in place"""
+    from imolcraft.trainer import base, trainer as module
+
+    trainer = make_trainer(kind)
+
+    def no_display(*args, **kwargs):
+        raise RuntimeError("no display")
+
+    monkeypatch.setattr(base, "plot_learning_curve", no_display)
+    monkeypatch.setattr(module, "plot_learning_curve", no_display)
+    with pytest.raises(RuntimeError, match="no display"):
+        trainer.write_checkpoint(1)
+
+    saved = _load(f"train_state_{trainer.label}.pkl")
+    assert saved["epoch"] == 0 and _temporary_files() == []
+    if kind == "thermodynamic":
+        assert _digest(f"chkpoint_{trainer.label}.xml") == saved["initial_ffxml_sha256"]
+    else:
+        for sub in (trainer.trainer1, trainer.trainer2):
+            assert _load(f"train_state_{sub.label}.pkl")["epoch"] == 0
+
+
+# ------------------------------------------- the force field a checkpoint belongs to
+def _digest(path):
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def _restore(checkpoint, **kwargs):
+    from imolcraft.trainer import ThermodynamicTrainer
+
+    return ThermodynamicTrainer.from_checkpoint(
+        checkpoint, loss_fn=lambda *args: 0.0, **kwargs
+    )
+
+
+def test_a_run_that_dies_between_the_two_renames_is_told_at_restore(
+    make_trainer, monkeypatch
+):
+    """The pickle of epoch 1 next to the force field of epoch 0 used to be
+    read together, as a state the run never was in"""
+    trainer = _move_the_charges(make_trainer("thermodynamic"))
+    trainer.fit(steps=1)
+    assert _digest("chkpoint_run.xml") == _load("train_state_run.pkl")["initial_ffxml_sha256"]
+    _restore("train_state_run.pkl")
+
+    with monkeypatch.context() as patch:
+        _failing(patch, os, "replace", lambda src, dst: dst == "chkpoint_run.xml")
+        with pytest.raises(OSError, match="refused"):
+            trainer.fit(steps=1)
+    # the pickle went first, so the newer state is the one that is left
+    assert _load("train_state_run.pkl")["epochs"] == [0, 1]
+    assert _digest("chkpoint_run.xml") == _digest("xmlfiles/epoch_run-1.xml")
+    assert _temporary_files() == []
+
+    with pytest.raises(ValueError) as error:
+        _restore("train_state_run.pkl")
+    message = str(error.value)
+    assert "chkpoint_run.xml is not the force field train_state_run.pkl" in message
+    assert "xmlfiles/epoch_run-2.xml holds the force field of the checkpoint" in message
+
+    # which is how to go on, with nothing of the newer checkpoint lost
+    restored = _restore("train_state_run.pkl", initial_ffxml="xmlfiles/epoch_run-2.xml")
+    assert (restored.epochs, restored._epoch) == ([0, 1], 2)
+    np.testing.assert_allclose(
+        restored.ffparams["NonbondedForce"]["charge"],
+        trainer.ffparams["NonbondedForce"]["charge"],
+        rtol=0, atol=1e-6,
+    )
+
+
+def test_an_edited_force_field_is_not_taken_for_the_one_of_the_checkpoint(
+    make_trainer,
+):
+    trainer = make_trainer("thermodynamic")
+    trainer.write_checkpoint(1)
+    with open("chkpoint_run.xml") as f:
+        text = f.read()
+    with open("chkpoint_run.xml", "w") as f:
+        f.write(text.replace("<ForceField>", "<ForceField>\n<!-- edited -->", 1))
+
+    with pytest.raises(ValueError, match="no file under xmlfiles/ holds"):
+        _restore("train_state_run.pkl")
+    # the caller's own choice is not second-guessed
+    assert _restore("train_state_run.pkl", initial_ffxml="chkpoint_run.xml")._epoch == 0
+
+
+def test_a_checkpoint_without_the_digest_is_read_as_before(make_trainer):
+    """One written by an earlier version: whatever file it names is read"""
+    trainer = make_trainer("thermodynamic")
+    trainer.write_checkpoint(1)
+    saved = _load("train_state_run.pkl")
+    del saved["initial_ffxml_sha256"]
+    with open("train_state_run.pkl", "wb") as f:
+        pickle.dump(saved, f)
+    with open("chkpoint_run.xml") as f:
+        text = f.read()
+    with open("chkpoint_run.xml", "w") as f:
+        f.write(text.replace("<ForceField>", "<ForceField>\n<!-- edited -->", 1))
+
+    assert _restore("train_state_run.pkl")._epoch == 0
+
+
 # --------------------------------------------------- the epoch a restart goes on with
 @pytest.mark.parametrize(
     "epoch, epochs, expected",
@@ -392,7 +648,9 @@ def test_a_restored_dihedral_run_numbers_its_epochs_like_one_never_stopped(
         )
     )
     assert restored._epoch == 3
-    restored.relax_steps = 2  # the checkpoint does not record it
+    # by hand: from_checkpoint does not restore relax_steps, it is back at
+    # the default of 20 otherwise and the scans below would not be relaxed
+    restored.relax_steps = 2
     restored.fit(steps=2)
 
     assert restored.epochs == whole.epochs == [0, 1, 2, 3, 4]
@@ -417,18 +675,91 @@ def test_a_restored_dihedral_run_numbers_its_epochs_like_one_never_stopped(
     assert np.abs(fourth - _charges("xmlfiles/loop_whole-2.xml")).max() > 1e-3
 
 
-def test_a_restored_sum_run_goes_on_with_the_next_epoch(make_trainer):
+def _restored_subs(trainer, tmp_path, checkpoints=None):
+    """The sub-trainers of a joint run, each from its own checkpoint"""
+    from imolcraft.trainer import DihedralTrainer
+
+    subs = []
+    for index, sub in enumerate((trainer.trainer1, trainer.trainer2)):
+        checkpoint = f"train_state_{sub.label}.pkl"
+        if checkpoints is not None:
+            checkpoint = checkpoints[index]
+        restored = _move_the_parameters(
+            DihedralTrainer.from_checkpoint(
+                checkpoint, ETHANE_XML, str(tmp_path / "ethane.pdb")
+            )
+        )
+        # by hand: from_checkpoint does not restore relax_steps
+        restored.relax_steps = 2
+        subs.append(restored)
+    return subs
+
+
+def test_a_sum_run_restored_from_its_three_checkpoints_goes_on_as_one(
+    make_trainer, tmp_path
+):
+    whole = make_trainer("sum", label="whole")
+    whole.fit(steps=5)
+
+    trainer = make_trainer("sum")
+    trainer.fit(steps=3)
+    subs = _restored_subs(trainer, tmp_path)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        restored = SumTrainer.from_checkpoint(f"train_state_{trainer.label}.pkl", *subs)
+    restored.setup()
+    assert restored._epoch == 3
+    assert restored.epochs == subs[0].epochs == subs[1].epochs == [0, 1, 2]
+
+    restored.fit(steps=2)
+    assert restored.epochs == subs[0].epochs == subs[1].epochs == whole.epochs
+    assert whole.epochs == [0, 1, 2, 3, 4]
+    assert len(restored.losses) == len(subs[0].losses) == len(subs[1].losses) == 5
+    np.testing.assert_allclose(
+        restored.ffparams["NonbondedForce"]["charge"],
+        whole.ffparams["NonbondedForce"]["charge"],
+        rtol=0, atol=1e-6,
+    )
+
+
+def test_a_sum_run_restored_with_new_sub_trainers_goes_on_with_the_next_epoch(
+    make_trainer,
+):
     trainer = make_trainer("sum")
     trainer.fit(steps=3)
 
     fresh = make_trainer("sum")
-    restored = SumTrainer.from_checkpoint(
-        f"train_state_{trainer.label}.pkl", fresh.trainer1, fresh.trainer2
-    )
+    # sub-trainers built anew have no history to disagree with
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        restored = SumTrainer.from_checkpoint(
+            f"train_state_{trainer.label}.pkl", fresh.trainer1, fresh.trainer2
+        )
     restored.setup()
     assert restored._epoch == 3
     restored.fit(steps=2)
     assert restored.epochs == [0, 1, 2, 3, 4]
+
+
+def test_a_sub_trainer_of_another_checkpoint_is_told_at_restore(
+    make_trainer, tmp_path
+):
+    """What a run leaves that died between the renames of the three files"""
+    trainer = make_trainer("sum")
+    trainer.fit(steps=1)
+    shutil.copy("train_state_run2.pkl", "earlier.pkl")
+    trainer.fit(steps=2)
+
+    subs = _restored_subs(trainer, tmp_path, ["train_state_run1.pkl", "earlier.pkl"])
+    assert (subs[0].epochs, subs[1].epochs) == ([0, 1, 2], [0])
+    with pytest.warns(UserWarning, match="sub-trainer run2 was not restored") as caught:
+        restored = SumTrainer.from_checkpoint(f"train_state_{trainer.label}.pkl", *subs)
+    assert len(caught) == 1
+    # the parameters are those of the joint checkpoint all the same
+    np.testing.assert_array_equal(
+        restored.trainer2.ffparams["NonbondedForce"]["charge"],
+        trainer.trainer2.ffparams["NonbondedForce"]["charge"],
+    )
 
 
 def test_a_restored_thermodynamic_run_goes_on_with_the_next_epoch(make_trainer):

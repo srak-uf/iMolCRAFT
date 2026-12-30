@@ -1,6 +1,7 @@
 from dmff.common.nblist import NoCutoffNeighborList
 from typing import List, Union, Optional, Callable, Any, Tuple
 from dmff.mbar import MBAREstimator, Sample, OpenMMSampleState
+import glob
 import pickle
 from openmm import app
 from openmm.app import ForceField, Modeller
@@ -30,6 +31,7 @@ from .base import (
     _loss_is_invalid,
     _print_memory,
     _replacing,
+    _sha256,
     plot_learning_curve,
 )
 from ..provenance import provenance_fields
@@ -617,6 +619,42 @@ class DihedralTrainer(_ScanTrainerMixin, BaseTrainer):
         trainer._restore_best(dump_dict)
 
         return trainer
+
+
+def _refuse_another_ffxml(trainer_checkpoint: str, dump_dict: dict) -> None:
+    """
+    Raise when the force field file a checkpoint names is not the one it was
+    written with.
+
+    The pickle and the force field of a checkpoint are two files, renamed one
+    after the other, so a run that dies in between leaves the pickle of one
+    checkpoint next to the force field of the one before, and reading the two
+    together would restart from a state that never existed. A file edited
+    since reads the same and is refused the same: which force field to go on
+    with is then for the caller to say, with ``initial_ffxml``.
+
+    A checkpoint written before the digest was recorded is not checked.
+    """
+    recorded = dump_dict.get("initial_ffxml_sha256")
+    ffxml = dump_dict["initial_ffxml"]
+    if recorded is None or not os.path.exists(ffxml) or _sha256(ffxml) == recorded:
+        return
+
+    pattern = f"xmlfiles/epoch_{glob.escape(dump_dict['label'])}-*.xml"
+    same = [path for path in sorted(glob.glob(pattern)) if _sha256(path) == recorded]
+    if same:
+        found = f"{same[0]} holds the force field of the checkpoint"
+    else:
+        found = "no file under xmlfiles/ holds the force field of the checkpoint"
+    raise ValueError(
+        f"{ffxml} is not the force field {trainer_checkpoint} was written "
+        "with. The two are of different checkpoints, which is what a run "
+        "leaves that died while it replaced them, or the file was changed "
+        "since. Pass initial_ffxml to say which force field to go on with: "
+        f"{found}, and initial_ffxml={ffxml!r} takes the file as it is. The "
+        "optimizer state and the histories are those of the checkpoint, "
+        f"written in epoch {dump_dict['epoch']}."
+    )
 
 
 class ThermodynamicTrainer(BaseTrainer):
@@ -1292,16 +1330,23 @@ class ThermodynamicTrainer(BaseTrainer):
         """
         Save the current training state and plots to a checkpoint file.
 
+        The pickle and the force field are written first and renamed only
+        when both are complete, so a write that fails leaves the previous
+        checkpoint. The plots are drawn after that.
+
         Parameters
         ----------
         checkpoint_frequency : int
             Frequency (in epochs) to write checkpoints.
         """
         if self._epoch % checkpoint_frequency == 0:
+            # the pickle first: should the run die between the two renames,
+            # the newer state is the one that is kept, and its force field is
+            # still among the files of the epochs
             with (
                 _replacing(
-                    f"chkpoint_{self.label}.xml", f"train_state_{self.label}.pkl"
-                ) as (xml_tmp, pkl_tmp),
+                    f"train_state_{self.label}.pkl", f"chkpoint_{self.label}.xml"
+                ) as (pkl_tmp, xml_tmp),
                 open(pkl_tmp, "wb") as f,
             ):
                 self.ff.renderXML(xml_tmp)
@@ -1311,6 +1356,8 @@ class ThermodynamicTrainer(BaseTrainer):
                     "md_params": [c.to_dict() for c in self.md_calculators],
                     "restart_args": self._restart_args,
                     "initial_ffxml": f"chkpoint_{self.label}.xml",
+                    # tells from_checkpoint a force field of another checkpoint
+                    "initial_ffxml_sha256": _sha256(xml_tmp),
                     "resample_counter": self.resample_counter,
                     "loss_fn": _picklable(self.loss_fn),
                     "ffparams": self.ffparams,
@@ -1420,6 +1467,14 @@ class ThermodynamicTrainer(BaseTrainer):
 
         The groups of equivalent atoms are those of the checkpoint, unless
         ``initial_ffxml`` is given: they are then found from its charges.
+
+        The force field is read from ``chkpoint_{label}.xml``, the state from
+        the pickle. The pickle records a digest of the force field it was
+        written with, and a file that is another one raises ``ValueError``:
+        the two are then of different checkpoints, which a run that died
+        while replacing them leaves behind, or the file was edited. Passing
+        ``initial_ffxml`` says which force field to go on with and is not
+        checked.
         """
         with open(trainer_checkpoint, "rb") as f:
             dump_dict = pickle.load(f)
@@ -1456,6 +1511,7 @@ class ThermodynamicTrainer(BaseTrainer):
                     f"{trainer_checkpoint} does not record its force field; "
                     "pass initial_ffxml"
                 )
+            _refuse_another_ffxml(trainer_checkpoint, dump_dict)
 
         if lr is None:
             lr = dump_dict["lr"]

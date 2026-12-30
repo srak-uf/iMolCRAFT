@@ -18,19 +18,32 @@ fixes and backwards-compatible additions moves the patch number.
   `checkpoint_frequency`, so `fit(250)` with the default of 100 left epochs
   201 to 249 out of it. It now also writes at the end of the last epoch of
   every call, for every trainer and for the sub-trainers of a `SumTrainer`.
-  The pickle and `chkpoint_{label}.xml` are written under a temporary name
-  and renamed when they are complete, so a run that is killed during the
-  write keeps the previous checkpoint instead of a truncated file.
+  The files of a checkpoint (the pickle, `chkpoint_{label}.xml` and, for a
+  `SumTrainer`, the files of its sub-trainers) are written under temporary
+  names and renamed only when all of them are complete. A failure while they
+  are written leaves every file of the previous checkpoint; it used to leave
+  a truncated pickle, or a `SumTrainer` saved without one of its
+  sub-trainers. The renames follow one another, the pickle first, and a run
+  that dies between two of them, or a rename that fails, still leaves files
+  of two checkpoints. That is now told at the restart: the pickle of a `ThermodynamicTrainer` gains
+  the key `initial_ffxml_sha256`, a digest of the force field it was written
+  with, and `from_checkpoint` raises a `ValueError` when
+  `chkpoint_{label}.xml` is another file, naming the file under `xmlfiles/`
+  that holds the right one. An edited `chkpoint_{label}.xml` is refused the
+  same way; `initial_ffxml` says which force field to go on with and is not
+  checked. `SumTrainer.from_checkpoint` warns of a sub-trainer whose history
+  does not end with the epochs of the joint trainer. Checkpoints without the
+  key are read as before.
   A `checkpoint_frequency` that is not a whole number of 1 or more raises
   `ValueError` before the first step; `0` used to raise `ZeroDivisionError`
-  after it.
+  after it. When writing the checkpoint raises, the epoch still counts, so a
+  later `fit()` on the same trainer does not run its number again.
   A trainer restored with `from_checkpoint` goes on with the epoch after the
   one the checkpoint was written in. It used to run that number a second
   time, which shifted the epoch numbers of the histories and of
   `xmlfiles/epoch_{label}-{N}.xml`, and the epochs at which a
   `DihedralTrainer` relaxes its scans again, by one against a run that was
-  never stopped. Checkpoints of earlier versions load as before and get the
-  new numbering.
+  never stopped. Checkpoints of earlier versions get the new numbering.
   Nothing is written when `fit()` is interrupted, because the trainer is then
   part way through an epoch: the epochs after the last checkpoint are run
   again.

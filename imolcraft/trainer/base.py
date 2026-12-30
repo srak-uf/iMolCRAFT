@@ -5,12 +5,14 @@ from openmm import app
 from openmm.app import ForceField, Modeller
 import contextlib
 import copy
+import hashlib
 import jax
 import jax.numpy as jnp
 import os
 import pickle
 import optax
 import time
+import warnings
 from typing import List, Callable, Optional, Any, Union, Tuple
 from imolcraft.crafter.ffxml import check_vsite
 from imolcraft.crafter.ffxml import merge_xml
@@ -38,30 +40,70 @@ DEFAULT_PARAM_FLOORS = {
 }
 
 
+#: ``(temporary name, name)`` of every file of the checkpoint that is being
+#: written, None when none is. See :func:`_replacing`.
+_pending = None
+
+
+def _remove(paths) -> None:
+    """Delete the files that are there."""
+    for path in paths:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(path)
+
+
 @contextlib.contextmanager
 def _replacing(*paths: str):
     """
-    Temporary names to write the files ``paths`` under.
+    Temporary names to write the files ``paths`` of a checkpoint under.
 
     The temporary files take the place of ``paths`` only after the block has
-    written all of them, one rename right after the other, so a run that is
-    killed while it writes a checkpoint keeps the previous one whole. A block
-    that raises leaves ``paths`` as they were. The temporary files sit next
-    to ``paths``, which is what lets a rename be atomic.
+    written all of them, and a block that raises leaves ``paths`` as they
+    were, so whatever fails while a checkpoint is being written, the previous
+    one is still whole. The temporary files sit next to ``paths``, which is
+    what lets a rename be atomic.
+
+    A block entered inside another one belongs to the same checkpoint: it
+    hands its files to the outermost block, which renames them all after its
+    own, in the order they were given. That is how the sub-trainers of a
+    SumTrainer are saved with it or not at all.
+
+    The renames follow one another and cannot be taken back, so a run that
+    dies between two of them, or a rename that fails, leaves the first files
+    of the new checkpoint next to the last files of the previous one. What is
+    renamed first is therefore what a restart can least do without, and
+    ``from_checkpoint`` has to tell such a mix.
     """
-    temps = [f"{path}.tmp" for path in paths]
+    global _pending
+    pairs = [(f"{path}.tmp", path) for path in paths]
+    temps = [temp for temp, _ in pairs]
+    if _pending is not None:
+        try:
+            yield temps
+        except BaseException:
+            _remove(temps)
+            raise
+        _pending.extend(pairs)
+        return
+
+    _pending = list(pairs)
     try:
         yield temps
-        for temp in temps:
+        for temp, _ in _pending:
             # on disk before it replaces the only good copy
             with open(temp, "rb") as f:
                 os.fsync(f.fileno())
-        for temp, path in zip(temps, paths):
+        for temp, path in _pending:
             os.replace(temp, path)
     finally:
-        for temp in temps:
-            with contextlib.suppress(FileNotFoundError):
-                os.remove(temp)
+        left, _pending = _pending, None
+        _remove(temp for temp, _ in left)
+
+
+def _sha256(path: str) -> str:
+    """Digest of a file, which tells whether it is still the one recorded."""
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 def _check_checkpoint_frequency(checkpoint_frequency) -> None:
@@ -701,6 +743,9 @@ class BaseTrainer:
         epochs after it are lost, and nothing is written on the way out, since
         the trainer is then part way through an epoch.
 
+        An exception out of :meth:`write_checkpoint` leaves the epoch counted,
+        since it was completed: a later call goes on with the next number.
+
         Parameters
         ----------
         steps : int
@@ -729,12 +774,16 @@ class BaseTrainer:
             self.epochs.append(self._epoch)
             self.losses.append(self.loss)
             last = i_epoch == end_epoch - 1
-            if last or i_epoch % checkpoint_frequency == 0:
-                # 1 is what every write_checkpoint takes for "now", those of
-                # the sub-trainers of a SumTrainer included
-                self.write_checkpoint(1 if last else checkpoint_frequency)
-                _print_memory(f"Epoch {i_epoch}, Loss: {self.loss},")
-            self._epoch += 1
+            try:
+                if last or i_epoch % checkpoint_frequency == 0:
+                    # 1 is what every write_checkpoint takes for "now", those
+                    # of the sub-trainers of a SumTrainer included
+                    self.write_checkpoint(1 if last else checkpoint_frequency)
+                    _print_memory(f"Epoch {i_epoch}, Loss: {self.loss},")
+            finally:
+                # after the write, which reads the number, and also when the
+                # write fails: the epoch is in the histories either way
+                self._epoch += 1
             end_time = time.time()
             print("Loss: ", self.loss)
             print("Best Loss: ", self.best_loss, "at epoch ", self.best_epoch)
@@ -1065,17 +1114,49 @@ class SumTrainer(BaseTrainer):
         trainer.losses = dump_dict["losses"]
         trainer.epochs = dump_dict["epochs"]
         trainer._restore_best(dump_dict)
+        trainer._warn_of_other_checkpoints(trainer_checkpoint)
         # hand the restored parameters down, so the sub-trainers agree with the
         # joint vector before the first step
         trainer._scatter_to_subtrainers()
         return trainer
+
+    def _warn_of_other_checkpoints(self, trainer_checkpoint: str) -> None:
+        """
+        Warn of a sub-trainer whose history does not end with the epochs of
+        this trainer, which appends its own to theirs at every step.
+
+        Such a sub-trainer was restored from another checkpoint than the one
+        this trainer was saved in: the files of the three are renamed one
+        after another, so a run that died in between left them apart. The
+        parameters are not affected, they are those of this trainer. One
+        without any history was built anew, which is a way to restore as good
+        as any.
+        """
+        epochs = list(self.epochs)
+        for trainer in (self.trainer1, self.trainer2):
+            theirs = list(trainer.epochs)
+            if epochs and theirs and theirs[-len(epochs):] != epochs:
+                warnings.warn(
+                    f"The sub-trainer {trainer.label} was not restored from the "
+                    f"checkpoint that was written together with "
+                    f"{trainer_checkpoint}: its epochs end with "
+                    f"{theirs[-3:]}, those of {self.label} with {epochs[-3:]}. "
+                    "The parameters and the optimizer state are those of "
+                    f"{trainer_checkpoint}; the history of the sub-trainer and "
+                    "what else its own checkpoint holds (scan geometries, "
+                    "sampling state) are of another epoch.",
+                    stacklevel=3,
+                )
 
     def write_checkpoint(self, checkpoint_frequency: int) -> None:
         """
         Save the current training state and plots to a checkpoint file.
 
         The sub-trainers write their own checkpoints as well; both are needed
-        to resume, see :meth:`from_checkpoint`.
+        to resume, see :meth:`from_checkpoint`. Their files belong to the
+        checkpoint of this trainer: everything is written first and renamed
+        together, so a failure in any of the three leaves the files of all
+        three as they were.
 
         Parameters
         ----------
@@ -1083,36 +1164,32 @@ class SumTrainer(BaseTrainer):
             Frequency (in epochs) to write checkpoints.
         """
         if self._epoch % checkpoint_frequency == 0:
-            with (
-                _replacing(
-                    f"chkpoint_{self.label}.xml", f"train_state_{self.label}.pkl"
-                ) as (xml_tmp, pkl_tmp),
-                open(pkl_tmp, "wb") as f,
-            ):
+            with _replacing(
+                f"train_state_{self.label}.pkl", f"chkpoint_{self.label}.xml"
+            ) as (pkl_tmp, xml_tmp):
                 self.ff.renderXML(xml_tmp)
-                dump_dict = {
-                    "ffparams": self.ffparams,
-                    "opt_state": self.opt_state,
-                    "ffinfo": self.ff.ffinfo,
-                    "rescharges": self.rescharges,
-                    "epoch": self._epoch,
-                    "losses": self.losses,
-                    "epochs": self.epochs,
-                    "label": self.label,
-                    "optimizer_algo": self.optimizer_algo,
-                    "opt_fftypes": self.opt_fftypes,
-                    "lr": self.lr,
-                    "clip": self.clip,
-                    "param_floors": self.param_floors_given,
-                    "weight": self.weight,
-                    **self._best_checkpoint_fields(),
-                    **provenance_fields(),
-                }
-                pickle.dump(dump_dict, f)
+                with open(pkl_tmp, "wb") as f:
+                    dump_dict = {
+                        "ffparams": self.ffparams,
+                        "opt_state": self.opt_state,
+                        "ffinfo": self.ff.ffinfo,
+                        "rescharges": self.rescharges,
+                        "epoch": self._epoch,
+                        "losses": self.losses,
+                        "epochs": self.epochs,
+                        "label": self.label,
+                        "optimizer_algo": self.optimizer_algo,
+                        "opt_fftypes": self.opt_fftypes,
+                        "lr": self.lr,
+                        "clip": self.clip,
+                        "param_floors": self.param_floors_given,
+                        "weight": self.weight,
+                        **self._best_checkpoint_fields(),
+                        **provenance_fields(),
+                    }
+                    pickle.dump(dump_dict, f)
+                self.trainer1.write_checkpoint(checkpoint_frequency)
+                self.trainer2.write_checkpoint(checkpoint_frequency)
 
-            
+            # after the files are in place: a plot must not cost a checkpoint
             plot_learning_curve(self.epochs, self.losses, self.label)
-
-            self.trainer1.write_checkpoint(checkpoint_frequency)
-            self.trainer2.write_checkpoint(checkpoint_frequency)
-

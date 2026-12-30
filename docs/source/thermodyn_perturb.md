@@ -870,13 +870,24 @@ and of the last epoch of each `fit()` call, the trainer writes
 current force field). So the state a `fit()` call ends with is always saved,
 whatever the frequency.
 
-Both files are written under a temporary name (`*.tmp`) and renamed when they
-are complete, so a run that is killed while it writes a checkpoint keeps the
-previous one. A run that stops part way through `fit()` is left with the
-checkpoint of the last such epoch, and the epochs after it have to be run
-again: nothing is saved on the way out, because the trainer is then in the
-middle of an epoch. Choose `checkpoint_frequency` (a whole number, 1 or more)
-by how many epochs you can afford to repeat.
+Both files are first written under a temporary name (`*.tmp`) and renamed, the
+pickle first, only when both are complete. Whatever goes wrong while they are
+written, the previous checkpoint is still there, whole. The two renames cannot
+happen at once, though: a run that dies between them, or a second rename that
+fails, leaves the new pickle next to the force field of the checkpoint before. The pickle therefore records
+a digest of the force field it was written with (`initial_ffxml_sha256`), and
+`from_checkpoint` raises a `ValueError` rather than read the two together. It
+does the same when `chkpoint_{label}.xml` was edited after the run. The message
+names the file under `xmlfiles/` that holds the force field of the pickle, if
+there is one. Pass that file, or whichever force field you want to go on with,
+as `initial_ffxml`, which is never checked. A checkpoint written before the
+digest was recorded is read as it always was.
+
+A run that stops part way through `fit()` is left with the checkpoint of the
+last such epoch, and the epochs after it have to be run again: nothing is
+saved on the way out, because the trainer is then in the middle of an epoch.
+Choose `checkpoint_frequency` (a whole number, 1 or more) by how many epochs
+you can afford to repeat.
 
 Other outputs of a run:
 
