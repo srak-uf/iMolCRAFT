@@ -101,7 +101,7 @@ or returned as a string by `imolcraft.config.template("crafter")`.
 
 Everything is written into the current working directory, not next to the YAML file. `build()` reads the `MOL_{i}/` files of `prep()` again, so a Crafter restored with `load_crafter()` has to be built in the directory it was prepared in.
 
-The external programs behind these steps (Psi4 or Gaussian 16, antechamber, parmchk2 and, for liquids, packmol) are looked up before they are needed, and one that fails stops the run with its output; see {doc}`installation`.
+The external programs behind these steps (Psi4 or Gaussian 16, antechamber, parmchk2 and, for liquids, packmol) are looked up before they are started, and one that fails stops the run with its output; see {doc}`installation`. The Gaussian geometry optimization, which ASE runs, and the Psi4 RESP fit, which openff-recharge runs, report their errors in their own way.
 
 ### Exporter Function
 

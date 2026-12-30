@@ -48,7 +48,7 @@ calculator = DistanceCalculator(
 **Key methods:**
 
 - `do_qmscan(dist_idx=None, do_calc=True, reuse=False)`: one constrained Gaussian 16 optimization per distance, the scanned distance frozen, each point starting from the geometry of the one before. The files are `<directory>/<label>_dist_<i>__<r>.com` and `.log`, with `<r>` the distance to two decimals. `do_calc=False` only writes the inputs. `reuse=True` reads a point that already ran to its end with the very same input from its log instead of running it again, under the conditions described for the [dihedral scans](dihedral.md). Psi4 is not supported for scans. The results are appended to `qm_scan`, so call it once per calculator
-- `do_ffscan(ffxml, dist_idx=None, ini_geom="QM")`: relaxed force-field scan with the distance restrained. `ini_geom="QM"` walks the QM geometries at the QM distances; any other value starts from `atoms` at the distances of `scan_ranges`
+- `do_ffscan(ffxml, dist_idx=None, ini_geom="QM")`: relaxed force-field scan with the distance restrained. `ini_geom="QM"` walks the QM geometries at the QM distances; any other value scans the distances of `scan_ranges`, the first point from `atoms` and each next one from the relaxed geometry before it
 
 ### Loading scans that were run elsewhere
 
@@ -91,8 +91,6 @@ trainer = DistanceTrainer(
     opt_fftypes=["NonbondedForce/charge", "NonbondedForce/sigma"],
     lr=0.005,
 )
-trainer.setup()
-trainer.fit(steps=300, checkpoint_frequency=10)
 ```
 
 | Parameter | Type | Default | Description |
@@ -104,13 +102,13 @@ trainer.fit(steps=300, checkpoint_frequency=10)
 | `loss_fn` | callable | | Usually a `partial` of `loss_energy`; see the [loss parameters](dihedral.md) of the dihedral fit |
 | `relax_steps` | int | `20` | The force-field geometries are relaxed again every `relax_steps` epochs |
 | `opt_fftypes` | list | charge, sigma, epsilon of `NonbondedForce` | Parameters to optimize. `VirtualSite/...` weights can be added for a force field with virtual sites |
-| `lr` | float or list | `0.01` | Learning rate (a list gives one per entry of `opt_fftypes`) |
-| `clip` | float or list | `0.1` | Largest update per step |
+| `lr` | float or list | `0.01` | Learning rate |
+| `clip` | float or list | `0.1` | Largest update per step. `lr` and `clip` are either both numbers or both lists with one value per entry of `opt_fftypes` |
 | `optimizer_algo` | str | `"adam"` | optax optimizer |
 | `label` | str | names and counts joined, e.g. `SN1_Li1` | Prefix of the output files |
 | `param_floors` | dict | LJ floors | Lower bounds, as in {doc}`thermodyn_perturb` |
 
-Charges are optimized per group of equivalent atoms. To keep the net charge of each molecule, register hooks with `add_modifyfn` exactly as for the thermodynamic trainer:
+The charge vector has one entry per atom of each molecule type, in the order of the XML files (here 0 to 9 the succinonitrile, 10 the Li<sup>+</sup>). The trainer optimizes each entry on its own; only the XML files it writes (`loop_*.xml`, `<label>_best.xml`) carry the mean over equivalent atoms. To keep the net charge of each molecule, register hooks with `add_modifyfn` as for the thermodynamic trainer, before `fit` is called:
 
 ```python
 from imolcraft.trainer.dmff_utils import neutralize
@@ -129,6 +127,9 @@ def ffparams_modify(ffparams):
 
 trainer.add_modifyfn("after_grad", grad_modify)
 trainer.add_modifyfn("after_update", ffparams_modify)
+
+trainer.setup()
+trainer.fit(steps=300, checkpoint_frequency=10)
 ```
 
 ### Output Files

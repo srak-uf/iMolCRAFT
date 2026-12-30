@@ -186,8 +186,8 @@ per replica when `sampling_params` is a list; the loss is summed over the
 replicas, and `loss_fn` may likewise be a list with one function per replica.
 
 File format for RDF/ADF data (space or tab-separated, 2 columns; one row per
-bin of the computed curve, so the number of rows has to match the cutoff and
-bin width of the entry):
+bin of the computed curve: `rcut12_A / dr_A` rows for an RDF, with `dr_A`
+0.01 Å by default, and always 180 rows, 1° bins from 0° to 180°, for an ADF):
 ```
 # distance_or_angle   distribution_value
 0.0    0.0
@@ -340,8 +340,9 @@ The results live in the checkpoint, like the rest of the training state:
 The two histories are restored by `from_checkpoint`. The latest values,
 deviations and curves are saved in the checkpoint for reading offline, but a
 restarted trainer does not read them back: `setup` measures them again on the
-trajectories it samples (with `setup=False` they stay empty until `setup`
-runs), and that measurement is not appended to the restored history. Only the scalars appear among the values,
+trajectories it samples. That measurement is not appended to the restored
+history; with `setup=False` the three stay empty until `trainer.setup()` is
+called, which then does append one record at the restored epoch. Only the scalars appear among the values,
 a distribution having none; the deviations hold every entry that has a
 reference. Three figures are written next to the learning curve:
 `validation_LABEL.png`, the values against the epoch with their references,
