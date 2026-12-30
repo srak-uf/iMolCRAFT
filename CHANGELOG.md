@@ -81,6 +81,11 @@ moves the minor number.
   only have their ring carbons renamed from `c3` to `c5`, with the same
   parameters; BF4, PF6, FSA, TFSA, DMC, monoglyme and succinonitrile do not
   change. `gaff-1.x` is not affected.
+- The Crafter uses the geometry Gaussian optimized when `geoopt.software` is
+  `g16`. It kept the input geometry with the optimized energy, so partial
+  charges and QM dihedral scans started from the structure before the
+  optimization. **Charges of such force fields change.** Conformers that reused
+  the result of a similar one, and `software: psi4`, were right.
 - `DihedralCalculator.do_ffscan` with `ini_geom="FF"` scans every dihedral at
   the angles of its own QM scan. With `angles="QM"` or `None`, one call over
   several dihedrals took the angles of the first for all of them.
