@@ -693,11 +693,12 @@ class SumTrainer(BaseTrainer):
 
         self.label = f"{self.trainer1.label}_{self.trainer2.label}"
 
-        xmlfile = merge_xml(self.ffxml_list, f"{self.label}.xml")
-        if restart_xml is not None:
+        if restart_xml is None:
+            self.ffxml = merge_xml(self.ffxml_list, f"{self.label}.xml")
+        else:
+            # not merged as well: that would overwrite a restart file of this name
             print(f"Restarting training from {restart_xml}...")
-            xmlfile = restart_xml
-        self.ffxml = xmlfile
+            self.ffxml = restart_xml
         self.ff = Hamiltonian(self.ffxml)
 
         self.rescharges, self.natoms_list = get_rescharges_from_residues(
@@ -855,6 +856,9 @@ class SumTrainer(BaseTrainer):
             trainer.after_step()
             trainer.epochs.append(self._epoch)
             trainer.losses.append(trainer.loss)
+        # they average the charges of equivalent atoms; without this a restart
+        # would hand the values before the average back to them
+        self.ffparams = self._gather_from_subtrainers()
 
         self.ff = update_ffinfo_from_params(self.ff, self.ffparams)
         self.rescharges = update_rescharges_from_params(
@@ -930,7 +934,10 @@ class SumTrainer(BaseTrainer):
 
         trainer.ffparams = dump_dict["ffparams"]
         trainer.opt_state = dump_dict["opt_state"]
-        trainer.ff.ffinfo = dump_dict["ffinfo"]
+        # The generators of trainer.ff write into the ffinfo they were made
+        # with, so that one is filled instead of replaced by the pickled one.
+        trainer.ff = update_ffinfo_from_params(trainer.ff, trainer.ffparams)
+        trainer.ff.getParameters().parameters = trainer.ffparams
         trainer._epoch = dump_dict["epoch"]
         trainer.losses = dump_dict["losses"]
         trainer.epochs = dump_dict["epochs"]

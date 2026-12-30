@@ -2371,3 +2371,66 @@ def test_sum_of_a_trainer_with_and_one_without_virtual_sites(
     np.testing.assert_array_equal(
         joint.ffparams["VirtualSite"]["vsite_w2_type_2"], sites
     )
+
+
+def test_a_restored_sum_writes_its_current_parameters(sum_trainer_env, tmp_path):
+    """Lennard-Jones values too, which the generators of the force field write"""
+    from dmff import Hamiltonian
+    from imolcraft.trainer.base import SumTrainer
+
+    types = ["NonbondedForce/charge", "NonbondedForce/sigma"]
+    trainer = SumTrainer(
+        sum_trainer_env("t1"), sum_trainer_env("t2"), opt_fftypes=types, lr=0.01
+    )
+    trainer.setup()
+    trainer.fit(steps=1, checkpoint_frequency=1)
+    restored = SumTrainer.from_checkpoint(
+        str(tmp_path / f"train_state_{trainer.label}.pkl"),
+        sum_trainer_env("t1"), sum_trainer_env("t2"),
+    )
+    restored.setup()
+
+    def written():
+        restored.ff.renderXML("written.xml")
+        return Hamiltonian("written.xml").getParameters().parameters["NonbondedForce"]
+
+    np.testing.assert_allclose(
+        written()["sigma"], restored.ffparams["NonbondedForce"]["sigma"]
+    )
+    restored.fit(steps=1, checkpoint_frequency=1000)
+    np.testing.assert_allclose(
+        written()["sigma"], restored.ffparams["NonbondedForce"]["sigma"]
+    )
+
+
+def test_the_joint_parameters_follow_what_after_step_changes(sum_trainer_env):
+    """ThermodynamicTrainer averages the charges of equivalent atoms there"""
+    outer, inner, leaves = _nested(sum_trainer_env)
+
+    def average(leaf):
+        charge = leaf.ffparams["NonbondedForce"]["charge"]
+        leaf.ffparams["NonbondedForce"]["charge"] = jnp.full_like(charge, charge.mean())
+
+    for leaf in leaves:
+        leaf.after_step = lambda leaf=leaf: average(leaf)
+    outer.setup()
+    outer.fit(steps=2, checkpoint_frequency=1000)
+    for trainer, own in ((outer, leaves), (inner, leaves[:2])):
+        np.testing.assert_array_equal(
+            _charge(trainer), np.concatenate([_charge(leaf) for leaf in own])
+        )
+
+
+def test_restart_xml_is_not_overwritten(sum_trainer_env):
+    """The file of a previous run has the name a new merge would use"""
+    from imolcraft.trainer.base import SumTrainer
+
+    options = {"opt_fftypes": ["NonbondedForce/charge"]}
+    first = SumTrainer(sum_trainer_env("t1"), sum_trainer_env("t2"), **options)
+    with open(first.ffxml, "a") as handle:
+        handle.write("<!-- mine -->")
+    SumTrainer(
+        sum_trainer_env("t1"), sum_trainer_env("t2"), restart_xml=first.ffxml, **options
+    )
+    with open(first.ffxml) as handle:
+        assert handle.read().endswith("<!-- mine -->")

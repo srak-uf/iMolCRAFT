@@ -76,6 +76,12 @@ file changes, so it moves the minor number.
 - `SumTrainer` starts from the current parameters of its trainers. It went back
   to the XML files they were created from, also when they had been trained.
   Values from `restart_xml` now reach the sub-trainers before the first step.
+- A `SumTrainer` restored with `from_checkpoint` writes its current
+  Lennard-Jones and bonded parameters to the joint XML; they stayed at the
+  values of the checkpoint. The XML files of the sub-trainers were right.
+- `SumTrainer` keeps the charges its trainers averaged over equivalent atoms, so
+  a restart no longer continues with those from before the average, and
+  `restart_xml` is no longer overwritten when it has the name of the merged XML.
 - The `opt_fftypes` of the outermost `SumTrainer` decide which non-finite
   gradients matter, at every level.
 - A NaN or Inf produced by an "after_grad" hook no longer gets into the
