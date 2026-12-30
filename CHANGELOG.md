@@ -13,6 +13,27 @@ fixes and backwards-compatible additions moves the patch number.
 
 ### Changed
 
+- **The checkpoint of a trainer holds the last epoch of the run.** `fit()`
+  wrote `train_state_{label}.pkl` only at the epochs that are multiples of
+  `checkpoint_frequency`, so `fit(250)` with the default of 100 left epochs
+  201 to 249 out of it. It now also writes at the end of the last epoch of
+  every call, for every trainer and for the sub-trainers of a `SumTrainer`.
+  The pickle and `chkpoint_{label}.xml` are written under a temporary name
+  and renamed when they are complete, so a run that is killed during the
+  write keeps the previous checkpoint instead of a truncated file.
+  A `checkpoint_frequency` that is not a whole number of 1 or more raises
+  `ValueError` before the first step; `0` used to raise `ZeroDivisionError`
+  after it.
+  A trainer restored with `from_checkpoint` goes on with the epoch after the
+  one the checkpoint was written in. It used to run that number a second
+  time, which shifted the epoch numbers of the histories and of
+  `xmlfiles/epoch_{label}-{N}.xml`, and the epochs at which a
+  `DihedralTrainer` relaxes its scans again, by one against a run that was
+  never stopped. Checkpoints of earlier versions load as before and get the
+  new numbering.
+  Nothing is written when `fit()` is interrupted, because the trainer is then
+  part way through an epoch: the epochs after the last checkpoint are run
+  again.
 - **A failed external program stops the run.** Gaussian (the dihedral and
   distance scans and the ESP of RESP), antechamber (GAFF atom types and
   AM1-BCC), parmchk2 and Psi4 are now started through

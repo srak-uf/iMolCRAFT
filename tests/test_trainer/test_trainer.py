@@ -309,4 +309,5 @@ class TestThermodynamicTrainer:
         with open("train_state_test_tp.pkl", "rb") as f:
             dump = pickle.load(f)
         assert dump['target_log'] == 'medium'
-        assert [record['epoch'] for record in dump['target_history']] == list(range(3))
+        # the checkpoint of the last epoch, although 3 is no multiple of 2
+        assert [record['epoch'] for record in dump['target_history']] == list(range(4))

@@ -26,8 +26,10 @@ from ..trainer.dmff_utils import (
 from .loss import _NPT_ENSEMBLES
 from .base import (
     BaseTrainer,
+    _epoch_after_checkpoint,
     _loss_is_invalid,
     _print_memory,
+    _replacing,
     plot_learning_curve,
 )
 from ..provenance import provenance_fields
@@ -330,7 +332,10 @@ class DistanceTrainer(_ScanTrainerMixin, BaseTrainer):
             Frequency (in epochs) to write checkpoints.
         """
         if self._epoch % checkpoint_frequency == 0:
-            with open(f"train_state_{self.label}.pkl", "wb") as f:
+            with (
+                _replacing(f"train_state_{self.label}.pkl") as (pkl_tmp,),
+                open(pkl_tmp, "wb") as f,
+            ):
                 dump_dict = {
                     "ffparams": self.ffparams,
                     "opt_state": self.opt_state,
@@ -506,7 +511,10 @@ class DihedralTrainer(_ScanTrainerMixin, BaseTrainer):
             Frequency (in epochs) to write checkpoints.
         """
         if self._epoch % checkpoint_frequency == 0:
-            with open(f"train_state_{self.label}.pkl", "wb") as f:
+            with (
+                _replacing(f"train_state_{self.label}.pkl") as (pkl_tmp,),
+                open(pkl_tmp, "wb") as f,
+            ):
                 pickle.dump(
                     {
                         "ffparams": self.ffparams,
@@ -548,7 +556,9 @@ class DihedralTrainer(_ScanTrainerMixin, BaseTrainer):
         Rebuild a DihedralTrainer from a checkpoint.
 
         The scan geometries and the neighbour lists come from the checkpoint,
-        so :meth:`setup` does not have to run the force field scan again.
+        so :meth:`setup` does not have to run the force field scan again. The
+        run goes on with the epoch after the one the checkpoint was written
+        in.
 
         Parameters
         ----------
@@ -601,7 +611,7 @@ class DihedralTrainer(_ScanTrainerMixin, BaseTrainer):
         trainer.rescharges = dump_dict["rescharges"]
         trainer.inputs["positions"] = dump_dict["positions"]
         trainer.inputs["pairs"] = dump_dict["pairs"]
-        trainer._epoch = dump_dict["epoch"]
+        trainer._epoch = _epoch_after_checkpoint(dump_dict)
         trainer.losses = dump_dict["losses"]
         trainer.epochs = dump_dict["epochs"]
         trainer._restore_best(dump_dict)
@@ -1288,8 +1298,13 @@ class ThermodynamicTrainer(BaseTrainer):
             Frequency (in epochs) to write checkpoints.
         """
         if self._epoch % checkpoint_frequency == 0:
-            self.ff.renderXML(f"chkpoint_{self.label}.xml")
-            with open(f"train_state_{self.label}.pkl", "wb") as f:
+            with (
+                _replacing(
+                    f"chkpoint_{self.label}.xml", f"train_state_{self.label}.pkl"
+                ) as (xml_tmp, pkl_tmp),
+                open(pkl_tmp, "wb") as f,
+            ):
+                self.ff.renderXML(xml_tmp)
                 dump_dict = {
                     # the recipe of every MD, defaults filled in, so a restart
                     # samples exactly what this run sampled
@@ -1388,7 +1403,8 @@ class ThermodynamicTrainer(BaseTrainer):
 
         >>> trainer = ThermodynamicTrainer.from_checkpoint("train_state_x.pkl")
 
-        picks the run up where it stopped. Passing an argument overrides what
+        picks the run up where it stopped, with the epoch after the one the
+        checkpoint was written in. Passing an argument overrides what
         the checkpoint says, which is how a run is resumed with a different
         loss, a different learning rate or on a different device.
 
@@ -1537,7 +1553,7 @@ class ThermodynamicTrainer(BaseTrainer):
 
         trainer.losses = dump_dict["losses"]
         trainer.epochs = dump_dict["epochs"]
-        trainer._epoch = dump_dict["epoch"]
+        trainer._epoch = _epoch_after_checkpoint(dump_dict)
         trainer.resample_counter = dump_dict.get("resample_counter", 0)
         trainer.validation_history = dump_dict.get("validation_history", [])
         trainer.validation_dev_history = dump_dict.get("validation_dev_history", [])

@@ -240,10 +240,11 @@ plt.show()
 | `<label>.xml` | Starting force field |
 | `xmlfiles/loop_<label>-<epoch>.xml` | Force field at every relaxed scan |
 | `<label>_best.xml` | Force field of the smallest loss (`best_epoch`, `best_params`, `best_loss`) |
-| `train_state_<label>.pkl` | Checkpoint, every `checkpoint_frequency` epochs of `fit(steps, checkpoint_frequency=100)` |
+| `train_state_<label>.pkl` | Checkpoint, every `checkpoint_frequency` epochs of `fit(steps, checkpoint_frequency=100)` and after its last epoch |
 
 `fit()` continues from the last epoch when called again. A run is resumed with
-`DihedralTrainer.from_checkpoint("train_state_dmc1.pkl", ffxml, pdbfile, loss_fn=lossfn)`; the scan geometries come from the checkpoint.
+`DihedralTrainer.from_checkpoint("train_state_dmc1.pkl", ffxml, pdbfile, loss_fn=lossfn)`; the scan geometries come from the checkpoint,
+and the run goes on with the epoch after the one the checkpoint was written in.
 Gradients and parameters can be modified at every step with
 `trainer.add_modifyfn("after_grad" | "after_update", fn)` (see {doc}`thermodyn_perturb`).
 

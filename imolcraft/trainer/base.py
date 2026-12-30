@@ -3,6 +3,7 @@ from dmff.api.xmlio import XMLIO
 from dmff.optimize import MultiTransform, genOptimizer
 from openmm import app
 from openmm.app import ForceField, Modeller
+import contextlib
 import copy
 import jax
 import jax.numpy as jnp
@@ -35,6 +36,63 @@ DEFAULT_PARAM_FLOORS = {
     "NonbondedForce/sigma": 1e-3,
     "NonbondedForce/epsilon": 0.0,
 }
+
+
+@contextlib.contextmanager
+def _replacing(*paths: str):
+    """
+    Temporary names to write the files ``paths`` under.
+
+    The temporary files take the place of ``paths`` only after the block has
+    written all of them, one rename right after the other, so a run that is
+    killed while it writes a checkpoint keeps the previous one whole. A block
+    that raises leaves ``paths`` as they were. The temporary files sit next
+    to ``paths``, which is what lets a rename be atomic.
+    """
+    temps = [f"{path}.tmp" for path in paths]
+    try:
+        yield temps
+        for temp in temps:
+            # on disk before it replaces the only good copy
+            with open(temp, "rb") as f:
+                os.fsync(f.fileno())
+        for temp, path in zip(temps, paths):
+            os.replace(temp, path)
+    finally:
+        for temp in temps:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(temp)
+
+
+def _check_checkpoint_frequency(checkpoint_frequency) -> None:
+    """Refuse a frequency that is not a whole number of epochs, 1 or more."""
+    try:
+        valid = checkpoint_frequency >= 1 and checkpoint_frequency == int(
+            checkpoint_frequency
+        )
+    except (TypeError, ValueError, OverflowError):
+        valid = False
+    if not valid:
+        raise ValueError(
+            "checkpoint_frequency must be a whole number of epochs, 1 or more; "
+            f"got {checkpoint_frequency!r}"
+        )
+
+
+def _epoch_after_checkpoint(dump_dict: dict) -> int:
+    """
+    The number of the epoch a run restored from ``dump_dict`` goes on with.
+
+    :meth:`BaseTrainer.fit` writes a checkpoint at the end of an epoch and
+    ``epoch`` is the number of that epoch, already the last entry of
+    ``epochs``, so the run goes on with the one after it. A checkpoint
+    written by hand between two calls of ``fit`` holds the number of the next
+    epoch and is taken at its word.
+    """
+    epoch, epochs = dump_dict["epoch"], dump_dict["epochs"]
+    if len(epochs) > 0 and epochs[-1] >= epoch:
+        return epochs[-1] + 1
+    return epoch
 
 
 def _print_memory(tag: str) -> None:
@@ -619,6 +677,11 @@ class BaseTrainer:
         """
         This method writes the current state of the trainer to a checkpoint file.
         It can be overridden in subclasses to implement custom behavior.
+
+        :meth:`fit` calls it at the end of an epoch, with the frequency it was
+        given when the epoch is a multiple of it, and with 1 after the last
+        epoch of the call. An implementation writes when ``self._epoch`` is a
+        multiple of ``checkpoint_frequency``, so 1 means "now".
         """
         pass
 
@@ -631,13 +694,23 @@ class BaseTrainer:
 
         Only finite losses can become the best; NaN epochs stay in ``losses``.
 
+        A checkpoint is written at the end of every epoch whose number is a
+        multiple of ``checkpoint_frequency`` and at the end of the last epoch
+        of the call, so the state a call ends with is always saved. A call
+        that is interrupted leaves the checkpoint of the last such epoch: the
+        epochs after it are lost, and nothing is written on the way out, since
+        the trainer is then part way through an epoch.
+
         Parameters
         ----------
         steps : int
             Number of training steps (epochs).
         checkpoint_frequency : int, optional
-            Frequency (in epochs) to write checkpoints (default: 100).
+            Frequency (in epochs) to write checkpoints (default: 100). A whole
+            number, 1 or more; anything else raises ``ValueError`` before the
+            first step.
         """
+        _check_checkpoint_frequency(checkpoint_frequency)
         self.checkpoint_frequency = checkpoint_frequency
         start_epoch = self._epoch
         end_epoch = start_epoch + steps
@@ -655,8 +728,11 @@ class BaseTrainer:
                 self.ff.renderXML(f"{self.label}_best.xml")
             self.epochs.append(self._epoch)
             self.losses.append(self.loss)
-            if i_epoch % checkpoint_frequency == 0:
-                self.write_checkpoint(checkpoint_frequency)
+            last = i_epoch == end_epoch - 1
+            if last or i_epoch % checkpoint_frequency == 0:
+                # 1 is what every write_checkpoint takes for "now", those of
+                # the sub-trainers of a SumTrainer included
+                self.write_checkpoint(1 if last else checkpoint_frequency)
                 _print_memory(f"Epoch {i_epoch}, Loss: {self.loss},")
             self._epoch += 1
             end_time = time.time()
@@ -924,7 +1000,9 @@ class SumTrainer(BaseTrainer):
         the calculators, inputs and estimators that this class does not
         duplicate. What only lives here is the joint optimizer state, which is
         why reading the two sub-checkpoints alone is not enough to continue a
-        run: the momenta of the joint optimizer would restart from zero.
+        run: the momenta of the joint optimizer would restart from zero. The
+        run goes on with the epoch after the one the checkpoint was written
+        in.
 
         Parameters
         ----------
@@ -983,7 +1061,7 @@ class SumTrainer(BaseTrainer):
         trainer.ffparams = dump_dict["ffparams"]
         trainer.opt_state = dump_dict["opt_state"]
         trainer._sync_force_field()
-        trainer._epoch = dump_dict["epoch"]
+        trainer._epoch = _epoch_after_checkpoint(dump_dict)
         trainer.losses = dump_dict["losses"]
         trainer.epochs = dump_dict["epochs"]
         trainer._restore_best(dump_dict)
@@ -1005,8 +1083,13 @@ class SumTrainer(BaseTrainer):
             Frequency (in epochs) to write checkpoints.
         """
         if self._epoch % checkpoint_frequency == 0:
-            self.ff.renderXML(f"chkpoint_{self.label}.xml")
-            with open(f"train_state_{self.label}.pkl", "wb") as f:
+            with (
+                _replacing(
+                    f"chkpoint_{self.label}.xml", f"train_state_{self.label}.pkl"
+                ) as (xml_tmp, pkl_tmp),
+                open(pkl_tmp, "wb") as f,
+            ):
+                self.ff.renderXML(xml_tmp)
                 dump_dict = {
                     "ffparams": self.ffparams,
                     "opt_state": self.opt_state,

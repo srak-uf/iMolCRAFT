@@ -721,6 +721,11 @@ without running the MD. Any argument given overrides what the checkpoint says,
 which is how a run is resumed with a different learning rate or on a different
 device.
 
+The restored trainer goes on with the epoch after the one the checkpoint was
+written in, so the epoch numbers in the histories and in
+`xmlfiles/epoch_{label}-{N}.xml` carry on as they would have in a run that was
+never stopped.
+
 Two things cannot be recorded and have to be supplied again:
 
 - a `loss_fn` written as a lambda, since it cannot be pickled. It is stored as
@@ -859,8 +864,20 @@ This approach enables sophisticated parameter optimization strategies while main
 
 ### 2. Results and restarts
 
-Every `checkpoint_frequency` epochs the trainer writes `train_state_{label}.pkl`
-(the complete state) and `chkpoint_{label}.xml` (the current force field).
+At the end of every epoch whose number is a multiple of `checkpoint_frequency`,
+and of the last epoch of each `fit()` call, the trainer writes
+`train_state_{label}.pkl` (the complete state) and `chkpoint_{label}.xml` (the
+current force field). So the state a `fit()` call ends with is always saved,
+whatever the frequency.
+
+Both files are written under a temporary name (`*.tmp`) and renamed when they
+are complete, so a run that is killed while it writes a checkpoint keeps the
+previous one. A run that stops part way through `fit()` is left with the
+checkpoint of the last such epoch, and the epochs after it have to be run
+again: nothing is saved on the way out, because the trainer is then in the
+middle of an epoch. Choose `checkpoint_frequency` (a whole number, 1 or more)
+by how many epochs you can afford to repeat.
+
 Other outputs of a run:
 
 | File | Content |
