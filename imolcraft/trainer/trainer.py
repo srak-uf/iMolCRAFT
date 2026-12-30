@@ -8,7 +8,7 @@ import jax.numpy as jnp
 import os
 import mdtraj as md
 from jax import value_and_grad, jit
-from jax.tree_util import tree_map
+from jax.tree_util import tree_leaves, tree_map, tree_structure
 from ..calculator.md import MDCalculator, resolve_nonbondedmethod
 from ..trainer.dmff_utils import (
     update_rescharges_from_params,
@@ -1081,7 +1081,9 @@ class ThermodynamicTrainer(BaseTrainer):
         # the force field the trainer starts from is the one of this epoch
         self._record_validation(self._epoch)
         self.estimator.optimize_mbar()
-        self.opt_state = self.optimizer.init(self.ffparams)
+        # one restored by from_checkpoint(setup=False) is kept
+        if getattr(self, "opt_state", None) is None:
+            self.opt_state = self.optimizer.init(self.ffparams)
 
     def get_loss_gradients(self) -> Tuple[Any, Any]:
         """
@@ -1517,14 +1519,24 @@ class ThermodynamicTrainer(BaseTrainer):
         trainer.ffxml = initial_ffxml
 
         # setup samples the restored force field and fills the MBAR estimator,
-        # without which the trainer cannot be fitted. It also initializes the
-        # optimizer, so the recorded state is put back afterwards.
+        # without which the trainer cannot be fitted. The optimizer goes on from
+        # the recorded state, unless other settings or another force
+        # field ask for another one.
+        fresh = trainer.optimizer.init(trainer.ffparams)
+        recorded = dump_dict["opt_state"]
+        if tree_structure(recorded) == tree_structure(fresh) and (
+            list(map(jnp.shape, tree_leaves(recorded)))
+            == list(map(jnp.shape, tree_leaves(fresh)))
+        ):
+            trainer.opt_state = recorded
+        else:
+            print("The recorded optimizer state does not fit the optimizer; starting a new one")
+            trainer.opt_state = fresh
         if setup:
             trainer.setup()
 
         trainer.losses = dump_dict["losses"]
         trainer.epochs = dump_dict["epochs"]
-        trainer.opt_state = dump_dict["opt_state"]
         trainer._epoch = dump_dict["epoch"]
         trainer.resample_counter = dump_dict.get("resample_counter", 0)
         trainer.validation_history = dump_dict.get("validation_history", [])

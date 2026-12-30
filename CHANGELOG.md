@@ -72,6 +72,12 @@ moves the minor number.
 
 ### Fixed
 
+- `ThermodynamicTrainer.setup` keeps the optimizer state of a trainer restored
+  with `from_checkpoint(..., setup=False)`. It was initialized again, so the
+  run went on without its Adam momenta. `SumTrainer` was not affected.
+  A restart with another `optimizer_algo`, other `opt_fftypes` or a force field
+  with other parameters starts a new optimizer instead of failing at the first
+  step.
 - `ThermodynamicTrainer.from_checkpoint` and `SumTrainer.from_checkpoint` keep
   the groups of equivalent atoms of the run. They were found again from the
   trained charges, so two groups of one atom type whose charges had come within
