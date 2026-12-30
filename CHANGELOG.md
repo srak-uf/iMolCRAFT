@@ -61,6 +61,17 @@ file changes, so it moves the minor number.
   (`outOfPlane`) interleaved in one box.
 - `imolcraft.io.exporter_lmp.write_lammps(topology, system, positions,
   filename)` writes a data file from in-memory OpenMM objects.
+- `SumTrainer(..., weight="auto")` sets the weights from the losses of the
+  first step: every trainer below it that is not itself a SumTrainer, nested
+  ones included, gets `w_i = mean_j L_j / L_i`, so that each weighted loss
+  starts at the mean and their sum at the unweighted sum. The first step is
+  already taken with these weights. They are fixed from then on, printed,
+  kept in `SumTrainer.auto_weights` (labels, first losses, weights, epoch)
+  and in the checkpoint under `auto_weights`, and `from_checkpoint` restores
+  them instead of recomputing them. A nested SumTrainer must be built with
+  the default weight, as its weights are set from these. The default
+  `weight=[1.0, 1.0]` behaves as before, and checkpoints without
+  `auto_weights` still load.
 
 ### Fixed
 

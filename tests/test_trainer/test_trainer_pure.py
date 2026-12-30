@@ -376,6 +376,171 @@ def test_sumtrainer_can_continue_after_restore(sum_trainer_env, tmp_path):
     assert restored._epoch > before
 
 
+def _fixed_loss(trainer, loss, slope):
+    """Let a sub-trainer return a fixed loss and gradients slope * params + 0.1"""
+    import jax
+
+    trainer.get_loss_gradients = lambda: (
+        jnp.float32(loss),
+        jax.tree_util.tree_map(lambda x: slope * x + 0.1, trainer.ffparams),
+    )
+    return trainer
+
+
+def _same_tree(a, b):
+    import jax
+
+    return jax.tree_util.tree_all(
+        jax.tree_util.tree_map(lambda x, y: bool(jnp.allclose(x, y, rtol=1e-6)), a, b)
+    )
+
+
+def test_sumtrainer_auto_weight_matches_fixed_weights(sum_trainer_env):
+    """w_i = mean(L) / L_i from the first losses; every step, the first one
+    included, then equals a SumTrainer built with those weights"""
+    from imolcraft.trainer.base import SumTrainer
+
+    make = sum_trainer_env
+    kwargs = {"opt_fftypes": ["NonbondedForce/charge"], "lr": 0.01, "clip": 0.1}
+    auto = SumTrainer(
+        _fixed_loss(make("t1"), 2.0, 0.5), _fixed_loss(make("t2"), 0.02, -0.3),
+        weight="auto", **kwargs,
+    )
+    fixed = SumTrainer(
+        _fixed_loss(make("t1"), 2.0, 0.5), _fixed_loss(make("t2"), 0.02, -0.3),
+        weight=[0.505, 50.5], **kwargs,
+    )
+    for trainer in (auto, fixed):
+        trainer.setup()
+        trainer.fit(steps=3, checkpoint_frequency=10)
+
+    assert auto.weight == pytest.approx([0.505, 50.5])
+    assert auto.auto_weights["labels"] == ["t1", "t2"]
+    assert auto.auto_weights["loss0"] == pytest.approx([2.0, 0.02])
+    assert auto.auto_weights["weights"] == pytest.approx([0.505, 50.5])
+    assert auto.auto_weights["epoch"] == 0
+    assert [float(x) for x in auto.losses] == pytest.approx([2.02] * 3)
+    assert [float(x) for x in auto.losses] == pytest.approx([float(x) for x in fixed.losses])
+    assert _same_tree(auto.ffparams, fixed.ffparams)
+    assert _same_tree(auto.opt_state, fixed.opt_state)
+
+
+def test_sumtrainer_auto_weight_reaches_nested_trainers(sum_trainer_env):
+    """Leaves below a nested SumTrainer are weighted one by one"""
+    from imolcraft.trainer.base import SumTrainer
+
+    make = sum_trainer_env
+    kwargs = {"opt_fftypes": ["NonbondedForce/charge"], "lr": 0.01, "clip": 0.1}
+    losses = np.array([2.0, 0.02, 1.0])
+    w = losses.mean() / losses
+
+    def build(weight, inner_weight):
+        inner = SumTrainer(
+            _fixed_loss(make("a"), 2.0, 0.5), _fixed_loss(make("b"), 0.02, -0.3),
+            weight=inner_weight, **kwargs,
+        )
+        return SumTrainer(inner, _fixed_loss(make("c"), 1.0, 0.2), weight=weight, **kwargs)
+
+    auto = build("auto", [1.0, 1.0])
+    fixed = build([1.0, w[2]], [w[0], w[1]])
+    for trainer in (auto, fixed):
+        trainer.setup()
+        trainer.fit(steps=2, checkpoint_frequency=10)
+
+    assert auto.auto_weights["labels"] == ["a", "b", "c"]
+    assert auto.auto_weights["weights"] == pytest.approx(w.tolist())
+    assert auto.trainer1.weight == pytest.approx(w[:2].tolist())
+    assert auto.weight == pytest.approx([1.0, w[2]])
+    assert float(auto.loss1) == pytest.approx(float(fixed.loss1))
+    assert [float(x) for x in auto.losses] == pytest.approx([float(x) for x in fixed.losses])
+    assert _same_tree(auto.ffparams, fixed.ffparams)
+
+
+def test_sumtrainer_auto_weight_refuses_what_it_cannot_do(sum_trainer_env):
+    from imolcraft.trainer.base import SumTrainer
+
+    make = sum_trainer_env
+    kwargs = {"opt_fftypes": ["NonbondedForce/charge"], "lr": 0.01, "clip": 0.1}
+    with pytest.raises(ValueError, match="'auto'"):
+        SumTrainer(make("t1"), make("t2"), weight="mean", **kwargs)
+    for inner_weight in ([1.0, 2.0], "auto"):
+        inner = SumTrainer(make("a"), make("b"), weight=inner_weight, **kwargs)
+        with pytest.raises(ValueError, match="default weight"):
+            SumTrainer(inner, make("c"), weight="auto", **kwargs)
+
+    trainer = SumTrainer(
+        _fixed_loss(make("t1"), 1.0, 0.5), _fixed_loss(make("t2"), 0.0, 0.5),
+        weight="auto", **kwargs,
+    )
+    trainer.setup()
+    with pytest.raises(ValueError, match="finite positive"):
+        trainer.get_loss_gradients()
+
+
+def test_sumtrainer_auto_weight_survives_a_restart(sum_trainer_env, tmp_path):
+    """The stored weights are used again, not recomputed from the new losses"""
+    import pickle
+
+    from imolcraft.trainer.base import SumTrainer
+
+    make = sum_trainer_env
+    trainer = SumTrainer(
+        _fixed_loss(make("t1"), 2.0, 0.5), _fixed_loss(make("t2"), 0.02, -0.3),
+        opt_fftypes=["NonbondedForce/charge"], weight="auto", lr=0.01, clip=0.1,
+    )
+    trainer.setup()
+    trainer.fit(steps=1, checkpoint_frequency=1)
+
+    ckpt = str(tmp_path / f"train_state_{trainer.label}.pkl")
+    with open(ckpt, "rb") as f:
+        dump = pickle.load(f)
+    assert dump["auto_weights"] == trainer.auto_weights
+    assert dump["weight"] == pytest.approx([0.505, 50.5])
+
+    for weight in (None, "auto"):
+        restored = SumTrainer.from_checkpoint(
+            ckpt, _fixed_loss(make("t1"), 5.0, 0.5), _fixed_loss(make("t2"), 7.0, -0.3),
+            weight=weight,
+        )
+        restored.setup()
+        restored.fit(steps=1, checkpoint_frequency=10)
+        assert restored.auto_weights == trainer.auto_weights
+        assert restored.weight == pytest.approx([0.505, 50.5])
+        assert float(restored.loss) == pytest.approx(0.505 * 5.0 + 50.5 * 7.0)
+
+    # a list of weights overrides the stored ones
+    restored = SumTrainer.from_checkpoint(ckpt, make("t1"), make("t2"), weight=[1.0, 3.0])
+    assert restored.weight == [1.0, 3.0] and restored.auto_weights is None
+
+
+def test_sumtrainer_default_weight_is_unchanged(sum_trainer_env, tmp_path):
+    """Without "auto" the weights stay as given; an older checkpoint without
+    auto_weights still restores"""
+    import pickle
+
+    from imolcraft.trainer.base import SumTrainer
+
+    make = sum_trainer_env
+    trainer = SumTrainer(
+        _fixed_loss(make("t1"), 2.0, 0.5), _fixed_loss(make("t2"), 0.02, -0.3),
+        opt_fftypes=["NonbondedForce/charge"], lr=0.01, clip=0.1,
+    )
+    trainer.setup()
+    trainer.fit(steps=1, checkpoint_frequency=1)
+    assert trainer.weight == [1.0, 1.0] and trainer.auto_weights is None
+    assert float(trainer.losses[0]) == pytest.approx(2.02)
+
+    ckpt = str(tmp_path / f"train_state_{trainer.label}.pkl")
+    with open(ckpt, "rb") as f:
+        dump = pickle.load(f)
+    assert dump["auto_weights"] is None
+    del dump["auto_weights"]
+    with open(ckpt, "wb") as f:
+        pickle.dump(dump, f)
+    restored = SumTrainer.from_checkpoint(ckpt, make("t1"), make("t2"))
+    assert restored.weight == [1.0, 1.0] and restored.auto_weights is None
+
+
 def test_every_trainer_supports_checkpointing():
     """All four classes have their own write_checkpoint and from_checkpoint"""
     from imolcraft.trainer import (

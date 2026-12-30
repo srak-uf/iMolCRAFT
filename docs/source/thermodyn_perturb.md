@@ -908,6 +908,12 @@ It takes the same `optimizer_algo`, `lr`, `clip`, `param_floors` and
 `SumTrainer.from_checkpoint(path, trainer1, trainer2)` restores it. Its
 `setup()` sets up both sub-trainers, so call it once on the `SumTrainer` (also
 after `from_checkpoint`) and not on the sub-trainers.
+
+`weight="auto"` balances the trainers instead: each trainer below the
+`SumTrainer` that is not itself one, through nested `SumTrainer`s, gets
+`w_i = mean_j L_j / L_i` from the losses of the first step, so that all start
+at the same weighted loss. The weights are fixed from then on and stored in
+`auto_weights` and the checkpoint; `from_checkpoint` keeps them.
 -->
 
 ## Advantages

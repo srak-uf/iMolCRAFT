@@ -4,6 +4,7 @@ from openmm import app
 from openmm.app import ForceField, Modeller
 import jax
 import jax.numpy as jnp
+import numpy as np
 import os
 import pickle
 import optax
@@ -582,16 +583,56 @@ class BaseTrainer:
 class SumTrainer(BaseTrainer):
     def __init__(self, trainer1, trainer2,
                  opt_fftypes: List[str],
-                 weight: List[float] = [1.0, 1.0],
+                 weight: Union[List[float], str] = [1.0, 1.0],
                  optimizer_algo: str = "adam",
                  lr: Union[float, List[float]] = 0.0001,
                  clip: Union[float, List[float]] = 0.1,
                  param_floors: Optional[dict] = None,
                  restart_xml: Optional[str] = None
                  ):
+        """
+        Optimize one parameter vector against the weighted sum of the losses of
+        two trainers.
+
+        Parameters
+        ----------
+        trainer1, trainer2 : BaseTrainer
+            The trainers to combine. Either may itself be a SumTrainer.
+        opt_fftypes : list of str
+            Force field parameter types to optimize.
+        weight : list of float or "auto", optional
+            Weights of the two losses (default: [1.0, 1.0]). ``"auto"`` weights
+            every non-SumTrainer trainer below this one, nested ones included,
+            by ``w_i = mean_j L_j / L_i`` from the losses ``L_i`` of the first
+            step, so that each weighted loss starts at the mean and their sum
+            at the unweighted sum. The weights are fixed from then on, stored
+            in ``auto_weights`` and the checkpoint, and not recomputed on a
+            restart. A nested SumTrainer has its weights set from these and
+            must be built with the default weight; its "after_grad" hook sees
+            the gradients of that first step before they are weighted.
+        optimizer_algo, lr, clip, param_floors, restart_xml : optional
+            As for :class:`BaseTrainer`.
+        """
         self.trainer1 = trainer1
         self.trainer2 = trainer2
-        self.weight = weight
+        # set by the first step when weight="auto", see get_loss_gradients
+        self.auto_weights = None
+        self._auto_weight_pending = isinstance(weight, str)
+        if self._auto_weight_pending:
+            if weight != "auto":
+                raise ValueError(f"weight must be a list of two floats or 'auto', not {weight!r}")
+            for trainer in self._descendants():
+                if isinstance(trainer, SumTrainer) and (
+                    trainer._auto_weight_pending
+                    or trainer.auto_weights is not None
+                    or list(trainer.weight) != [1.0, 1.0]
+                ):
+                    raise ValueError(
+                        "weight='auto' sets the weights of the SumTrainers below it, "
+                        f"so {trainer.label} has to be built with the default weight"
+                    )
+            weight = [1.0, 1.0]
+        self.weight = list(weight)
         self.ffparams = jax.tree_util.tree_map(
                             lambda x, y: jnp.concatenate((x, y), axis=0),
                             self.trainer1.ffparams,
@@ -676,11 +717,53 @@ class SumTrainer(BaseTrainer):
         grads = _guard_gradients(loss, grads, trainer.ffparams)
         return loss, trainer._do_modify("after_grad", grads)
 
+    def _descendants(self):
+        """Every trainer below this one, depth first, in parameter order."""
+        for trainer in (self.trainer1, self.trainer2):
+            yield trainer
+            if isinstance(trainer, SumTrainer):
+                yield from trainer._descendants()
+
     def get_loss_gradients(self):
+        """
+        Weighted sum of the losses of the two sub-trainers, and its gradients.
+
+        With ``weight="auto"`` the first call runs with unit weights, sets the
+        weights from the losses of the leaf trainers and hands back the loss
+        and gradients those weights give, which is what the same call with the
+        weights already in place would have returned.
+        """
         self.loss1, grads1 = self._substep(self.trainer1, "Loss1")
         self.loss2, grads2 = self._substep(self.trainer2, "Loss2")
+        loss, grads = self._combine(grads1, grads2)
+        if not self._auto_weight_pending:
+            return loss, grads
 
-        # merge trainer1 and trainer2 ffparams
+        leaves = [t for t in self._descendants() if not isinstance(t, SumTrainer)]
+        loss0 = np.array([float(t.loss) for t in leaves])
+        if not (np.all(np.isfinite(loss0)) and np.all(loss0 > 0)):
+            raise ValueError(
+                f"weight='auto' needs finite positive losses, got {loss0.tolist()}"
+            )
+        weights = loss0.mean() / loss0
+        loss, grads = self._reweight(grads, iter(weights))
+        self._auto_weight_pending = False
+        self.auto_weights = {
+            "labels": [t.label for t in leaves],
+            "loss0": loss0.tolist(),
+            "weights": weights.tolist(),
+            "epoch": self._epoch,
+        }
+        print(
+            f"Automatic weights w_i = mean(L) / L_i from the losses of epoch "
+            f"{self._epoch}, fixed from here on:"
+        )
+        for label, value, w in zip(self.auto_weights["labels"], loss0, weights):
+            print(f"  {label}: L_i {value:.10g}  w_i {w:.10g}")
+        return loss, grads
+
+    def _combine(self, grads1, grads2):
+        """Weighted sum of loss1 and loss2, with the gradients joined."""
         loss = self.weight[0] * self.loss1 + self.weight[1] * self.loss2
         grads1 = jax.tree_util.tree_map(lambda x: x * self.weight[0], grads1)
         grads2 = jax.tree_util.tree_map(lambda x: x * self.weight[1], grads2)
@@ -688,6 +771,29 @@ class SumTrainer(BaseTrainer):
             lambda x, y: jnp.concatenate((x, y), axis=0), grads1, grads2
         )
         return loss, grad
+
+    def _reweight(self, grads, weights):
+        """
+        Give each leaf trainer below the next of ``weights`` and nested
+        SumTrainers the weight 1, and redo :meth:`_combine` with them from
+        ``grads``, the gradients joined with unit weights throughout.
+        """
+        self.weight = []
+        halves = []
+        for value, trainer in ((0, self.trainer1), (1, self.trainer2)):
+            half = jax.tree_util.tree_map(
+                lambda g, mapping, v=value: g[mapping == v],
+                grads,
+                self.ffparams_mapping,
+            )
+            if isinstance(trainer, SumTrainer):
+                trainer.loss, half = trainer._reweight(half, weights)
+                self.weight.append(1.0)
+            else:
+                self.weight.append(float(next(weights)))
+            halves.append(half)
+        self.loss1, self.loss2 = self.trainer1.loss, self.trainer2.loss
+        return self._combine(*halves)
     
     def before_step(self):
         self.trainer1._epoch = self._epoch
@@ -766,7 +872,7 @@ class SumTrainer(BaseTrainer):
         trainer1,
         trainer2,
         opt_fftypes: Optional[List[str]] = None,
-        weight: Optional[List[float]] = None,
+        weight: Optional[Union[List[float], str]] = None,
         optimizer_algo: Optional[str] = None,
         lr: Optional[Union[float, List[float]]] = None,
         clip: Optional[Union[float, List[float]]] = None,
@@ -789,7 +895,9 @@ class SumTrainer(BaseTrainer):
         trainer1, trainer2 : BaseTrainer
             The sub-trainers, already restored from their own checkpoints.
         opt_fftypes, weight, optimizer_algo, lr, clip, param_floors : optional
-            Override the values stored in the checkpoint.
+            Override the values stored in the checkpoint. Weights determined
+            by ``weight="auto"`` are restored as they are, not recomputed,
+            unless a list of weights is given.
         restart_xml : str, optional
             Force field XML to resume from, instead of merging the original ones.
 
@@ -800,13 +908,20 @@ class SumTrainer(BaseTrainer):
         with open(trainer_checkpoint, "rb") as f:
             dump_dict = pickle.load(f)
 
+        auto_weights = (
+            dump_dict.get("auto_weights")
+            if weight is None or isinstance(weight, str)
+            else None
+        )
+        if auto_weights is not None or weight is None:
+            weight = dump_dict.get("weight", [1.0, 1.0])
         trainer = cls(
             trainer1,
             trainer2,
             opt_fftypes=(
                 dump_dict["opt_fftypes"] if opt_fftypes is None else opt_fftypes
             ),
-            weight=dump_dict.get("weight", [1.0, 1.0]) if weight is None else weight,
+            weight=weight,
             optimizer_algo=(
                 dump_dict["optimizer_algo"]
                 if optimizer_algo is None
@@ -828,6 +943,16 @@ class SumTrainer(BaseTrainer):
         trainer.losses = dump_dict["losses"]
         trainer.epochs = dump_dict["epochs"]
         trainer._restore_best(dump_dict)
+        if auto_weights is not None:
+            # nested SumTrainers take theirs from their own checkpoints
+            trainer.auto_weights = auto_weights
+            print(
+                f"Automatic weights restored from {trainer_checkpoint}: "
+                + ", ".join(
+                    f"{label} {w:.10g}"
+                    for label, w in zip(auto_weights["labels"], auto_weights["weights"])
+                )
+            )
         # hand the restored parameters down, so the sub-trainers agree with the
         # joint vector before the first step
         trainer._scatter_to_subtrainers()
@@ -862,6 +987,7 @@ class SumTrainer(BaseTrainer):
                     "clip": self.clip,
                     "param_floors": self.param_floors_given,
                     "weight": self.weight,
+                    "auto_weights": self.auto_weights,
                     **self._best_checkpoint_fields(),
                     **provenance_fields(),
                 }
