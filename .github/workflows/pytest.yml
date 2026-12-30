@@ -6,11 +6,14 @@ on:
         - dev
         - main
     types: [opened, reopened, synchronize]
-  # A pull request can only read the caches of its base branch, so the
-  # environment has to be built once on dev for the others to find it.
+  # A pull request reads its own caches and those of its base and the default
+  # branch, so the environment has to be built once on one of these. The
+  # schedule does it for the new key of every week (Monday, UTC).
   push:
     branches:
         - dev
+  schedule:
+    - cron: "17 0 * * 1"
   workflow_dispatch:
 
 # A newer push makes the run of the previous one pointless
@@ -34,9 +37,11 @@ jobs:
         id: key
         run: |
           set -euo pipefail
-          tips=$(for repo in jax-md/jax-md srak-uf/DMFF srak-uf/openff-recharge; do
-            git ls-remote "https://github.com/$repo.git" HEAD
-          done)
+          tips=""
+          for repo in jax-md/jax-md srak-uf/DMFF srak-uf/openff-recharge; do
+            tip=$(git ls-remote "https://github.com/$repo.git" HEAD)
+            tips="$tips $tip"
+          done
           hash=$( { cat env.yml; echo "$tips"; date -u +%G-%V; } | sha256sum | cut -c1-24)
           echo "key=imc-cpu-${{ runner.os }}-$hash" >> "$GITHUB_OUTPUT"
 
