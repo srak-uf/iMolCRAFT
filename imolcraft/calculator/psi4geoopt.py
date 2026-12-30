@@ -1,7 +1,6 @@
 import multiprocessing
 import os
 
-import cclib
 import psutil
 from ase.calculators.calculator import Calculator, all_changes
 from ase.calculators.singlepoint import SinglePointCalculator
@@ -59,6 +58,9 @@ class Psi4GeoOptimizer(Calculator):
         self.label = label
 
     def calculate(self, atoms=None, properties=["energy"], system_changes=all_changes):
+        # imported here: cclib takes seconds to load
+        import cclib
+
         inputfile = f"{self.label}.psi4in"
         outputfile = f"{self.label}.psi4out"
         self.generate_input(inputfile)

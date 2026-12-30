@@ -1,15 +1,20 @@
+from __future__ import annotations
+
 import os
 import shutil
-from typing import Any, List, Optional
+from typing import TYPE_CHECKING, Any, List, Optional
 
 import numpy as np
 import openmmforcefields
 from dmff import Hamiltonian
-from openff.toolkit import Molecule, Quantity
-from openff.units import unit
 
 import imolcraft
 from imolcraft.io.mol2 import read_mol2
+
+# The toolkit takes seconds to load and the trainers, which only edit XML files
+# here, never need it: the functions that do import it themselves.
+if TYPE_CHECKING:
+    from openff.toolkit import Molecule
 
 #: SMILES of the anion handled by the dedicated PF6 template.
 _PF6_SMILES = "F[P-](F)(F)(F)(F)F"
@@ -246,6 +251,9 @@ def _write_ion_xml(molecule: Molecule, ion_ffxml: str, outxml: str) -> None:
 
 def _fill_charges_and_conformer(molecule: Molecule) -> None:
     """Fill in partial charges / conformer from the molecule's mol2 file."""
+    from openff.toolkit import Quantity
+    from openff.units import unit
+
     mol2_dict = read_mol2(molecule.mol2file)
     if molecule.partial_charges is None:
         partial_charges = [atominfo[8] for atominfo in mol2_dict["@<TRIPOS>ATOM"]]
@@ -280,6 +288,8 @@ def gafftemplate2xml(
     list
         List of paths to the generated XML files.
     """
+    from openff.toolkit import Molecule
+
     ffxmlfiles = []
     for i, molecule in enumerate(mmm):
         outxml = f"./gaffxml_{i}.xml"

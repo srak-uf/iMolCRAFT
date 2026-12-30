@@ -16,6 +16,15 @@ file changes, so it moves the minor number.
 
 ### Changed
 
+- `imolcraft.calculator`, `imolcraft.crafter`, `imolcraft.io` and
+  `imolcraft.trainer` import a submodule when one of its names is first used
+  instead of importing all of them up front, and `cclib` and the OpenFF
+  toolkit are loaded by the functions that need them.
+  `python -m imolcraft.trainer.selection` starts in a fraction of a second. Every public
+  name is still importable from where it was; only the third-party names
+  `imolcraft.calculator.cclib` and `imolcraft.io.Molecule`, never meant as
+  API, are gone. Code that relied on `import imolcraft.crafter` switching JAX
+  to 64 bit has to import `dmff` itself.
 - The LAMMPS exporter (`exporter(..., fmt="lmp")`) writes the data file
   straight from the OpenMM System instead of going through OpenFF Interchange.
   Terms with equal parameters now share one atom / bond / angle / dihedral /

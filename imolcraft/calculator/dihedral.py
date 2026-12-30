@@ -3,7 +3,6 @@ import os
 import subprocess
 import tempfile
 
-import cclib
 import networkx as nx
 import numpy as np
 from ase import units
@@ -343,6 +342,9 @@ def load_g16scan(g16logfile):
     aseatoms: list of ase.Atoms
         List of ASE Atoms objects for each dihedral angle.
     """
+    # imported here: cclib takes seconds to load and only this parser needs it
+    import cclib
+
     try:
         _fix_g16_version_line(g16logfile)
 

@@ -2,7 +2,6 @@ import re
 
 from ase import Atoms
 from ase.data import chemical_symbols
-from openff.toolkit.topology import Molecule
 
 #: Real element symbols. ``ase.data.chemical_symbols`` starts with the dummy
 #: entry "X", which must not be matched.
@@ -119,10 +118,14 @@ def write_mol2(filename, data):
     """
     if isinstance(data, dict):
         writer = _write_mol2_dict
-    elif isinstance(data, Molecule):
-        writer = _write_mol2_molecule
     else:
-        raise ValueError("Input must be a dictionary or a molecule object.")
+        # imported here: the toolkit takes seconds to load and reading a mol2
+        # file does not need it
+        from openff.toolkit.topology import Molecule
+
+        if not isinstance(data, Molecule):
+            raise ValueError("Input must be a dictionary or a molecule object.")
+        writer = _write_mol2_molecule
 
     with open(filename, mode="w") as f:
         writer(f, data)
