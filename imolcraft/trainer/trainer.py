@@ -646,7 +646,11 @@ def _refuse_another_ffxml(trainer_checkpoint: str, dump_dict: dict) -> None:
     same = []
     pattern = f"xmlfiles/epoch_{glob.escape(dump_dict['label'])}-*.xml"
     for path in sorted(glob.glob(pattern)):
-        # one that cannot be read, a link to nowhere say, is none to offer
+        # only a regular file is read: a FIFO or a device under that name
+        # would keep the restart waiting. One that cannot be read, a link to
+        # nowhere say, is none to offer either
+        if not os.path.isfile(path):
+            continue
         with contextlib.suppress(OSError):
             if _sha256(path) == recorded:
                 same.append(path)

@@ -117,8 +117,11 @@ def _temporary_for(path: str) -> Optional[str]:
     goes on up.
     """
     try:
+        # the directory the system finds ``path`` in: mkstemp makes the name
+        # absolute by cutting ".." out of it before any link is followed,
+        # which is another directory when a link stands before the ".."
         fd, temp = tempfile.mkstemp(
-            dir=os.path.dirname(path) or ".",
+            dir=os.path.realpath(os.path.dirname(path) or "."),
             prefix=f"{os.path.basename(path)}.",
             suffix=".tmp",
         )

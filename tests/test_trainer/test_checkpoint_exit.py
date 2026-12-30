@@ -1453,6 +1453,50 @@ def test_a_file_that_cannot_be_read_does_not_hide_the_advice(make_trainer):
         _restore("train_state_run.pkl")
 
 
+def test_a_restart_reads_no_candidate_that_is_no_regular_file(
+    make_trainer, monkeypatch
+):
+    """A FIFO among the files of the epochs kept the restart waiting for a
+    writer, in place of the message that names the right file"""
+    from imolcraft.trainer import trainer as module
+
+    trainer = _move_the_charges(make_trainer("thermodynamic"))
+    trainer.fit(steps=1)
+    os.mkfifo("xmlfiles/epoch_run-0.xml")
+    with open("chkpoint_run.xml", "a") as f:
+        f.write("<!-- edited -->\n")
+
+    sha256 = module._sha256
+
+    def of_a_regular_file(path):
+        # in place of waiting for ever, should the FIFO be opened
+        assert os.path.isfile(path), f"{path} is read"
+        return sha256(path)
+
+    monkeypatch.setattr(module, "_sha256", of_a_regular_file)
+    with pytest.raises(ValueError, match="xmlfiles/epoch_run-1.xml holds"):
+        _restore("train_state_run.pkl")
+
+
+def test_the_temporary_file_sits_where_the_system_finds_the_checkpoint(tmp_path):
+    """With a link before a ".." in the path, cutting the ".." out names
+    another directory than the one the file is in"""
+    (tmp_path / "real" / "sub").mkdir(parents=True)
+    os.symlink(os.path.join("real", "sub"), "by_link")
+    path = os.path.join("by_link", "..", "run.pkl")
+    _write(path, "old")
+    assert os.path.exists(os.path.join("real", "run.pkl"))
+
+    with _replacing(path) as (name,):
+        assert os.path.samefile(os.path.dirname(name), "real")
+        assert _temporary_files() == []
+        _write(name, "new")
+
+    with open(os.path.join("real", "run.pkl")) as f:
+        assert f.read() == "new"
+    assert [n for n in os.listdir("real") if n.endswith(".tmp")] == []
+
+
 @pytest.mark.parametrize("kind", ["thermodynamic", "sum"])
 def test_a_plot_that_fails_costs_no_checkpoint(kind, make_trainer, monkeypatch):
     """The plots come after the files are in place, the one of a SumTrainer
