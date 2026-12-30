@@ -9,6 +9,258 @@ name, a default that changes results, a new shape for a saved pickle, a
 feature switched off — moves the minor number. A release of nothing but bug
 fixes and backwards-compatible additions moves the patch number.
 
+## [Unreleased]
+
+## [0.5.0] — 2026-12-31
+
+This release breaks compatibility: an import is removed, the LAMMPS data
+file changes and the Crafter assigns GAFF2 atom types for `gaff-2.x`, so it
+moves the minor number.
+
+### Changed
+
+- `imolcraft.calculator`, `imolcraft.crafter`, `imolcraft.io` and
+  `imolcraft.trainer` import a submodule when one of its names is first used
+  instead of importing all of them up front, and `cclib` and the OpenFF
+  toolkit are loaded by the functions that need them.
+  `python -m imolcraft.trainer.selection` starts in a fraction of a second.
+  Every public name is still importable from where it was. A star import
+  (`from imolcraft.trainer import *`) no longer brings in the submodules
+  themselves (`base`, `trainer`, `selection`, ...), which it did as a side
+  effect; import them by name (`from imolcraft.trainer import base`). Names
+  of other packages that happened to be importable from here, never meant as
+  API, are gone: `cclib` from `imolcraft.calculator` and its `dihedral` and
+  `psi4geoopt`, `Molecule` from `imolcraft.io` and its `mol2`, and `Molecule`,
+  `Quantity` and `unit` from `imolcraft.crafter.ffxml`. Importing
+  `imolcraft.crafter` or `imolcraft.trainer` still switches JAX to 64 bit, now
+  through the environment variable `JAX_ENABLE_X64` if JAX is not loaded yet.
+  Programs started from there inherit it, so JAX runs in 64 bit in them too.
+  The molecules `gafftemplate2xml` takes are annotated as `Any`, no longer as
+  the OpenFF `Molecule`.
+- The LAMMPS exporter (`exporter(..., fmt="lmp")`) writes the data file
+  straight from the OpenMM System instead of going through OpenFF Interchange.
+  Terms with equal parameters now share one atom / bond / angle / dihedral /
+  improper type, where every term used to get a type of its own, and atom
+  types are also split by molecular species. Molecule IDs are bonded
+  fragments. The title line names iMolCRAFT and its version, a rectangular box
+  has no `xy xz yz` line, and without a CRYST1 record the default box of the
+  system is written instead of a 100 Å cube. The input script is expected to
+  use `units real`, `atom_style full`, `bond_style harmonic`,
+  `angle_style harmonic`, `dihedral_style fourier` and `improper_style cvff`.
+- The LAMMPS exporter refuses systems the data file cannot represent with a
+  `NotImplementedError`: forces other than NonbondedForce, HarmonicBondForce,
+  HarmonicAngleForce, PeriodicTorsionForce and CMMotionRemover, parameter
+  offsets, virtual sites, constraints without a bond term, nonbonded
+  exceptions between atoms more than three bonds apart, and exceptions that
+  one `special_bonds` setting cannot reproduce, such as a pair-specific 1-4
+  scaling or one outside the range from 0 to 1.
+- The user manual (`docs/source`) is brought up to date with 0.4.3: the
+  exporter is called with `fmt=`, the Crafter pages document `charge.params`,
+  the valid `fixed_property` values and the files each step writes, the
+  installation page names the `imc_cpu` / `imc_cuda` environments and the
+  `docs` / `test` extras, the dihedral and thermodynamic trainer pages use the
+  current signatures (`fit(steps, checkpoint_frequency)`, the restart through
+  `from_checkpoint`), and the API reference gains
+  `imolcraft.calculator.gmx` / `md` / `omm` and `imolcraft.provenance`. The
+  overview figure is replaced.
+- The exporter page of the manual describes the virtual sites the GROMACS
+  exporter writes and the LAMMPS data file as it is written now: the styles
+  it is meant for, how types and molecule IDs are assigned, and the systems
+  that are refused.
+
+### Added
+
+- **Virtual sites under GROMACS.** The GROMACS exporter
+  (`imolcraft.io.exporter(..., "gmx")`, and through it `GMXCalculator` and
+  `software: gromacs`) now writes the virtual sites of the OpenMM System:
+  `TwoParticleAverageSite` (`average2`) as `[ virtual_sites2 ]` funct 1,
+  `ThreeParticleAverageSite` (`average3`) as `[ virtual_sites3 ]` funct 1
+  and `OutOfPlaneSite` (`outOfPlane`) as `[ virtual_sites3 ]` funct 4. The
+  sites are massless particles of their molecule (atom types `VS1`,
+  `VS2`, ...), tied to their first particle by a `funct 5` connection, and
+  every exception of the System that involves a site is listed in
+  `[ exclusions ]` (the 1-4 ones also in `[ pairs ]`), because GROMACS does
+  not derive exclusions for virtual sites as OpenMM does. Averaging weights
+  must sum to one, as the trainer's weight update keeps them.
+  `LocalCoordinatesSite` (`localCoords`) is refused with a `ValueError`.
+  Single-point energy tests with charged sites (`gmx` marker) check the
+  result against OpenMM, including SN (`average2`) and TIP5P water
+  (`outOfPlane`) interleaved in one box.
+- `imolcraft.io.exporter_lmp.write_lammps(topology, system, positions,
+  filename)` writes a data file from in-memory OpenMM objects.
+- `GMXCalculator` takes `relax_pcoupl`, the barostat of the relax stage only
+  (None, the default, keeps `pcoupl` there). With the default
+  `pcoupl: Parrinello-Rahman`, an NPT run without annealing stopped in the
+  relax grompp: the stage starts from generated velocities, grompp warns that
+  Parrinello-Rahman can be unstable from there, and `maxwarn: 0` makes that
+  warning fatal. `relax_pcoupl: C-rescale` relaxes with a first-order
+  barostat and keeps Parrinello-Rahman for production.
+
+### Fixed
+
+- `ThermodynamicTrainer.setup` keeps the optimizer state of a trainer restored
+  with `from_checkpoint(..., setup=False)`. It was initialized again, so the
+  run went on without its Adam momenta. `SumTrainer` was not affected.
+  A recorded optimizer state that does not fit the optimizer of the restart,
+  in its structure or in the shape of an entry (another `optimizer_algo`, other
+  `opt_fftypes`, a force field with another number of parameters), is replaced
+  by a new one instead of failing at the first step. A state that fits is kept,
+  whatever the values of the parameters.
+- `ThermodynamicTrainer.from_checkpoint` and `SumTrainer.from_checkpoint` keep
+  the groups of equivalent atoms of the run. They were found again from the
+  trained charges, so two groups of one atom type whose charges had come within
+  0.001 e became one and stayed so for the rest of the run. The checkpoint of
+  `SumTrainer` (`train_state_{label}.pkl`) gains the key `rescharges` for this,
+  as that of `ThermodynamicTrainer` already had. A checkpoint written without
+  it is still read; its groups are found from the charges as before.
+- `ThermodynamicTrainer` evaluates the energy in the same way after a restart
+  and for a list of sampling blocks as for a single block, without `jax.jit`
+  around the potential. On a GPU the jitted energies scattered by about
+  1.4 kJ/mol per frame against the plain ones and against OpenMM, and a
+  restarted run had fewer effective samples than before the restart.
+- Virtual-site weights are no longer exchanged between molecules when the
+  force field is written back to XML. DMFF kept them in the order in which the
+  molecules first appear in the box, iMolCRAFT writes them in the order of the
+  XML, so a box listing the molecules in another order than the XML got the
+  weights of one molecule on the sites of another, even with weights that are
+  not optimized. Needs the DMFF version that stores them in XML order; the
+  conda environment has to be updated. Runs with several molecules carrying
+  virtual sites of one type should be checked: the weights in the XML of the
+  last epoch must agree with the initial ones where they were not optimized.
+  Do not resume a checkpoint of an affected run: the optimizer state has the
+  old order. Checkpoints of runs with the same order in box and XML are fine.
+- `SumTrainer` keeps `VirtualSite` in its joint parameters (same DMFF version).
+- The Crafter gives molecules GAFF2 atom types when `fftype` is `gaff-2.x`.
+  `antechamber` was called with `-at 2`, which it silently reads as GAFF1, so
+  GAFF1 types were looked up in the GAFF2 parameter file. **Force fields
+  generated for some molecules change**: secondary amides, secondary amines
+  and urea get their own nitrogen types (`ns`, `n7`, `nt`) with different
+  Lennard-Jones parameters. With `gaff-2.11`, sulfolane and ethylene carbonate
+  only have their ring carbons renamed from `c3` to `c5`, with the same
+  parameters; BF4, PF6, FSA, TFSA, DMC, monoglyme and succinonitrile do not
+  change. `gaff-1.x` is not affected.
+- The Crafter uses the geometry Gaussian optimized when `geoopt.software` is
+  `g16`. It kept the input geometry with the optimized energy, so partial
+  charges and QM dihedral scans started from the structure before the
+  optimization. **Charges of such force fields can change.** Conformers that reused
+  the result of a similar one, and `software: psi4`, were right.
+- `DihedralCalculator.do_ffscan` with `ini_geom="FF"` scans every dihedral at
+  the angles of its own QM scan. With `angles="QM"` or `None`, one call over
+  several dihedrals took the angles of the first for all of them.
+  `DihedralTrainer` makes that call every `relax_steps` steps, so fits of two
+  or more dihedrals compared force field and QM energies at different angles
+  from the first rescan on. **Such fits change**, the more the further the QM
+  grids are apart. In the DMC example (9.4 degrees) the fitted curves stay
+  almost the same, while the loss no longer levels off at 0.31. Fits of a
+  single dihedral, and scans whose QM grids are the same, are not affected.
+- `ThermodynamicTrainer` rejoins the molecules of a GROMACS trajectory, virtual
+  sites included, before it enters MBAR. GROMACS wraps every atom into the box
+  on its own, while the OpenMM reference energy takes the 1-4 pairs and
+  exclusions without periodic images, so a molecule across the boundary got a
+  wrong reference energy and the weights collapsed onto a few frames. Every
+  fit with `software: gromacs` is affected; fits with OpenMM are not. Training
+  results of earlier GROMACS runs should be checked again.
+- `ThermodynamicTrainer.from_checkpoint(..., sampling_params=...)` runs the MD
+  of the new sampling parameters. The MD of the checkpoint was restored over
+  them, while the reweighting used the new ones, so a run resumed at another
+  temperature sampled the old one and took the frames for the new. **Runs
+  resumed with other MD settings in `sampling_params` are wrong and should be
+  run again**, from a checkpoint written before that restart: later ones record
+  the old MD next to the new sampling parameters, and losses and optimizer state
+  that came from it. Restarts without that argument, or with only `neff`
+  changed, are not affected.
+- An atom whose charge lies within 0.001 e of two groups of its type joins only
+  the first of them. It was put in both and counted twice, which moved the
+  charges of the molecules after its own in the XML to other atoms: in the
+  energies of DMFF, and from the first step of a `ThermodynamicTrainer` on also
+  in the XML files it writes and in its MD. With charges among the optimized
+  parameters the training stopped at the second step with an error about
+  shapes; without them it went on. Checkpoints of affected runs hold the wrong
+  groups; start those runs again from the initial force field.
+- Nested `SumTrainer`s train their innermost trainers. The parameters went down
+  one level only and the inner `SumTrainer` did not call `after_step` of its
+  own trainers, so those kept the initial force field: no resampling, no XML,
+  no history, and gradients of the old parameters. Every trainer now gets the
+  parameters, runs its "after_update" hook and finishes each step once.
+  Scripts that worked around this by calling `after_step` of the inner
+  trainers themselves have to drop that part, or it runs twice.
+- `SumTrainer` combines trainers of which only one has virtual sites; it stopped
+  with `Dict key mismatch`.
+- `SumTrainer` starts from the current parameters of its trainers. It went back
+  to the XML files they were created from, also when they had been trained.
+  Values from `restart_xml` now reach the sub-trainers before the first step.
+- A `SumTrainer` restored with `from_checkpoint` writes its current
+  Lennard-Jones and bonded parameters to the joint XML; they stayed at the
+  values of the checkpoint. The XML files of the sub-trainers were right.
+  Without `restart_xml` the force field saved in the checkpoint is written to
+  `xmlfiles/restored_<label>.xml` and read back from there.
+- `SumTrainer` keeps the charges its trainers averaged over equivalent atoms, so
+  a restart no longer continues with those from before the average, and
+  `restart_xml` is no longer overwritten when it has the name of the merged XML.
+- The `opt_fftypes` of the outermost `SumTrainer` decide which non-finite
+  gradients matter, at every level.
+- A NaN or Inf produced by an "after_grad" hook no longer gets into the
+  optimizer state, where it blocked the parameter for the rest of the run.
+- `Psi4GeoOptimizer` derives its thread count, a power of two, from the cores
+  the process may use (its CPU affinity) instead of all cores of the machine.
+  A Slurm job on 8 cores of a 64-core node used to run 64 threads on them.
+- Examples that no longer ran or silently optimized nothing:
+  `examples/crafter/pf6` (import typo, no density for the default packing
+  mode), `examples/trainer/distance` (`NonbondedForce/charges` and a missing
+  PDB file) and `examples/trainer/distance_vsite` (`VirtualSite/weight`
+  instead of `VirtualSite/vsite_w2_type_2`). The example YAML files drop
+  `charge.basis` / `charge.method`, which the Crafter ignores.
+- `examples/trainer/2rdf_1adf_density/loss_jsdivergence` fitted with the
+  Wright factor; it now uses `losstype_distribfn="jsdivergence"`.
+- `examples/trainer/2rdf_1adf_density_vsite/dmff.yml` sampled a 4320-atom box
+  (`merged_supercell_bonds.pdb`) while the trainer read the 960-atom
+  `supercell_bonds.pdb`, which stopped the run at the first trajectory load.
+- The examples were re-run against 0.4.3 and are committed with their outputs.
+  The thermodynamic trainers are shortened to about 50 epochs (the original
+  counts are noted in the cells). `examples/crafter/crystal` and
+  `examples/exporter/system.xml` are regenerated; the old files described a
+  4x4x4 supercell that matched neither the YAML nor the PDB next to them.
+- The second virtual site of succinonitrile (`M2`) in
+  `examples/trainer/2rdf_1adf_density_vsite/SN.xml`,
+  `examples/trainer/distance_vsite/SN.xml` and `tests/data/vsite_average2.xml`
+  was built from `N2` and `C2`, the CH2 carbon at the other end of the
+  molecule, rather than from `N2` and its own nitrile carbon `C4`. The site
+  therefore sat off the C≡N axis (0.70 Å from N at 23° with weight 1.2 in
+  `tests/data/vsite_average2.xml`) while `M1` sat on it (0.23 Å, 0°). `M2` now uses `atomName2="C4"`, so both
+  sites extend their C≡N bond. Force fields optimized from these files
+  carry the asymmetric `M2` and should be re-optimized.
+- The training step no longer discards the whole gradient when only parameters
+  outside `opt_fftypes` differentiate into NaN or Inf (e.g. the zero-epsilon
+  Lennard-Jones type of a virtual site); those entries are set to zero and the
+  step uses the real gradient.
+- A step whose loss or gradients stay NaN or Inf perturbs the parameters at
+  random, as documented. The values of the parameters themselves were used as
+  gradients, so repeated steps of this kind pushed each optimized parameter
+  towards zero, by up to `lr` per step. `fit` now draws a new perturbation every
+  epoch; it was the same each time, which alone would add up to a steady drift.
+  The momentum of earlier real gradients still fades out over the first of
+  these steps. Runs without the "Skipping this step" warning are not affected.
+- Such a step leaves integer parameters (periodicities and the like) as they
+  are. The optimizer passes the gradient of an integer parameter on as its
+  update, so the perturbation changed these integers along with the rest.
+- `zeropoint="auto"`, the default of `loss_energy` and `mse_energy`, removes the
+  mean deviation between the force field and the QM energies as documented. It
+  left the offset in place and only scaled the residuals by `1 - 1/N`, so
+  dihedral and distance fits were driven by the difference between the two zeros
+  of energy. **Fits and losses that used the default change**, so the minor
+  number moves; `zeropoint="qmmin"`, which the examples use, and
+  `zeropoint=None` do not change. A checkpoint from a fit with the default holds
+  losses on the old scale, `best_loss` included, so start such a fit again
+  instead of resuming it.
+
+### Removed
+
+- The stray `docs/docs/` apidoc output and the committed Psi4 `docs/timer.dat`.
+- The `ValueError` that refused a force field with virtual sites in
+  `GMXCalculator.run` and, at construction, in a `ThermodynamicTrainer`
+  replica with `software: gromacs`.
+- `imolcraft.io.exporter_lmp.to_lammps_non_rectangular`. Use `write_lammps`.
+
 ## [0.4.3] — 2026-09-24
 
 ### Changed
@@ -386,7 +638,9 @@ fixes and backwards-compatible additions moves the patch number.
 Not itemized. `0.2.1` was set on 2026-04-08 and the releases before it were
 not tagged, so their history lives in `git log` alone.
 
-[Unreleased]: https://github.com/srak-uf/iMolCRAFT/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/srak-uf/iMolCRAFT/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/srak-uf/iMolCRAFT/compare/v0.4.3...v0.5.0
+[0.4.3]: https://github.com/srak-uf/iMolCRAFT/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/srak-uf/iMolCRAFT/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/srak-uf/iMolCRAFT/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/srak-uf/iMolCRAFT/compare/v0.3.2...v0.4.0

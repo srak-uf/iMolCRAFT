@@ -1,7 +1,6 @@
 import multiprocessing
 import os
 
-import cclib
 import psutil
 from ase.calculators.calculator import Calculator, all_changes
 from ase.calculators.singlepoint import SinglePointCalculator
@@ -31,6 +30,19 @@ set {{
 """
 
 
+def _usable_cores():
+    """
+    Cores this process may run on.
+
+    ``cpu_count`` is every core of the machine, also inside a Slurm job or a
+    container pinned to a few of them, and Psi4 slows down many times over when
+    its threads have to share cores. macOS has no affinity to ask for.
+    """
+    if hasattr(os, "sched_getaffinity"):
+        return len(os.sched_getaffinity(0))
+    return multiprocessing.cpu_count()
+
+
 class Psi4GeoOptimizer(Calculator):
     implemented_properties = ["energy"]
 
@@ -55,10 +67,13 @@ class Psi4GeoOptimizer(Calculator):
         if self.memory % 2 != 0:
             self.memory -= 1
         # the largest power of two not exceeding the core count
-        self.threads = 2 ** (multiprocessing.cpu_count().bit_length() - 1)  # 2^n
+        self.threads = 2 ** (_usable_cores().bit_length() - 1)  # 2^n
         self.label = label
 
     def calculate(self, atoms=None, properties=["energy"], system_changes=all_changes):
+        # imported here: cclib takes seconds to load
+        import cclib
+
         inputfile = f"{self.label}.psi4in"
         outputfile = f"{self.label}.psi4out"
         self.generate_input(inputfile)

@@ -676,7 +676,8 @@ def update_ffinfo_from_params(ff, params):
     ff : Hamiltonian
         Force field object.
     params : dict
-        Parameters for the force field.
+        Parameters for the force field. Charges and virtual-site weights are
+        in the order of the XML, as DMFF stores them.
     Returns
     -------
     ff : Hamiltonian
@@ -863,6 +864,8 @@ def get_rescharges_from_residues(ff, ratio=None):
                     if np.isclose(float(chargedict[t][key]["value"]), c, atol=1e-3):
                         chargedict[t][key]["index"].append(i)
                         sameTYPEflag = True
+                        # a charge between two groups is close to both
+                        break
                 if not sameTYPEflag:
                     chargedict[t][f"{t}_{c_idx+1}"] = {"value": c, "index": [i]}
         rescharges.append(chargedict)

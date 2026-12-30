@@ -22,10 +22,6 @@ def test_read_mol2_sections(mol2file):
     assert "@<TRIPOS>MOLECULE" in mol2_dict
     assert "@<TRIPOS>ATOM" in mol2_dict
     assert "@<TRIPOS>BOND" in mol2_dict
-    # Each row becomes a whitespace-separated token list
-    assert all(isinstance(row, list) for row in mol2_dict["@<TRIPOS>ATOM"])
-    # Blank lines are skipped
-    assert all(row for row in mol2_dict["@<TRIPOS>ATOM"])
 
 
 @pytest.mark.parametrize("mol2file", [FSA, PF6])

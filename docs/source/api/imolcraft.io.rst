@@ -40,6 +40,4 @@ Module contents
 ---------------
 
 .. automodule:: imolcraft.io
-   :members:
-   :show-inheritance:
-   :undoc-members:
+   :no-members:

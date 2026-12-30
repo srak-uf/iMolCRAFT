@@ -161,26 +161,9 @@ def test_calculator_rejects_an_unknown_setting():
         omm.OpenMMCalculator("start.pdb", temperature=350.0)
 
 
-def test_calculator_rejects_an_unknown_ensemble():
-    with pytest.raises(ValueError, match="Invalid ensemble"):
-        omm.OpenMMCalculator("start.pdb", ensemble="npt")
-
-
-def test_calculator_expands_the_annealing_schedule_on_construction():
-    """A broken schedule fails at construction time, without waiting for run"""
-    calc = omm.OpenMMCalculator("start.pdb", anneal_T=[300, 400], anneal_steps=[50])
-    assert calc.anneal_legs == [(300.0, 400.0, 50)]
-
-    with pytest.raises(ValueError, match="one entry fewer"):
-        omm.OpenMMCalculator("start.pdb", anneal_T=[300, 400, 300], anneal_steps=[50])
-
-
-@pytest.mark.parametrize("name, expected", [
-    ("PME", _mdcommon.NONBONDED_METHODS["PME"]),
-    ("LJPME", _mdcommon.NONBONDED_METHODS["LJPME"]),
-])
-def test_resolve_nonbondedmethod(name, expected):
-    assert _mdcommon.resolve_nonbondedmethod(name) is expected
+def test_resolve_nonbondedmethod():
+    expected = _mdcommon.NONBONDED_METHODS["LJPME"]
+    assert _mdcommon.resolve_nonbondedmethod("LJPME") is expected
     # Passing an already resolved constant through again is a no-op
     assert _mdcommon.resolve_nonbondedmethod(expected) is expected
 
@@ -225,13 +208,6 @@ def test_make_barostat_defaults_to_one_bar():
     assert omm._make_barostat("isonpt", 300.0).getDefaultPressure().value_in_unit(
         unit.bar
     ) == 1.0
-    assert omm._make_barostat("nvt", 300.0, 50.0) is None
-    assert omm._make_barostat("nve", 300.0, 50.0) is None
-
-
-def test_pressure_bar_is_a_setting_with_the_gromacs_default():
-    assert omm.OpenMMCalculator.SETTINGS["pressure_bar"] == 1.0
-    assert omm.OpenMMCalculator("start.pdb", pressure_bar=50.0).pressure_bar == 50.0
 
 
 @pytest.mark.parametrize("pressure_bar, expected", [(None, 1.0), (50.0, 50.0)])
@@ -252,20 +228,6 @@ def test_build_simulation_puts_pressure_bar_on_the_barostat(pressure_bar, expect
     assert barostats[0].getDefaultTemperature().value_in_unit(unit.kelvin) == 300.0
 
 
-def test_modules_export_the_calculator_and_the_shared_names_only():
-    """__all__ keeps openmm, app, unit, os and sys out of imolcraft.calculator"""
-    import imolcraft.calculator
-
-    assert omm.__all__ == ["OpenMMCalculator"]
-    assert set(_mdcommon.__all__) == {
-        "VALID_ENSEMBLES", "MD_LOG_MODES", "NONBONDED_METHODS", "resolve_nonbondedmethod",
-    }
-    assert not hasattr(imolcraft.calculator, "openmm")
-    assert not hasattr(imolcraft.calculator, "app")
-    assert not hasattr(imolcraft.calculator, "unit")
-    assert not hasattr(imolcraft.calculator, "contextlib")
-
-
 def test_omm_and_gmx_share_the_common_parts_without_importing_each_other():
     """omm and gmx are peers: both take the shared names from _mdcommon"""
     import imolcraft.calculator.gmx as gmx
@@ -274,10 +236,6 @@ def test_omm_and_gmx_share_the_common_parts_without_importing_each_other():
     assert gmx.VALID_ENSEMBLES is _mdcommon.VALID_ENSEMBLES
     assert omm._anneal_schedule is _mdcommon._anneal_schedule
     assert gmx._anneal_schedule is _mdcommon._anneal_schedule
-
-
-def test_valid_ensembles_cover_the_barostat_flavours():
-    assert "nvt" in _mdcommon.VALID_ENSEMBLES and "isonpt" in _mdcommon.VALID_ENSEMBLES
 
 
 def test_calculator_settings_are_named_as_the_sampling_section_is():

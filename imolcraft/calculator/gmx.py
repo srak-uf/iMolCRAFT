@@ -387,6 +387,13 @@ class GMXCalculator:
     tcoupl, pcoupl : str, optional
         Thermostat and barostat algorithms (``tcoupl`` / ``pcoupl`` of the
         mdp). Defaults ``"nose-hoover"`` and ``"Parrinello-Rahman"``.
+    relax_pcoupl : str, optional
+        Barostat of the relax stage only, e.g. ``"C-rescale"``. None (default)
+        uses ``pcoupl`` there too. The relax stage of a run without annealing
+        starts from generated velocities, and grompp warns (an error under
+        ``maxwarn = 0``) when Parrinello-Rahman is used from there, since it
+        lets the box oscillate strongly far from equilibrium; a first-order
+        barostat for relax and Parrinello-Rahman for prod avoids both.
     min_steps : int, optional
         ``nsteps`` of the steepest-descent minimization. Default 4096.
     emtol : float, optional
@@ -463,6 +470,7 @@ class GMXCalculator:
         "tau_p_ps": 5.0,
         "tcoupl": "nose-hoover",
         "pcoupl": "Parrinello-Rahman",
+        "relax_pcoupl": None,
         "min_steps": 4096,
         "emtol": 100.0,
         "gmx_bin": None,
@@ -617,11 +625,15 @@ class GMXCalculator:
             "nstlog": str(int(self.nstxout)),
         }
         # The annealing stage needs a thermostat whatever the ensemble is,
-        # and never a barostat; the other stages follow the ensemble.
+        # and never a barostat; the other stages follow the ensemble. The
+        # relax stage may use its own barostat (relax_pcoupl).
+        pcoupl = self.pcoupl
+        if stage == "relax" and self.relax_pcoupl is not None:
+            pcoupl = self.relax_pcoupl
         coupling, drop = _pressure_options(
             "nvt" if stage == "anneal" else self.ensemble,
             self.pressure_bar, self.compressibility_bar,
-            self.tcoupl, self.pcoupl, self.tau_t_ps, self.tau_p_ps,
+            self.tcoupl, pcoupl, self.tau_t_ps, self.tau_p_ps,
         )
         options.update(coupling)
         if stage == "anneal":
@@ -817,22 +829,12 @@ class GMXCalculator:
         The System of :meth:`_build_system` is serialized to ``system.xml``,
         the (extra-particle complete) topology and positions to a ``.pdb``,
         and both go through :func:`imolcraft.io.exporter` with ``fmt="gmx"``.
-        A force field with virtual sites is refused: the GROMACS exporter
-        does not translate OpenMM virtual sites to ``[ virtual_sites2 ]``
-        (parmed's ``load_topology`` keeps them as extra points and fails when
-        writing the ``.gro``), so such force fields are not supported yet.
+        Virtual sites become ``[ virtual_sites2 ]`` / ``[ virtual_sites3 ]``
+        with the System's exclusions (see :func:`imolcraft.io.exporter_gmx`);
+        their positions in the ``.gro`` and the ``.xtc`` follow the extra
+        particles of the topology, as in OpenMM's trajectory.
         """
         topology, positions, system = self._build_system(ffxml)
-        n_vsites = sum(
-            system.isVirtualSite(i) for i in range(system.getNumParticles())
-        )
-        if n_vsites:
-            raise ValueError(
-                f"{ffxml} places {n_vsites} virtual sites; the GROMACS exporter "
-                "does not translate OpenMM virtual sites to [ virtual_sites2 ], "
-                "so force fields with virtual sites are not supported yet. Use "
-                "software='openmm' for this force field."
-            )
         pdbfile = os.path.join(tmpdir, "system.pdb")
         with open(pdbfile, "w") as handle:
             app.PDBFile.writeFile(topology, positions, handle)
@@ -883,8 +885,8 @@ class GMXCalculator:
             OpenMM force field (``.ffxml``) to sample with, as
             :meth:`OpenMMCalculator.run` takes it. The ``.top`` / ``.gro``
             GROMACS needs are generated from it and ``init_structure`` in a
-            temporary directory that is removed when the run ends. A force
-            field with virtual sites is refused (see :meth:`_export_inputs`).
+            temporary directory that is removed when the run ends. Virtual
+            sites are translated (see :meth:`_export_inputs`).
         trajectory : str
             Name of the trajectory file, written under ``xtcfiles/``.
 

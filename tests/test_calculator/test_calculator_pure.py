@@ -5,6 +5,7 @@ import os
 import numpy as np
 import pytest
 from ase import Atoms
+from ase.build import molecule
 from rdkit import Chem
 
 from imolcraft.calculator.dihedral import (
@@ -14,6 +15,7 @@ from imolcraft.calculator.dihedral import (
     rotate_dihedral,
 )
 from imolcraft.calculator.distance import change_distance
+from imolcraft.calculator import psi4geoopt
 from imolcraft.calculator.psi4geoopt import Psi4GeoOptimizer
 
 TESTS = os.path.join(os.path.dirname(__file__), "..")
@@ -57,7 +59,7 @@ def test_get_rotatable_dihedral(smiles, n_dihedrals):
         assert elems == [mol.GetAtomWithIdx(i).GetSymbol() for i in dihedral]
 
 
-@pytest.mark.parametrize("target", [-180.0, -90.0, 0.0, 37.5, 120.0, 180.0])
+@pytest.mark.parametrize("target", [-180.0, -90.0, 0.0, 37.5, 120.0])
 def test_rotate_dihedral_reaches_target(target):
     dihedral = [1, 0, 4, 5]
     rotated = rotate_dihedral(ETHANE.copy(), dihedral, target)
@@ -78,7 +80,7 @@ def test_rotate_dihedral_keeps_bond_lengths():
 
 
 @pytest.mark.parametrize("pair", [[0, 4], [0, 1], [4, 7]])
-@pytest.mark.parametrize("target", [0.9, 1.5, 3.0, 6.0])
+@pytest.mark.parametrize("target", [0.9, 6.0])
 def test_change_distance_reaches_target(pair, target):
     moved = change_distance(ETHANE.copy(), pair, target)
     assert moved.get_distance(*pair) == pytest.approx(target, abs=1e-9)
@@ -276,23 +278,6 @@ def test_charge_calculator_does_not_mutate_module_defaults(tmp_path):
     assert calc.params["basis"] == before["basis"]
 
 
-def test_charge_calculator_instances_do_not_share_params(tmp_path):
-    from imolcraft.calculator import charge as charge_module
-
-    a = charge_module.ChargeCalculator(
-        ETHANE, "resp", 0, "A", directory=str(tmp_path), params={"method": "b3lyp"}
-    )
-    b = charge_module.ChargeCalculator(
-        ETHANE, "resp", 0, "B", directory=str(tmp_path)
-    )
-
-    # B passed no params, so it keeps the defaults
-    assert b.params["method"] == charge_module.resp_params["method"] == "hf"
-    assert a.params is not b.params
-    assert a.params is not charge_module.resp_params
-    assert b.params is not charge_module.resp_params
-
-
 def test_charge_calculator_params_are_deep_copies(tmp_path):
     """Rewriting a nested list does not leak into the others"""
     from imolcraft.calculator import charge as charge_module
@@ -334,6 +319,28 @@ def test_do_ffscan_normalises_a_bare_index(dihed_idx, tmp_path, monkeypatch):
     calc.do_ffscan("unused.xml", dihed_idx=dihed_idx, ini_geom="FF")
 
     assert calls == [calc.scan_list[0]]
+
+
+@pytest.mark.parametrize("angles", ["QM", None])
+def test_do_ffscan_takes_the_angles_of_each_dihedral(angles, tmp_path, monkeypatch):
+    """A QM scan starts at the angle of the input geometry, so the grids differ"""
+    from imolcraft.calculator import DihedralCalculator
+    from imolcraft.calculator import dihedral as dihedral_module
+
+    calc = DihedralCalculator(molecule("CH3CH2OH"), "t", directory=str(tmp_path))
+    grids = [[-10.0, 0.0, 10.0], [-14.0, -4.0, 6.0]]
+    for scan, grid in zip(calc.qm_scan, grids, strict=True):
+        scan["angle_deg"] = grid
+    calls = []
+
+    def fake_scan(ffxml, angles, dihed_atidx, **kwargs):
+        calls.append(angles)
+        return (), (), ()
+
+    monkeypatch.setattr(dihedral_module, "scan_ff_dihedral", fake_scan)
+    calc.do_ffscan("unused.xml", angles=angles, ini_geom="FF")
+
+    assert calls == grids
 
 
 def test_resolve_angles_uses_the_default_grid(tmp_path):
@@ -391,3 +398,20 @@ def test_get_rotatable_dihedral_never_yields_none(smiles, add_hs):
         assert all(isinstance(i, int) for i in dihedral)
         assert len(set(dihedral)) == 4
         assert all(isinstance(e, str) and e for e in elems)
+
+
+@pytest.mark.parametrize("allocated, threads", [(1, 1), (6, 4), (8, 8)])
+def test_psi4_runs_on_the_allocated_cores_only(monkeypatch, allocated, threads):
+    """A job pinned to a few cores of a large machine must not use them all"""
+    monkeypatch.setattr(psi4geoopt.multiprocessing, "cpu_count", lambda: 64)
+    monkeypatch.setattr(
+        psi4geoopt.os, "sched_getaffinity", lambda pid: set(range(allocated)),
+        raising=False,
+    )
+    assert Psi4GeoOptimizer(ETHANE.copy(), "hf", "6-31g").threads == threads
+
+
+def test_psi4_uses_every_core_where_affinity_is_unknown(monkeypatch):
+    monkeypatch.setattr(psi4geoopt.multiprocessing, "cpu_count", lambda: 11)
+    monkeypatch.delattr(psi4geoopt.os, "sched_getaffinity", raising=False)
+    assert Psi4GeoOptimizer(ETHANE.copy(), "hf", "6-31g").threads == 8

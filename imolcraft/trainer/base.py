@@ -1,7 +1,9 @@
 from dmff import Hamiltonian
+from dmff.api.xmlio import XMLIO
 from dmff.optimize import MultiTransform, genOptimizer
 from openmm import app
 from openmm.app import ForceField, Modeller
+import copy
 import jax
 import jax.numpy as jnp
 import os
@@ -24,7 +26,7 @@ import matplotlib.pyplot as plt
 from matplotlib.ticker import MaxNLocator
 
 
-#: Relative size of the random nudge applied when the loss turns NaN or Inf.
+#: Size of the random gradients used when the loss turns NaN or Inf.
 _NAN_RECOVERY_SCALE = 0.0001
 
 #: Lower bounds per ``Force/parameter`` name (DMFF units: nm, kJ/mol); a
@@ -99,27 +101,99 @@ def tree_is_finite(tree) -> bool:
     return all(bool(jnp.all(jnp.isfinite(leaf))) for leaf in leaves)
 
 
-def _nan_recovery_gradients(ffparams):
+def _nan_recovery_gradients(ffparams, epoch):
     """
-    Replace the gradients by a small random nudge, so that a step whose loss
-    or gradients came out NaN or Inf moves on from a different point.
+    Small random gradients, so that a step whose loss or gradients came out NaN
+    or Inf moves on from a different point.
+
+    They are drawn anew every epoch. Adam scales a gradient of any size to a
+    step of about lr, so the same draw again and again would push the
+    parameters steadily in one direction.
+
+    Integer leaves (periodicities and the like) get zeros. The mask of
+    :func:`_build_optimizer` passes their gradient on as the update, and a
+    random fraction added to an integer would round it down.
     """
-    return jax.tree_util.tree_map(
-        lambda x: x
-        + _NAN_RECOVERY_SCALE * jax.random.normal(jax.random.PRNGKey(1), shape=x.shape),
-        ffparams,
+    leaves, treedef = jax.tree_util.tree_flatten(ffparams)
+    keys = jax.random.split(jax.random.PRNGKey(epoch), len(leaves))
+    return treedef.unflatten(
+        _NAN_RECOVERY_SCALE * jax.random.normal(key, shape=x.shape)
+        if jnp.issubdtype(jnp.result_type(x), jnp.floating)
+        else jnp.zeros_like(x)
+        for key, x in zip(keys, leaves, strict=True)
     )
 
 
-def _guard_gradients(loss, grads, ffparams):
+def _leaf_keys(path) -> Tuple[str, ...]:
+    """The keys leading to a pytree leaf, as ``"Force/parameter"`` splits them."""
+    return tuple(str(getattr(entry, "key", entry)) for entry in path)
+
+
+def _nonfinite_leaves(grads) -> List[Tuple[str, ...]]:
     """
-    The gradients to step with: ``grads`` when loss and gradients are finite,
-    the random nudge of :func:`_nan_recovery_gradients` otherwise.
+    The key paths of the floating-point leaves holding a NaN or Inf. Integer
+    leaves are not looked at, as in the mask of :func:`_build_optimizer`.
     """
-    if _loss_is_invalid(loss) or not tree_is_finite(grads):
+    leaves, _ = jax.tree_util.tree_flatten_with_path(grads)
+    return [
+        _leaf_keys(path)
+        for path, leaf in leaves
+        if jnp.issubdtype(jnp.result_type(leaf), jnp.floating)
+        and not bool(jnp.all(jnp.isfinite(leaf)))
+    ]
+
+
+def _is_optimized(keys: Tuple[str, ...], opt_fftypes: List[str]) -> bool:
+    """
+    Whether the leaf at ``keys`` is selected by ``opt_fftypes``. Each entry is
+    split at "/" and walked from the root, so an entry naming a subtree selects
+    every leaf below it.
+    """
+    for opt_fftype in opt_fftypes:
+        target = tuple(opt_fftype.split("/"))
+        if keys[: len(target)] == target:
+            return True
+    return False
+
+
+def _zero_nonfinite_entries(grads, leaves: List[Tuple[str, ...]]):
+    """
+    A copy of ``grads`` with the NaN and Inf entries of ``leaves`` set to zero.
+    Every other entry and leaf is kept as it is.
+    """
+
+    def clean(path, leaf):
+        if _leaf_keys(path) not in leaves:
+            return leaf
+        return jnp.where(jnp.isfinite(leaf), leaf, jnp.zeros_like(leaf))
+
+    return jax.tree_util.tree_map_with_path(clean, grads)
+
+
+def _guard_gradients(loss, grads, ffparams, opt_fftypes, epoch):
+    """
+    The gradients to step with.
+
+    A non-finite loss, or non-finite gradients of optimized parameters, give
+    the random nudge of :func:`_nan_recovery_gradients`. Non-finite gradients
+    of parameters outside ``opt_fftypes`` cannot affect the update, so only
+    those entries are set to zero and the real gradient is used. Otherwise
+    ``grads`` comes back untouched.
+    """
+    nonfinite = _nonfinite_leaves(grads)
+    if _loss_is_invalid(loss) or any(
+        _is_optimized(keys, opt_fftypes) for keys in nonfinite
+    ):
         print("Warning: Loss or gradients are NaN or Inf. Skipping this step.")
-        return _nan_recovery_gradients(ffparams)
-    return grads
+        return _nan_recovery_gradients(ffparams, epoch)
+    if not nonfinite:
+        return grads
+    names = ", ".join("/".join(keys) for keys in nonfinite)
+    print(
+        f"Warning: non-finite gradients of parameters that are not optimized "
+        f"({names}) were set to zero."
+    )
+    return _zero_nonfinite_entries(grads, nonfinite)
 
 
 def restore_nonfinite_params(ffparams, previous):
@@ -473,20 +547,32 @@ class BaseTrainer:
         Run one training step: loss, gradients and a parameter update.
 
         A NaN or Inf loss is retried through :meth:`_retry_invalid_loss`; one
-        that survives, or non-finite gradients, turn the step into a small
-        random perturbation. After the update, non-finite entries are put back
-        and the bounded parameters held at their floors, before "after_update".
+        that survives, or non-finite gradients of optimized parameters, turn
+        the step into a small random perturbation (see
+        :func:`_guard_gradients`). After the update, non-finite entries are put
+        back and the bounded parameters held at their floors, before
+        "after_update".
         """
         self.loss, grads = self.get_loss_gradients()
         _print_memory("grad obtained....")
         self.loss, grads = self._retry_invalid_loss(self.loss, grads)
-        grads = _guard_gradients(self.loss, grads, self.ffparams)
+        grads = _guard_gradients(
+            self.loss, grads, self.ffparams, self.opt_fftypes, self._epoch
+        )
         grads = self._do_modify("after_grad", grads)
+        # a NaN out of the hook would stay in the optimizer state for good
+        grads = _guard_gradients(
+            0.0, grads, self.ffparams, self.opt_fftypes, self._epoch
+        )
         _print_memory("grad modify....")
         updates, self.opt_state = self.optimizer.update(grads, self.opt_state)
         self._apply_update(updates)
-        self.ffparams = self._do_modify("after_update", self.ffparams)
+        self._run_after_update()
         _print_memory("update finished....")
+
+    def _run_after_update(self) -> None:
+        """Run the "after_update" hook on the parameters."""
+        self.ffparams = self._do_modify("after_update", self.ffparams)
 
     def _apply_update(self, updates) -> None:
         """
@@ -579,6 +665,24 @@ class BaseTrainer:
             print(f"Epoch {i_epoch} completed in {end_time - start_time:.2f} seconds.")
             print("----")
 
+def _join_trees(tree1, tree2):
+    """
+    Concatenate two parameter trees leaf by leaf. A parameter only one of them
+    has, such as the virtual-site weights, counts as zero values in the other.
+    """
+    if isinstance(tree1, dict) or isinstance(tree2, dict):
+        tree1, tree2 = tree1 or {}, tree2 or {}
+        return {
+            key: _join_trees(tree1.get(key), tree2.get(key))
+            for key in sorted({*tree1, *tree2})
+        }
+    if tree1 is None:
+        return tree2
+    if tree2 is None:
+        return tree1
+    return jnp.concatenate((tree1, tree2), axis=0)
+
+
 class SumTrainer(BaseTrainer):
     def __init__(self, trainer1, trainer2,
                  opt_fftypes: List[str],
@@ -592,37 +696,45 @@ class SumTrainer(BaseTrainer):
         self.trainer1 = trainer1
         self.trainer2 = trainer2
         self.weight = weight
-        self.ffparams = jax.tree_util.tree_map(
-                            lambda x, y: jnp.concatenate((x, y), axis=0),
-                            self.trainer1.ffparams,
-                            self.trainer2.ffparams,
-                        )
-
-        self.ffparams_mapping = jax.tree_util.tree_map(
-            lambda x, y: jnp.concatenate(
-                (jnp.zeros_like(x, dtype=int), jnp.ones_like(y, dtype=int)), axis=0
+        # which half every value belongs to: 0 for trainer1, 1 for trainer2
+        self.ffparams_mapping = _join_trees(
+            jax.tree_util.tree_map(
+                lambda x: jnp.zeros_like(x, dtype=int), self.trainer1.ffparams
             ),
-            self.trainer1.ffparams,
-            self.trainer2.ffparams,
+            jax.tree_util.tree_map(
+                lambda x: jnp.ones_like(x, dtype=int), self.trainer2.ffparams
+            ),
         )
         self.ffxml_list = self.trainer1.ffxml_list + self.trainer2.ffxml_list
         self.nums_ffxml = self.trainer1.nums_ffxml + self.trainer2.nums_ffxml
 
         self.label = f"{self.trainer1.label}_{self.trainer2.label}"
 
-        xmlfile = merge_xml(self.ffxml_list, f"{self.label}.xml")
-        if restart_xml is not None:
+        if restart_xml is None:
+            self.ffxml = merge_xml(self.ffxml_list, f"{self.label}.xml")
+        else:
+            # not merged as well: that would overwrite a restart file of this name
             print(f"Restarting training from {restart_xml}...")
-            xmlfile = restart_xml
-        self.ffxml = xmlfile
+            self.ffxml = restart_xml
         self.ff = Hamiltonian(self.ffxml)
 
-        ffparams = self.ff.getParameters().parameters
         self.rescharges, self.natoms_list = get_rescharges_from_residues(
             self.ff, ratio=self.nums_ffxml
         )
-        self.ffparams = get_chgparams_from_rescharges(ffparams, self.rescharges)
-        
+        if restart_xml is None:
+            self.rescharges = copy.deepcopy(trainer1.rescharges + trainer2.rescharges)
+        # the sub-trainers may have been trained already, so their values count,
+        # not those of the XML files they once started from
+        self.ffparams = self._gather_from_subtrainers()
+        if restart_xml is not None:
+            self.ffparams.update(
+                get_chgparams_from_rescharges(
+                    self.ff.getParameters().parameters, self.rescharges
+                )
+            )
+            self._scatter_to_subtrainers()
+        self._sync_force_field()
+
         self._epoch = 0
         self.losses = []
         self.epochs = []
@@ -634,6 +746,9 @@ class SumTrainer(BaseTrainer):
         self._modifyfns["after_update"] = lambda ffparams: ffparams
 
         self.opt_fftypes = opt_fftypes
+        # what the optimizer that takes the step moves; a parent SumTrainer
+        # replaces it by its own, see _substep
+        self._stepped_fftypes = opt_fftypes
         # the joint tree is the one this optimizer steps, so the bounds are
         # resolved against it rather than against either half
         self.param_floors_given = param_floors
@@ -656,11 +771,14 @@ class SumTrainer(BaseTrainer):
         if getattr(self, "opt_state", None) is None:
             self.opt_state = self.optimizer.init(self.ffparams)
     
-    @staticmethod
-    def _substep(trainer, name):
+    def _substep(self, trainer, name):
         """
         Loss and gradients of one sub-trainer, with its own "after_grad" hook
         applied.
+
+        The gradients are guarded against the ``opt_fftypes`` of the outermost
+        trainer, not of the sub-trainer, because its optimizer is the one that
+        steps the parameters.
 
         The sub-trainer's own optimizer is deliberately left alone: the
         parameters are updated by :meth:`training_step` through the joint
@@ -669,11 +787,15 @@ class SumTrainer(BaseTrainer):
         never applied, computed from gradients that had not been weighted yet,
         and those momenta would then be written to the sub-trainer checkpoint.
         """
+        if isinstance(trainer, SumTrainer):
+            trainer._stepped_fftypes = self._stepped_fftypes
         loss, grads = trainer.get_loss_gradients()
         print(f"{name}: {loss}")
         loss, grads = trainer._retry_invalid_loss(loss, grads)
         trainer.loss = loss
-        grads = _guard_gradients(loss, grads, trainer.ffparams)
+        grads = _guard_gradients(
+            loss, grads, trainer.ffparams, self._stepped_fftypes, trainer._epoch
+        )
         return loss, trainer._do_modify("after_grad", grads)
 
     def get_loss_gradients(self):
@@ -684,11 +806,8 @@ class SumTrainer(BaseTrainer):
         loss = self.weight[0] * self.loss1 + self.weight[1] * self.loss2
         grads1 = jax.tree_util.tree_map(lambda x: x * self.weight[0], grads1)
         grads2 = jax.tree_util.tree_map(lambda x: x * self.weight[1], grads2)
-        grad = jax.tree_util.tree_map(
-            lambda x, y: jnp.concatenate((x, y), axis=0), grads1, grads2
-        )
-        return loss, grad
-    
+        return loss, _join_trees(grads1, grads2)
+
     def before_step(self):
         self.trainer1._epoch = self._epoch
         self.trainer2._epoch = self._epoch
@@ -701,60 +820,85 @@ class SumTrainer(BaseTrainer):
 
         Each half was already retried by :meth:`_substep`; the joint tree is
         sanitised before it is split, so neither half is handed a bad value.
+        Only non-finite gradients of optimized parameters turn the step into a
+        perturbation, see :func:`_guard_gradients`.
         """
+        self._stepped_fftypes = self.opt_fftypes
         self.loss, grads = self.get_loss_gradients()
-        grads = _guard_gradients(self.loss, grads, self.ffparams)
+        grads = _guard_gradients(
+            self.loss, grads, self.ffparams, self.opt_fftypes, self._epoch
+        )
         grads = self._do_modify("after_grad", grads)
+        grads = _guard_gradients(
+            0.0, grads, self.ffparams, self.opt_fftypes, self._epoch
+        )
         updates, self.opt_state = self.optimizer.update(grads, self.opt_state)
         self._apply_update(updates)
 
         self._scatter_to_subtrainers()
-        # the sub hooks run on their own half first, then the joint hook sees
-        # the whole vector; both results have to be assigned to take effect
-        self.trainer1.ffparams = self.trainer1._do_modify(
-            "after_update", self.trainer1.ffparams
-        )
-        self.trainer2.ffparams = self.trainer2._do_modify(
-            "after_update", self.trainer2.ffparams
-        )
-        self.ffparams = self._gather_from_subtrainers()
-
-        self.ffparams = self._do_modify("after_update", self.ffparams)
+        self._run_after_update()
         self._scatter_to_subtrainers()
 
-        # save xml files for trainer1 and trainer2
-        self.trainer1.after_step()
-        self.trainer2.after_step()
-
-        self.trainer1.epochs.append(self._epoch)
-        self.trainer2.epochs.append(self._epoch)
-        self.trainer1.losses.append(self.loss1)
-        self.trainer2.losses.append(self.loss2)
+    def _run_after_update(self) -> None:
+        """
+        Run the "after_update" hooks from the bottom up: a sub-trainer sees its
+        own half, then this trainer the whole vector they leave behind.
+        """
+        for trainer in (self.trainer1, self.trainer2):
+            trainer._run_after_update()
+        self.ffparams = self._gather_from_subtrainers()
+        super()._run_after_update()
 
     def _scatter_to_subtrainers(self) -> None:
-        """Split the joined parameter vector back into the two sub-trainers."""
+        """
+        Split the joined parameter vector back into the two sub-trainers, and
+        on into theirs. Each gets the parameters it has, see _join_trees.
+        """
+        def part(params, mapping, own, value):
+            if isinstance(own, dict):
+                return {
+                    key: part(params[key], mapping[key], own[key], value)
+                    for key in own
+                }
+            return params[mapping == value].reshape(own.shape)
+
         for value, trainer in ((0, self.trainer1), (1, self.trainer2)):
-            trainer.ffparams = jax.tree_util.tree_map(
-                lambda params, mapping, v=value: params[mapping == v],
-                self.ffparams,
-                self.ffparams_mapping,
+            trainer.ffparams = part(
+                self.ffparams, self.ffparams_mapping, trainer.ffparams, value
             )
+            if isinstance(trainer, SumTrainer):
+                trainer._scatter_to_subtrainers()
 
     def _gather_from_subtrainers(self):
         """Join the parameters of the two sub-trainers into one vector."""
-        return jax.tree_util.tree_map(
-            lambda x, y: jnp.concatenate((x, y), axis=0),
-            self.trainer1.ffparams,
-            self.trainer2.ffparams,
-        )
+        return _join_trees(self.trainer1.ffparams, self.trainer2.ffparams)
 
-    def after_step(self) -> None:
+    def _sync_force_field(self) -> None:
+        """
+        Put the parameters into the force field object, which writes the XML.
+        Equivalent atoms get their mean charge there; ``ffparams`` keeps its own.
+        """
         self.ff = update_ffinfo_from_params(self.ff, self.ffparams)
         self.rescharges = update_rescharges_from_params(
             self.rescharges, self.ffparams
         )
         self.ff = update_ffinfo_from_rescharges(self.ff, self.rescharges)
         self.ff.getParameters().parameters = self.ffparams
+
+    def after_step(self) -> None:
+        """
+        Finish the step of both sub-trainers (their XML files, resampling and
+        histories), then write the joint force field.
+        """
+        for trainer in (self.trainer1, self.trainer2):
+            trainer.after_step()
+            trainer.epochs.append(self._epoch)
+            trainer.losses.append(trainer.loss)
+        # they average the charges of equivalent atoms; without this a restart
+        # would hand the values before the average back to them
+        self.ffparams = self._gather_from_subtrainers()
+
+        self._sync_force_field()
         os.makedirs("xmlfiles", exist_ok=True)
         self.ff.renderXML(f"xmlfiles/epoch_{self.label}-{self._epoch+1}.xml")
         self.ffxml = f"xmlfiles/epoch_{self.label}-{self._epoch+1}.xml"
@@ -791,7 +935,10 @@ class SumTrainer(BaseTrainer):
         opt_fftypes, weight, optimizer_algo, lr, clip, param_floors : optional
             Override the values stored in the checkpoint.
         restart_xml : str, optional
-            Force field XML to resume from, instead of merging the original ones.
+            Force field XML to take everything from that is not a parameter,
+            instead of the force field saved in the checkpoint. The parameters
+            are those of the checkpoint. Which atoms are equivalent is then
+            found from the charges of this file, else taken from the checkpoint.
 
         Returns
         -------
@@ -799,6 +946,15 @@ class SumTrainer(BaseTrainer):
         """
         with open(trainer_checkpoint, "rb") as f:
             dump_dict = pickle.load(f)
+
+        own_xml = restart_xml is None
+        if own_xml:
+            # The saved force field, for what is no parameter: periodicities,
+            # 1-4 scales and the like. It has to be read in as a file, since the
+            # generators only write into the ffinfo they were created with.
+            os.makedirs("xmlfiles", exist_ok=True)
+            restart_xml = f"xmlfiles/restored_{dump_dict['label']}.xml"
+            XMLIO().writeXML(restart_xml, dump_dict["ffinfo"])
 
         trainer = cls(
             trainer1,
@@ -821,9 +977,12 @@ class SumTrainer(BaseTrainer):
             restart_xml=restart_xml,
         )
 
+        if own_xml and "rescharges" in dump_dict:
+            # not found again from the trained charges, which may have come close
+            trainer.rescharges = dump_dict["rescharges"]
         trainer.ffparams = dump_dict["ffparams"]
         trainer.opt_state = dump_dict["opt_state"]
-        trainer.ff.ffinfo = dump_dict["ffinfo"]
+        trainer._sync_force_field()
         trainer._epoch = dump_dict["epoch"]
         trainer.losses = dump_dict["losses"]
         trainer.epochs = dump_dict["epochs"]
@@ -852,6 +1011,7 @@ class SumTrainer(BaseTrainer):
                     "ffparams": self.ffparams,
                     "opt_state": self.opt_state,
                     "ffinfo": self.ff.ffinfo,
+                    "rescharges": self.rescharges,
                     "epoch": self._epoch,
                     "losses": self.losses,
                     "epochs": self.epochs,

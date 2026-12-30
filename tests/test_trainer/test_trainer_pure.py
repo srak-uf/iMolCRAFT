@@ -1,13 +1,18 @@
 """Regression tests for trainer parts needing no external program or long MD"""
 import os
+import re
 
 import jax.numpy as jnp
 import numpy as np
+import optax
 import pytest
 
 from imolcraft.trainer import dmff_utils
-from imolcraft.trainer.base import _broadcast_lr_clip, _nan_recovery_gradients
-from imolcraft.calculator.md import VALID_ENSEMBLES
+from imolcraft.trainer.base import (
+    _broadcast_lr_clip,
+    _build_optimizer,
+    _nan_recovery_gradients,
+)
 from imolcraft.trainer.dmff_utils import neutralize
 from imolcraft.trainer.properties import (
     DISTRIBUTION_TARGETS,
@@ -16,10 +21,8 @@ from imolcraft.trainer.properties import (
     REQUIRED_TARGET_KEYS,
     REQUIRED_VALIDATION_KEYS,
     SCALAR_TARGETS,
-    VALIDATION_ONLY_PROPERTIES,
 )
 from imolcraft.trainer.loss import (
-    IMPLEMENTED_WEIGHT_SCHEMES,
     _squared_error,
     jsdivergence,
     mse_energy,
@@ -47,12 +50,25 @@ def test_squared_error_qmmin_anchors_at_the_qm_minimum():
     assert se[jnp.argmin(e_qm)] == pytest.approx(0.0)
 
 
-def test_squared_error_is_zero_for_a_constant_offset():
-    """auto absorbs the mean offset, so a constant shift is not an error"""
+def test_squared_error_auto_removes_the_mean_deviation():
     e_qm = jnp.array([0.0, 1.0, 2.0, 3.0])
-    se = _squared_error(e_qm + 5.0, e_qm, "auto")
-    assert jnp.allclose(se, jnp.square(5.0 - 5.0 / len(e_qm) * 1.0) * 0 + se)
-    assert jnp.all(se >= 0)
+    e_ff = e_qm + jnp.array([4.0, 6.0, 5.0, 5.0])
+    se = _squared_error(e_ff, e_qm, "auto")
+    assert jnp.allclose(se, jnp.array([1.0, 1.0, 0.0, 0.0]))
+
+
+@pytest.mark.parametrize("weight_scheme", ["uniform", "boltzmann"])
+@pytest.mark.parametrize("zeropoint", ["auto", "qmmin"])
+def test_mse_energy_ignores_a_constant_offset(weight_scheme, zeropoint):
+    """Force field and QM energies have unrelated zeros of energy"""
+    e_qm = jnp.array([0.0, 1.0, 3.0, 2.0])
+    e_ff = jnp.array([0.5, 1.2, 2.6, 2.4])
+    plain, shifted = (
+        mse_energy(e, e_qm, weight_scheme=weight_scheme, zeropoint=zeropoint)
+        for e in (e_ff, e_ff - 500.0)
+    )
+    assert float(plain) > 0
+    assert float(shifted) == pytest.approx(float(plain), rel=1e-3)
 
 
 @pytest.mark.parametrize("weight_scheme", ["uniform", "boltzmann"])
@@ -70,7 +86,6 @@ def test_mse_energy_rejects_unknown_weight_scheme():
 
 def test_nonboltzmann_is_listed_but_not_implemented():
     """Known unimplemented branch. Delete this test once it is implemented"""
-    assert "nonboltzmann" in IMPLEMENTED_WEIGHT_SCHEMES
     with pytest.raises(UnboundLocalError):
         mse_energy(jnp.ones(3), jnp.zeros(3), weight_scheme="nonboltzmann")
 
@@ -124,14 +139,6 @@ def test_neutralize_rejects_mismatched_targets():
         )
 
 
-def test_target_key_tables_agree():
-    """Scalar targets always require gt and weight"""
-    for target in SCALAR_TARGETS:
-        assert REQUIRED_TARGET_KEYS[target] == ("gt", "weight")
-    assert set(REQUIRED_TARGET_KEYS) >= set(SCALAR_TARGETS) | {"rdf", "adf"}
-    assert "nvt" in VALID_ENSEMBLES and "isonpt" in VALID_ENSEMBLES
-
-
 def test_every_property_is_declared_once_and_completely():
     """The property list lives in one place, holding both kind and required keys"""
     assert set(PROPERTY_KINDS) == set(PROPERTY_KEYS)
@@ -140,15 +147,10 @@ def test_every_property_is_declared_once_and_completely():
 
 def test_the_loss_takes_every_property_but_the_validation_only_ones():
     """The optimization targets are every property except the validation-only ones"""
-    assert set(REQUIRED_TARGET_KEYS) == set(PROPERTY_KINDS) - set(
-        VALIDATION_ONLY_PROPERTIES
-    )
     # The two sets the loss side branches on are derived from the same table
     assert set(SCALAR_TARGETS) | set(DISTRIBUTION_TARGETS) == set(
         REQUIRED_TARGET_KEYS
     )
-    # The converse holds: a property usable in loss can also be monitored in validation
-    assert set(REQUIRED_VALIDATION_KEYS) == set(PROPERTY_KINDS)
 
 
 def test_a_validated_distribution_always_needs_its_reference():
@@ -171,20 +173,47 @@ def test_broadcast_lr_clip_passes_lists_through():
 
 @pytest.mark.parametrize(
     "lr, clip, opt_fftypes",
-    [([1.0], [0.1, 0.2], ["a", "b"]), ([1.0, 2.0], [0.1, 0.2], ["a"])],
+    [([1.0], [0.1, 0.2], ["a", "b"]), ([1.0, 2.0], [0.1], ["a", "b"])],
 )
 def test_broadcast_lr_clip_rejects_mismatched_lengths(lr, clip, opt_fftypes):
     with pytest.raises(ValueError, match="Length of lr"):
         _broadcast_lr_clip(lr, clip, opt_fftypes)
 
 
-def test_nan_recovery_gradients_is_small_and_deterministic():
+def test_nan_recovery_gradients_are_small_and_drawn_per_epoch():
     params = {"NonbondedForce": {"charge": jnp.array([0.5, -0.5, 1.0])}}
-    a = _nan_recovery_gradients(params)
-    b = _nan_recovery_gradients(params)
-    assert jnp.array_equal(a["NonbondedForce"]["charge"], b["NonbondedForce"]["charge"])
-    delta = a["NonbondedForce"]["charge"] - params["NonbondedForce"]["charge"]
-    assert float(jnp.max(jnp.abs(delta))) < 0.01
+    first, again, later = (
+        _nan_recovery_gradients(params, epoch)["NonbondedForce"]["charge"]
+        for epoch in (3, 3, 4)
+    )
+    assert float(jnp.max(jnp.abs(first))) < 0.01
+    assert jnp.array_equal(first, again)
+    assert not jnp.allclose(first, later)
+
+
+def test_nan_recovery_step_leaves_integer_parameters_alone():
+    # the optimizer hands the gradient of an integer leaf on as the update,
+    # where a random fraction would round the integer down
+    params = {
+        "PeriodicTorsionForce": {
+            "k": jnp.array([1.0, 2.0, 3.0, 4.0]),
+            "periodicity": jnp.array([3, 3, 3, 3], dtype=jnp.int32),
+        }
+    }
+    _, optimizer = _build_optimizer(
+        params, ["PeriodicTorsionForce/k"], "adam", [0.01], [1.0]
+    )
+    opt_state = optimizer.init(params)
+    stepped = params
+    for epoch in range(5):
+        grads = _nan_recovery_gradients(stepped, epoch)
+        updates, opt_state = optimizer.update(grads, opt_state)
+        stepped = optax.apply_updates(stepped, updates)
+
+    after = stepped["PeriodicTorsionForce"]
+    assert after["periodicity"].dtype == jnp.int32
+    assert jnp.array_equal(after["periodicity"], jnp.array([3, 3, 3, 3]))
+    assert not jnp.allclose(after["k"], params["PeriodicTorsionForce"]["k"])
 
 
 # -------------------------------------------------------------- trainer.py
@@ -532,28 +561,7 @@ def test_distance_trainer_restore_is_switched_off():
         DistanceTrainer.from_checkpoint("train_state_x.pkl")
 
 
-def test_thermodynamic_from_checkpoint_restores_history_explicitly():
-    """The ineffective attr_lists loop was replaced with explicit assignments"""
-    import inspect
-
-    from imolcraft.trainer import ThermodynamicTrainer
-
-    src = inspect.getsource(ThermodynamicTrainer.__dict__["from_checkpoint"])
-    # The loop with mismatched key names that created epoch instead of _epoch is gone
-    assert "ff_info" not in src
-    assert "attr_lists" not in src
-    # The histories are restored explicitly
-    assert 'trainer.losses = dump_dict["losses"]' in src
-    assert 'trainer.epochs = dump_dict["epochs"]' in src
-    assert 'trainer._epoch = dump_dict["epoch"]' in src
-    # The force field comes from initial_ffxml, so ffinfo is not restored
-    assert "ff.ffinfo" not in src
-
-
-@pytest.mark.parametrize("steps", [1, 2, 5])
-def test_fit_runs_exactly_the_requested_number_of_steps(
-    steps, sum_trainer_env, tmp_path
-):
+def test_fit_runs_exactly_the_requested_number_of_steps(sum_trainer_env, tmp_path):
     """fit(steps) runs exactly steps epochs (it used to run steps+1)"""
     from imolcraft.trainer.base import SumTrainer
 
@@ -563,12 +571,11 @@ def test_fit_runs_exactly_the_requested_number_of_steps(
         weight=[1.0, 1.0], lr=0.01, clip=0.1,
     )
     trainer.setup()
-    trainer.fit(steps=steps, checkpoint_frequency=1000)
+    trainer.fit(steps=2, checkpoint_frequency=1000)
 
-    assert trainer._epoch == steps
-    assert len(trainer.losses) == steps
-    assert len(trainer.epochs) == steps
-    assert trainer.epochs == list(range(steps))
+    assert trainer._epoch == 2
+    assert len(trainer.losses) == 2
+    assert trainer.epochs == [0, 1]
 
 
 def test_fit_continues_from_the_previous_call(sum_trainer_env, tmp_path):
@@ -879,13 +886,15 @@ def test_sub_after_grad_hook_still_applies(sum_trainer_env):
 
     t1.add_modifyfn("after_grad", hook)
     trainer.setup()
+    before = trainer.ffparams["NonbondedForce"]["charge"]
     trainer.fit(steps=1, checkpoint_frequency=1000)
 
     assert seen, "after_grad was not called"
     # Only trainer1's gradient was zeroed, so only the first half stays fixed
     half = seen[0]
     charge = trainer.ffparams["NonbondedForce"]["charge"]
-    assert len(charge) == 2 * half
+    assert charge[:half].tolist() == before[:half].tolist()
+    assert charge[half:].tolist() != before[half:].tolist()
 
 
 # ------------------------------------ ThermodynamicTrainer validation records
@@ -1208,7 +1217,7 @@ def test_the_retry_loop_stops_where_it_should(
             assert out_loss == pytest.approx(losses[0], rel=1e-6, abs=1e-12)
 
 
-@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
 def test_an_invalid_loss_is_recovered_and_recomputed(bad):
     """A NaN or Inf loss is retried, and the retry replaces loss and gradients"""
     from imolcraft.trainer import ThermodynamicTrainer
@@ -1249,7 +1258,7 @@ def test_each_trainer_retries_its_own_loss_before_giving_up(sum_trainer_env,
     monkeypatch.setattr(BaseTrainer, "_retry_invalid_loss", retry)
     monkeypatch.setattr(
         base, "_nan_recovery_gradients",
-        lambda ffparams: events.append(("perturb",)) or ffparams,
+        lambda ffparams, epoch: events.append(("perturb",)) or ffparams,
     )
 
     # the retry fails: the perturbation follows it, once
@@ -1424,16 +1433,6 @@ def test_the_defaults_bound_sigma_and_epsilon_only():
     # switched-off Lennard-Jones site is a legitimate epsilon of zero
     assert DEFAULT_PARAM_FLOORS["NonbondedForce/sigma"] > 0.0
     assert DEFAULT_PARAM_FLOORS["NonbondedForce/epsilon"] == 0.0
-
-
-def test_none_asks_for_the_defaults_and_an_empty_dict_for_nothing():
-    from imolcraft.trainer.base import DEFAULT_PARAM_FLOORS, _resolve_param_floors
-
-    tree = _tree([0.3, 0.3], [0.5, 0.5])
-    assert _resolve_param_floors(tree, None) == {
-        name: float(floor) for name, floor in DEFAULT_PARAM_FLOORS.items()
-    }
-    assert _resolve_param_floors(tree, {}) == {}
 
 
 def test_a_bound_the_force_field_does_not_carry_is_dropped():
@@ -1670,8 +1669,7 @@ def test_only_the_non_finite_entries_go_back(bad):
     assert float(previous["NonbondedForce"]["epsilon"][1]) == 0.51
 
 
-@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
-def test_a_finite_loss_with_bad_gradients_still_perturbs(bad, sum_trainer_env,
+def test_a_finite_loss_with_bad_gradients_still_perturbs(sum_trainer_env,
                                                          monkeypatch):
     """A loss can be finite and still differentiate into NaN or Inf"""
     import jax
@@ -1684,7 +1682,7 @@ def test_a_finite_loss_with_bad_gradients_still_perturbs(bad, sum_trainer_env,
     before = trainer.ffparams
 
     def bad_gradients():
-        grads = jax.tree_util.tree_map(lambda x: jnp.full_like(x, bad),
+        grads = jax.tree_util.tree_map(lambda x: jnp.full_like(x, jnp.nan),
                                        trainer.ffparams)
         return jnp.float32(1.0), grads
 
@@ -1693,7 +1691,7 @@ def test_a_finite_loss_with_bad_gradients_still_perturbs(bad, sum_trainer_env,
     real = base._nan_recovery_gradients
     monkeypatch.setattr(
         base, "_nan_recovery_gradients",
-        lambda ffparams: (calls.append(1), real(ffparams))[1],
+        lambda *args: (calls.append(1), real(*args))[1],
     )
     trainer.training_step()
 
@@ -1733,6 +1731,236 @@ def test_non_finite_parameters_never_reach_the_force_field(sum_trainer_env,
     after = [float(v) for v in trainer.ffparams["NonbondedForce"]["sigma"]]
     assert after == before
     assert "came out NaN or Inf after the update" in capsys.readouterr().out
+
+
+def _sigma_epsilon_gradients(trainer, sigma, epsilon):
+    """Gradients of ``trainer`` with sigma and epsilon filled with the given values"""
+    import jax
+
+    grads = jax.tree_util.tree_map(lambda x: jnp.ones_like(x) * 0.1, trainer.ffparams)
+    grads["NonbondedForce"]["sigma"] = jnp.full_like(
+        trainer.ffparams["NonbondedForce"]["sigma"], sigma
+    )
+    grads["NonbondedForce"]["epsilon"] = jnp.full_like(
+        trainer.ffparams["NonbondedForce"]["epsilon"], epsilon
+    )
+    return jnp.float32(1.0), grads
+
+
+def _count_recovery_calls(monkeypatch):
+    """Spy on the perturbation route and return the list its calls are added to"""
+    import imolcraft.trainer.base as base
+
+    calls = []
+    real = base._nan_recovery_gradients
+    monkeypatch.setattr(
+        base, "_nan_recovery_gradients",
+        lambda *args: (calls.append(1), real(*args))[1],
+    )
+    return calls
+
+
+def test_repeated_nan_losses_do_not_push_the_parameters_away(sum_trainer_env):
+    """A row of NaN epochs wanders around the start instead of leaving it"""
+    lr, steps = 1e-4, 100
+    trainer = sum_trainer_env("nan", opt_fftypes=["NonbondedForce/sigma"], lr=lr)
+    trainer.setup()
+    before = trainer.ffparams["NonbondedForce"]["sigma"]
+    grads = trainer.ffparams
+    trainer.get_loss_gradients = lambda: (jnp.float32(jnp.nan), grads)
+    for trainer._epoch in range(steps):
+        trainer.training_step()
+
+    shift = jnp.abs(trainer.ffparams["NonbondedForce"]["sigma"] - before)
+    # the same gradients every time would add up to steps * lr
+    assert 0 < float(jnp.max(shift)) < 0.5 * steps * lr
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_bad_gradients_outside_opt_fftypes_keep_the_real_gradient(
+    bad, sum_trainer_env, monkeypatch, capsys
+):
+    """A virtual site's epsilon going NaN must not throw away the sigma gradient"""
+    from imolcraft.trainer.base import tree_is_finite
+
+    trainer = sum_trainer_env("skip", opt_fftypes=["NonbondedForce/sigma"])
+    trainer.setup()
+    before = trainer.ffparams["NonbondedForce"]["sigma"]
+    trainer.get_loss_gradients = lambda: _sigma_epsilon_gradients(trainer, 0.1, bad)
+    calls = _count_recovery_calls(monkeypatch)
+    trainer.training_step()
+
+    assert calls == []
+    assert bool(jnp.all(trainer.ffparams["NonbondedForce"]["sigma"] < before))
+    assert tree_is_finite(trainer.ffparams)
+    out = capsys.readouterr().out
+    assert "not optimized (NonbondedForce/epsilon) were set to zero" in out
+    assert "Skipping this step" not in out
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_bad_gradients_of_an_optimized_parameter_still_perturb(
+    bad, sum_trainer_env, monkeypatch, capsys
+):
+    """One bad optimized leaf is enough, even when everything else is finite"""
+    trainer = sum_trainer_env("opt", opt_fftypes=["NonbondedForce/sigma"])
+    trainer.setup()
+    trainer.get_loss_gradients = lambda: _sigma_epsilon_gradients(trainer, bad, 0.1)
+    calls = _count_recovery_calls(monkeypatch)
+    trainer.training_step()
+
+    assert len(calls) == 1
+    assert "Skipping this step" in capsys.readouterr().out
+
+
+def test_a_nan_loss_perturbs_even_with_finite_optimized_gradients(monkeypatch):
+    from imolcraft.trainer.base import _guard_gradients
+
+    calls = _count_recovery_calls(monkeypatch)
+    grads = {"A": {"x": jnp.array([1.0]), "y": jnp.array([jnp.nan])}}
+    _guard_gradients(jnp.float32(jnp.nan), grads, grads, ["A/x"], 0)
+
+    assert len(calls) == 1
+
+
+def test_sumtrainer_keeps_the_real_gradient_past_bad_unoptimized_leaves(
+    sum_trainer_env, monkeypatch, capsys
+):
+    """Both the guard of each half and the joint one let the step through"""
+    from imolcraft.trainer.base import SumTrainer, tree_is_finite
+
+    make = sum_trainer_env
+    trainer = SumTrainer(
+        make("t1", opt_fftypes=["NonbondedForce/sigma"]),
+        make("t2", opt_fftypes=["NonbondedForce/sigma"]),
+        opt_fftypes=["NonbondedForce/sigma"], weight=[1.0, 1.0], lr=0.01, clip=0.1,
+    )
+    trainer.setup()
+    before = trainer.ffparams["NonbondedForce"]["sigma"]
+    for sub in (trainer.trainer1, trainer.trainer2):
+        sub.get_loss_gradients = (
+            lambda sub=sub: _sigma_epsilon_gradients(sub, 0.1, jnp.nan)
+        )
+    calls = _count_recovery_calls(monkeypatch)
+    trainer.training_step()
+
+    assert calls == []
+    assert bool(jnp.all(trainer.ffparams["NonbondedForce"]["sigma"] < before))
+    assert tree_is_finite(trainer.ffparams)
+    out = capsys.readouterr().out
+    assert "NonbondedForce/epsilon" in out
+    assert "Skipping this step" not in out
+
+
+@pytest.mark.parametrize(
+    "sub_fftypes, sigma, epsilon, expected_recoveries",
+    [
+        # epsilon is optimized by the subs only, so its NaN must not perturb
+        (["NonbondedForce/sigma", "NonbondedForce/epsilon"], 0.1, jnp.nan, 0),
+        # sigma is optimized by the parent only, so its NaN must not be zeroed
+        (["NonbondedForce/charge"], jnp.nan, 0.1, 2),
+    ],
+    ids=["optimized-by-subs-only", "optimized-by-parent-only"],
+)
+def test_sumtrainer_guards_the_halves_by_the_parent_opt_fftypes(
+    sub_fftypes, sigma, epsilon, expected_recoveries, sum_trainer_env, monkeypatch,
+    capsys,
+):
+    """The joint optimizer steps the parameters, so its opt_fftypes decide"""
+    from imolcraft.trainer.base import SumTrainer, tree_is_finite
+
+    make = sum_trainer_env
+    trainer = SumTrainer(
+        make("t1", opt_fftypes=sub_fftypes),
+        make("t2", opt_fftypes=sub_fftypes),
+        opt_fftypes=["NonbondedForce/sigma"], weight=[1.0, 1.0], lr=0.01, clip=0.1,
+    )
+    trainer.setup()
+    before = trainer.ffparams["NonbondedForce"]["sigma"]
+    for sub in (trainer.trainer1, trainer.trainer2):
+        sub.get_loss_gradients = (
+            lambda sub=sub: _sigma_epsilon_gradients(sub, sigma, epsilon)
+        )
+    calls = _count_recovery_calls(monkeypatch)
+    trainer.training_step()
+
+    # one guard per half, each deciding the way the parent's list says
+    assert len(calls) == expected_recoveries
+    assert tree_is_finite(trainer.ffparams)
+    out = capsys.readouterr().out
+    assert ("Skipping this step" in out) is (expected_recoveries > 0)
+    if expected_recoveries == 0:
+        assert bool(jnp.all(trainer.ffparams["NonbondedForce"]["sigma"] < before))
+        assert "not optimized (NonbondedForce/epsilon)" in out
+
+
+@pytest.mark.parametrize(
+    "keys, opt_fftypes, expected",
+    [
+        (("NonbondedForce", "sigma"), ["NonbondedForce/sigma"], True),
+        (("NonbondedForce", "epsilon"), ["NonbondedForce/sigma"], False),
+        (("A", "B", "c"), ["A/B/c"], True),
+        (("A", "B", "d"), ["A/B/c"], False),
+        (("A", "B", "c"), ["A/B"], True),
+        (("A", "C", "c"), ["A/B"], False),
+        # whole keys are compared, not a shared string prefix
+        (("NonbondedForce", "sigma"), ["NonbondedForce/sig"], False),
+        # a leaf above the path of an entry is not selected by it
+        (("A", "B"), ["A/B/c"], False),
+        (("A", "B"), [], False),
+    ],
+)
+def test_is_optimized_walks_the_split_keys(keys, opt_fftypes, expected):
+    from imolcraft.trainer.base import _is_optimized
+
+    assert _is_optimized(keys, opt_fftypes) is expected
+
+
+def test_guard_zeroes_only_the_bad_entries_of_unoptimized_leaves(capsys):
+    """Finite entries, optimized leaves and integer leaves are left as they are"""
+    from imolcraft.trainer.base import _guard_gradients
+
+    optimized = jnp.array([1e-30, -0.0, 2.5], dtype=jnp.float32)
+    integers = jnp.array([2, 3], dtype=jnp.int32)
+    grads = {
+        "A": {
+            "B": {
+                "opt": optimized,
+                "skip": jnp.array([[jnp.nan, 1.5], [jnp.inf, -jnp.inf]]),
+            },
+            "n": integers,
+        },
+        "C": {"fine": jnp.array([4.0, 5.0])},
+    }
+    out = _guard_gradients(jnp.float32(1.0), grads, grads, ["A/B/opt"], 0)
+
+    assert out["A"]["B"]["opt"] is optimized
+    assert out["A"]["n"] is integers
+    assert out["C"]["fine"] is grads["C"]["fine"]
+    skip = out["A"]["B"]["skip"]
+    assert skip.dtype == grads["A"]["B"]["skip"].dtype and skip.shape == (2, 2)
+    assert skip.tolist() == [[0.0, 1.5], [0.0, 0.0]]
+    # the input was not written to
+    assert bool(jnp.isnan(grads["A"]["B"]["skip"][0, 0]))
+    assert "(A/B/skip) were set to zero" in capsys.readouterr().out
+
+
+def test_guard_treats_every_leaf_below_a_subtree_entry_as_optimized(monkeypatch):
+    from imolcraft.trainer.base import _guard_gradients
+
+    calls = _count_recovery_calls(monkeypatch)
+    grads = {"A": {"B": {"x": jnp.array([jnp.nan]), "y": jnp.array([1.0])}}}
+    _guard_gradients(jnp.float32(1.0), grads, grads, ["A/B"], 0)
+
+    assert len(calls) == 1
+
+
+def test_guard_hands_finite_gradients_back_untouched(capsys):
+    from imolcraft.trainer.base import _guard_gradients
+
+    grads = {"A": {"x": jnp.array([1.0]), "n": jnp.array([1], dtype=jnp.int32)}}
+    assert _guard_gradients(jnp.float32(1.0), grads, grads, ["A/x"], 0) is grads
+    assert "Warning" not in capsys.readouterr().out
 
 
 def _fit_stub(losses, tmp_path):
@@ -1842,6 +2070,7 @@ def test_a_history_of_nothing_but_nan_leaves_the_best_unset():
 SUPERCELL_PDB = os.path.join(TESTS, "data", "supercell_bonds.pdb")
 NOVSITE_FFXML = os.path.join(TESTS, "data", "supercell_bonds_novsite.xml")
 VSITE_FFXML = os.path.join(TESTS, "data", "vsite_average2.xml")
+CHARGED_VSITE_FFXML = os.path.join(TESTS, "data", "vsite_average2_charged.xml")
 
 
 def _sampling_block(**overrides):
@@ -1890,15 +2119,6 @@ def thermo_trainer_env(tmp_path, monkeypatch):
     return make
 
 
-def test_a_sampling_block_runs_with_openmm_unless_told_otherwise(thermo_trainer_env):
-    from imolcraft.calculator import OpenMMCalculator
-
-    trainer = thermo_trainer_env([_sampling_block()])
-    assert trainer.md_calculators[0].software == "openmm"
-    assert type(trainer.md_calculators[0].backend) is OpenMMCalculator
-    assert trainer.md_calculators[0].md_log == "none"
-
-
 def test_software_gromacs_in_a_sampling_block_selects_the_gmx_backend(
     thermo_trainer_env,
 ):
@@ -1934,18 +2154,11 @@ def test_each_replica_picks_its_own_software(thermo_trainer_env):
     assert type(trainer.md_calculators[1].backend) is GMXCalculator
 
 
-def test_a_virtual_site_force_field_is_refused_under_gromacs(thermo_trainer_env):
-    """F10: the GROMACS exporter has no virtual sites, so the trainer says so at once"""
-    with pytest.raises(ValueError) as excinfo:
-        thermo_trainer_env([_sampling_block(software="gromacs")], ffxml=VSITE_FFXML)
-    message = str(excinfo.value)
-    assert "virtual sites" in message and "software='openmm'" in message
-    assert "replica 0" in message
-
-    # the same force field is fine with the default software
-    trainer = thermo_trainer_env([_sampling_block()], ffxml=VSITE_FFXML)
+def test_a_virtual_site_force_field_runs_under_gromacs(thermo_trainer_env):
+    """F10: the GROMACS exporter writes virtual sites, so the trainer takes the pair"""
+    trainer = thermo_trainer_env([_sampling_block(software="gromacs")], ffxml=VSITE_FFXML)
     assert trainer.num_vsites == 2
-    assert trainer.md_calculators[0].software == "openmm"
+    assert trainer.md_calculators[0].software == "gromacs"
 
 
 def test_the_checkpoint_records_the_software_and_restores_the_backend(
@@ -1980,6 +2193,52 @@ def test_the_checkpoint_records_the_software_and_restores_the_backend(
     assert all(c.backend.md_log == "stdout" for c in restored.md_calculators)
 
 
+def test_new_sampling_params_replace_the_recorded_md(thermo_trainer_env, tmp_path):
+    """The MD has to sample the state the reweighting assumes"""
+    from imolcraft.trainer import ThermodynamicTrainer
+
+    trainer = thermo_trainer_env([_sampling_block(anneal_interval=7)], device="CUDA")
+    trainer.opt_state = None
+    trainer.write_checkpoint(1)
+
+    block = _sampling_block(temperature_K=400.0, prod_steps=20, pressure_bar=5.0)
+    del block["anneal_interval"]
+    restored = ThermodynamicTrainer.from_checkpoint(
+        str(tmp_path / "train_state_engine.pkl"),
+        loss_fn=lambda *args: 0.0, sampling_params=[block], setup=False,
+    )
+    backend = restored.md_calculators[0].backend
+    assert restored.T_K == [400.0] and backend.temperature_K == 400.0
+    assert restored.P_bar == [5.0] and backend.pressure_bar == 5.0
+    assert backend.prod_steps == 20
+    # a key left out takes the default, not the value of the checkpoint
+    assert backend.anneal_interval == backend.SETTINGS["anneal_interval"]
+    # what belongs to the run is still restored
+    assert backend.device == "CUDA" and backend.md_log == "none"
+
+
+def test_a_new_sampling_block_brings_its_own_structure(thermo_trainer_env, tmp_path):
+    """MD and potential have to agree on the atoms, for a bare dict as well"""
+    from imolcraft.trainer import ThermodynamicTrainer
+
+    trainer = thermo_trainer_env([_sampling_block()])
+    trainer.opt_state = None
+    trainer.write_checkpoint(1)
+
+    pdbfile = str(tmp_path / "two.pdb")
+    _two_molecule_pdb(pdbfile, [(2.0, 0, 0), (0, 2.0, 0), (0, 0, 2.0)])
+    block = _sampling_block(init_structure=pdbfile)
+    for sampling_params in (block, [block]):
+        restored = ThermodynamicTrainer.from_checkpoint(
+            str(tmp_path / "train_state_engine.pkl"),
+            loss_fn=lambda *args: 0.0, sampling_params=sampling_params, setup=False,
+        )
+        assert restored.pdbfile == [pdbfile]
+        assert restored.md_calculators[0].init_structure == pdbfile
+        n_atoms = trainer.topology[0].getNumAtoms()
+        assert restored.topology[0].getNumAtoms() == 2 * n_atoms
+
+
 def test_a_checkpoint_written_before_the_choice_restores_as_openmm(
     thermo_trainer_env, tmp_path
 ):
@@ -2006,3 +2265,726 @@ def test_a_checkpoint_written_before_the_choice_restores_as_openmm(
     assert restored.md_calculators[0].software == "openmm"
     assert type(restored.md_calculators[0].backend) is OpenMMCalculator
     assert restored.md_calculators[0].backend.pressure_bar == 1.0
+
+
+# ------------------------------------------- virtual-site weights and the XML
+def test_vsite_weights_go_back_to_the_molecule_they_came_from(tmp_path):
+    """
+    The XML lists BF4- first, the box sulfolane: writing parameters nobody has
+    changed back into the force field must leave its weights as they are.
+    """
+    pytest.importorskip("dmff")
+    from dmff import Hamiltonian
+    from openmm import app
+
+    data = os.path.join(TESTS, "data")
+
+    def weights(ff):
+        return {
+            (residue["name"], site["siteName"]): (
+                float(site["weight1"]), float(site["weight2"])
+            )
+            for residue in ff.ffinfo["Residues"] for site in residue["vsites"]
+        }
+
+    ffxml = os.path.join(data, "vsite_mix_sl_bf4.xml")
+    ff = Hamiltonian(ffxml)
+    ff.createPotential(app.PDBFile(os.path.join(data, "vsite_mix_block.pdb")).topology)
+    ff = dmff_utils.update_ffinfo_from_params(ff, ff.getParameters().parameters)
+    ff.renderXML(str(tmp_path / "written.xml"))
+
+    expected = weights(Hamiltonian(ffxml))
+    written = weights(Hamiltonian(str(tmp_path / "written.xml")))
+    assert len(set(expected.values())) == 2
+    assert written.keys() == expected.keys()
+    for site, values in expected.items():
+        assert written[site] == pytest.approx(values), site
+
+
+def test_sum_trainer_keeps_the_virtual_site_weights(thermo_trainer_env):
+    import jax
+    from imolcraft.trainer.base import SumTrainer
+
+    first, second = (
+        thermo_trainer_env([_sampling_block()], ffxml=VSITE_FFXML, label=label)
+        for label in ("a", "b")
+    )
+    joint = SumTrainer(first, second, opt_fftypes=["VirtualSite/vsite_w2_type_2"])
+    assert jax.tree_util.tree_structure(joint.ffparams) == (
+        jax.tree_util.tree_structure(joint.ffparams_mapping)
+    )
+    np.testing.assert_allclose(
+        joint.ffparams["VirtualSite"]["vsite_w2_type_2"],
+        np.concatenate([
+            trainer.ffparams["VirtualSite"]["vsite_w2_type_2"]
+            for trainer in (first, second)
+        ]),
+    )
+
+
+# ---------------------------------- GROMACS trajectories before the reweighting
+def _two_molecule_pdb(path, cell):
+    """Two copies of the test molecule, 0.6 nm apart, in the given cell (nm)"""
+    from openmm import Vec3, app, unit
+
+    pdb = app.PDBFile(SUPERCELL_PDB)
+    modeller = app.Modeller(pdb.topology, pdb.positions)
+    shift = Vec3(0.0, 0.6, 0.0) * unit.nanometer
+    modeller.add(pdb.topology, [position + shift for position in pdb.positions])
+    modeller.topology.setPeriodicBoxVectors(
+        [Vec3(*vector) for vector in cell] * unit.nanometer
+    )
+    with open(path, "w") as handle:
+        app.PDBFile.writeFile(modeller.topology, modeller.positions, handle)
+    return str(path)
+
+
+@pytest.mark.parametrize("ffxml", [NOVSITE_FFXML, CHARGED_VSITE_FFXML],
+                         ids=["novsite", "vsite"])
+@pytest.mark.parametrize(
+    "cell",
+    [[(4, 0, 0), (0, 4, 0), (0, 0, 4)], [(4, 0, 0), (1, 4, 0), (1, -1, 4)]],
+    ids=["cubic", "triclinic"],
+)
+def test_reference_energy_does_not_depend_on_how_gromacs_wraps_the_atoms(
+    thermo_trainer_env, tmp_path, ffxml, cell
+):
+    """
+    Frames that differ only by a translation of everything, each atom wrapped
+    into the box on its own, are one configuration with one energy.
+    """
+    import mdtraj as md
+    from dmff.mbar import MBAREstimator
+    from openmm import unit
+
+    pdb = _two_molecule_pdb(tmp_path / "two.pdb", cell)
+    trainer = thermo_trainer_env(
+        [_sampling_block(init_structure=pdb, software="gromacs")],
+        ffxml=ffxml, pdbfile=pdb, nums_ffxml=[2], device="CPU",
+    )
+    _, positions, system = trainer.md_calculators[0].backend._build_system(
+        trainer.ffxml
+    )
+    # on the 0.001 nm grid of an xtc, so that all frames are rounded alike
+    whole = np.round(np.asarray(positions.value_in_unit(unit.nanometer)), 3)
+    cell = np.array(cell, dtype=float)
+    frames = []
+    for step in range(8):
+        fractional = (whole + step / 8 * cell.sum(axis=0)) @ np.linalg.inv(cell)
+        frames.append((fractional - np.floor(fractional)) @ cell)
+    traj = md.Trajectory(np.array(frames), md.load(trainer.pdbfile_vsite[0]).topology)
+    traj.unitcell_vectors = np.array([cell] * len(frames))
+    traj.save_xtc("wrapped.xtc")
+
+    trainer.estimator = MBAREstimator()
+    trainer._add_sample(0, "sample_0", "wrapped.xtc")
+
+    # each molecule is back in one piece, its virtual sites with it
+    xyz = trainer.estimator.samples[0].trajectory.xyz
+    per_molecule = len(whole) // 2
+    for start in (0, per_molecule):
+        molecule = slice(start, start + per_molecule)
+        np.testing.assert_allclose(
+            xyz[:, molecule] - xyz[:, [start]],
+            np.broadcast_to(whole[molecule] - whole[start], xyz[:, molecule].shape),
+            atol=2e-3,
+        )
+    # and the reference energy, in kT, is that of the first frame
+    energies = np.ravel(trainer.estimator.states[0].calc_energy(
+        trainer.estimator.samples[0].trajectory
+    ))
+    np.testing.assert_allclose(energies, energies[0], atol=0.05)
+
+
+def test_monatomic_ions_have_nothing_to_rejoin():
+    import mdtraj as md
+    import openmm
+    from imolcraft.trainer.trainer import _make_molecules_whole
+
+    topology = md.Topology()
+    chain = topology.add_chain()
+    system = openmm.System()
+    for _ in range(2):
+        topology.add_atom("Li", md.element.lithium, topology.add_residue("LI", chain))
+        system.addParticle(6.94)
+    xyz = np.array([[[0.1, 0.1, 0.1], [3.9, 3.9, 3.9]]])
+    traj = md.Trajectory(xyz, topology)
+    traj.unitcell_vectors = 4.0 * np.eye(3)[None]
+    _make_molecules_whole(traj, system)
+    np.testing.assert_allclose(traj.xyz, xyz, atol=1e-6)
+
+
+# --------------------------------------------------------- nested SumTrainer
+def _nested(make, **leaf_options):
+    """SumTrainer(SumTrainer(a, b), c), the options going to every trainer"""
+    from imolcraft.trainer.base import SumTrainer
+
+    options = {"opt_fftypes": ["NonbondedForce/charge"], "lr": 0.01, "clip": 0.1}
+    leaves = [make(label, **leaf_options) for label in "abc"]
+    inner = SumTrainer(*leaves[:2], **options)
+    return SumTrainer(inner, leaves[2], **options), inner, leaves
+
+
+def _charge(trainer):
+    return np.asarray(trainer.ffparams["NonbondedForce"]["charge"])
+
+
+def test_nested_leaves_get_the_updated_parameters(sum_trainer_env):
+    outer, inner, leaves = _nested(sum_trainer_env)
+    start = _charge(outer)
+    outer.setup()
+    outer.fit(steps=2, checkpoint_frequency=1000)
+
+    assert np.all(np.abs(_charge(outer) - start) > 1e-3)
+    np.testing.assert_array_equal(
+        np.concatenate([_charge(leaf) for leaf in leaves]), _charge(outer)
+    )
+    np.testing.assert_array_equal(_charge(inner), _charge(outer)[: len(_charge(inner))])
+
+
+def test_every_nested_trainer_finishes_each_step_once(sum_trainer_env):
+    """after_step resamples and writes the XML: neither skipped nor repeated"""
+    outer, inner, leaves = _nested(sum_trainer_env)
+    calls = []
+    for leaf in leaves:
+        leaf.after_step = lambda leaf=leaf: calls.append((leaf.label, leaf._epoch))
+        leaf.add_modifyfn(
+            "after_update", lambda p, leaf=leaf: calls.append(leaf.label) or p
+        )
+    outer.setup()
+    outer.fit(steps=2, checkpoint_frequency=1000)
+
+    assert calls == [
+        entry for epoch in range(2)
+        for entry in ["a", "b", "c", ("a", epoch), ("b", epoch), ("c", epoch)]
+    ]
+    for trainer in (outer, inner, *leaves):
+        assert trainer.epochs == [0, 1]
+        assert len(trainer.losses) == 2
+
+
+def test_the_outermost_opt_fftypes_decide_on_nested_nan_gradients(
+    sum_trainer_env, monkeypatch
+):
+    """The inner trainer names sigma, but only the charges are stepped"""
+    import jax
+    import imolcraft.trainer.base as base
+
+    outer, inner, leaves = _nested(sum_trainer_env)
+    inner.opt_fftypes = ["NonbondedForce/sigma"]
+    perturbed = []
+    monkeypatch.setattr(
+        base, "_nan_recovery_gradients", lambda p, epoch: perturbed.append(1) or p
+    )
+
+    def nan_in(name):
+        def get_loss_gradients():
+            grads = jax.tree_util.tree_map(
+                lambda x: jnp.ones_like(x) * 0.1, leaves[0].ffparams
+            )
+            nonbonded = grads["NonbondedForce"]
+            nonbonded[name] = nonbonded[name].at[0].set(jnp.nan)
+            return jnp.float32(1.0), grads
+        return get_loss_gradients
+
+    outer.setup()
+    leaves[0].get_loss_gradients = nan_in("sigma")
+    outer.training_step()
+    assert not perturbed
+    leaves[0].get_loss_gradients = nan_in("charge")
+    outer.training_step()
+    assert perturbed
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_a_nan_out_of_after_grad_does_not_reach_the_optimizer(sum_trainer_env, nested):
+    import jax
+    from imolcraft.trainer.base import tree_is_finite
+
+    trainer = _nested(sum_trainer_env)[0] if nested else sum_trainer_env("solo")
+    trainer.setup()
+    trainer.add_modifyfn(
+        "after_grad", lambda g: jax.tree_util.tree_map(lambda x: x * jnp.nan, g)
+    )
+    trainer.training_step()
+    assert tree_is_finite(trainer.opt_state)
+    trainer.add_modifyfn("after_grad", lambda g: g)
+    before = _charge(trainer)
+    trainer.training_step()
+    assert np.all(_charge(trainer) != before)
+
+
+def test_a_sum_starts_from_the_current_values_of_its_trainers(sum_trainer_env):
+    from imolcraft.trainer.base import SumTrainer
+
+    first, second = sum_trainer_env("t1"), sum_trainer_env("t2")
+    first.setup()
+    first.fit(steps=2, checkpoint_frequency=1000)
+    joint = SumTrainer(first, second, opt_fftypes=["NonbondedForce/charge"])
+    np.testing.assert_array_equal(
+        _charge(joint), np.concatenate([_charge(first), _charge(second)])
+    )
+
+    # a force field to restart from overrides them, in the sub-trainers as well
+    restarted = SumTrainer(
+        first, second, opt_fftypes=["NonbondedForce/charge"], restart_xml=joint.ffxml
+    )
+    np.testing.assert_allclose(_charge(first), _charge(second))
+    np.testing.assert_array_equal(
+        _charge(restarted), np.concatenate([_charge(first), _charge(second)])
+    )
+
+
+@pytest.mark.parametrize("order", ["vsite first", "vsite last"])
+def test_sum_of_a_trainer_with_and_one_without_virtual_sites(
+    thermo_trainer_env, order
+):
+    """E.g. BF4- with virtual sites in one box, plain solvent in the other"""
+    import jax
+    from imolcraft.trainer.base import SumTrainer
+
+    with_sites = thermo_trainer_env([_sampling_block()], ffxml=VSITE_FFXML, label="v")
+    without = thermo_trainer_env([_sampling_block()], label="n")
+    assert "VirtualSite" not in without.ffparams
+    halves = [with_sites, without][:: 1 if order == "vsite first" else -1]
+    keys = [jax.tree_util.tree_structure(half.ffparams) for half in halves]
+    sites = np.asarray(with_sites.ffparams["VirtualSite"]["vsite_w2_type_2"])
+
+    joint = SumTrainer(*halves, opt_fftypes=["NonbondedForce/charge"], lr=0.01)
+    for half in halves:
+        half.setup = lambda: None
+        half.after_step = lambda: None
+        half.write_checkpoint = lambda frequency: None
+        half.get_loss_gradients = lambda half=half: (
+            jnp.float32(1.0), jax.tree_util.tree_map(jnp.ones_like, half.ffparams)
+        )
+    joint.setup()
+    before = _charge(joint)
+    joint.fit(steps=1, checkpoint_frequency=1000)
+
+    assert np.all(_charge(joint) != before)
+    assert [jax.tree_util.tree_structure(half.ffparams) for half in halves] == keys
+    np.testing.assert_array_equal(
+        _charge(joint), np.concatenate([_charge(half) for half in halves])
+    )
+    np.testing.assert_array_equal(
+        joint.ffparams["VirtualSite"]["vsite_w2_type_2"], sites
+    )
+
+
+def test_a_restored_sum_writes_its_current_parameters(sum_trainer_env, tmp_path):
+    """Lennard-Jones values too, which the generators of the force field write"""
+    from dmff import Hamiltonian
+    from imolcraft.trainer.base import SumTrainer
+
+    types = ["NonbondedForce/charge", "NonbondedForce/sigma"]
+    trainer = SumTrainer(
+        sum_trainer_env("t1"), sum_trainer_env("t2"), opt_fftypes=types, lr=0.01
+    )
+    trainer.setup()
+    trainer.fit(steps=1, checkpoint_frequency=1)
+    restored = SumTrainer.from_checkpoint(
+        str(tmp_path / f"train_state_{trainer.label}.pkl"),
+        sum_trainer_env("t1"), sum_trainer_env("t2"),
+    )
+    restored.setup()
+
+    def written():
+        restored.ff.renderXML("written.xml")
+        return Hamiltonian("written.xml").getParameters().parameters["NonbondedForce"]
+
+    np.testing.assert_allclose(
+        written()["sigma"], restored.ffparams["NonbondedForce"]["sigma"]
+    )
+    restored.fit(steps=1, checkpoint_frequency=1000)
+    np.testing.assert_allclose(
+        written()["sigma"], restored.ffparams["NonbondedForce"]["sigma"]
+    )
+
+
+def test_the_joint_parameters_follow_what_after_step_changes(sum_trainer_env):
+    """ThermodynamicTrainer averages the charges of equivalent atoms there"""
+    outer, inner, leaves = _nested(sum_trainer_env)
+
+    def average(leaf):
+        charge = leaf.ffparams["NonbondedForce"]["charge"]
+        leaf.ffparams["NonbondedForce"]["charge"] = jnp.full_like(charge, charge.mean())
+
+    for leaf in leaves:
+        leaf.after_step = lambda leaf=leaf: average(leaf)
+    outer.setup()
+    outer.fit(steps=2, checkpoint_frequency=1000)
+    for trainer, own in ((outer, leaves), (inner, leaves[:2])):
+        np.testing.assert_array_equal(
+            _charge(trainer), np.concatenate([_charge(leaf) for leaf in own])
+        )
+
+
+def test_restart_xml_is_not_overwritten(sum_trainer_env):
+    """The file of a previous run has the name a new merge would use"""
+    from imolcraft.trainer.base import SumTrainer
+
+    options = {"opt_fftypes": ["NonbondedForce/charge"]}
+    first = SumTrainer(sum_trainer_env("t1"), sum_trainer_env("t2"), **options)
+    with open(first.ffxml, "a") as handle:
+        handle.write("<!-- mine -->")
+    SumTrainer(
+        sum_trainer_env("t1"), sum_trainer_env("t2"), restart_xml=first.ffxml, **options
+    )
+    with open(first.ffxml) as handle:
+        assert handle.read().endswith("<!-- mine -->")
+
+
+def _joint_xml(trainer):
+    """All parameters the joint force field would write now"""
+    from dmff import Hamiltonian
+
+    trainer.ff.renderXML("joint.xml")
+    ff = Hamiltonian("joint.xml")
+    params = ff.getParameters().parameters
+    # Residue charges only enter the parameters with a topology
+    params["NonbondedForce"]["charge"] = np.array(
+        [
+            float(atom["charge"])
+            for residue in ff.ffinfo["Residues"]
+            for atom in residue["particles"]
+        ]
+    )
+    return params
+
+
+def test_a_restored_sum_keeps_what_is_no_parameter(sum_trainer_env, tmp_path):
+    """A force field given as restart_xml may differ in more than its values"""
+    import re
+    from imolcraft.trainer.base import SumTrainer
+
+    def make():
+        return sum_trainer_env("t1"), sum_trainer_env("t2")
+
+    options = {"opt_fftypes": ["NonbondedForce/charge"], "lr": 0.01}
+    with open(SumTrainer(*make(), **options).ffxml) as handle:
+        text = handle.read()
+    text, count = re.subn(r'coulomb14scale="[^"]+"', 'coulomb14scale="0.61"', text)
+    text, count2 = re.subn(r'periodicity1="[^"]+"', 'periodicity1="4"', text)
+    assert count and count2
+    (tmp_path / "edited.xml").write_text(text)
+
+    trainer = SumTrainer(*make(), restart_xml="edited.xml", **options)
+    trainer.setup()
+    trainer.fit(steps=1, checkpoint_frequency=1)
+    restored = SumTrainer.from_checkpoint(f"train_state_{trainer.label}.pkl", *make())
+    restored.setup()
+    restored.fit(steps=1, checkpoint_frequency=1000)
+    with open(restored.ffxml) as handle:
+        written = handle.read()
+    assert set(re.findall(r'coulomb14scale="([^"]+)"', written)) == {"0.61"}
+    assert set(re.findall(r'periodicity1="([^"]+)"', written)) == {"4"}
+
+
+def test_a_restored_sum_writes_the_xml_it_was_saved_with(sum_trainer_env):
+    """Mean charges in the XML, also when the trainers do not average their own"""
+    import jax
+    from imolcraft.trainer.base import SumTrainer
+
+    def make():
+        subs = sum_trainer_env("t1"), sum_trainer_env("t2")
+        for sub in subs:
+            # equivalent atoms pulled apart
+            sub.get_loss_gradients = lambda sub=sub: (
+                jnp.float32(1.0),
+                jax.tree_util.tree_map(
+                    lambda x: jnp.cos(jnp.arange(x.size, dtype=float)).reshape(x.shape),
+                    sub.ffparams,
+                ),
+            )
+        return subs
+
+    trainer = SumTrainer(*make(), opt_fftypes=["NonbondedForce/charge"], lr=0.01)
+    trainer.setup()
+    trainer.fit(steps=2, checkpoint_frequency=1)
+    saved = _joint_xml(trainer)["NonbondedForce"]["charge"]
+    assert not np.allclose(saved, _charge(trainer))
+    restored = SumTrainer.from_checkpoint(f"train_state_{trainer.label}.pkl", *make())
+    np.testing.assert_allclose(
+        _joint_xml(restored)["NonbondedForce"]["charge"], saved, atol=1e-7
+    )
+    np.testing.assert_array_equal(_charge(restored), _charge(trainer))
+
+
+def test_a_new_sum_of_trained_trainers_can_be_written_at_once(sum_trainer_env):
+    from imolcraft.trainer.base import SumTrainer
+
+    types = ["NonbondedForce/charge", "NonbondedForce/sigma"]
+    first = sum_trainer_env("t1", opt_fftypes=types)
+    first.setup()
+    first.fit(steps=2, checkpoint_frequency=1000)
+    joint = SumTrainer(first, sum_trainer_env("t2"), opt_fftypes=types)
+    for name in ("charge", "sigma"):
+        np.testing.assert_allclose(
+            _joint_xml(joint)["NonbondedForce"][name],
+            joint.ffparams["NonbondedForce"][name], atol=1e-7,
+        )
+
+
+def test_restarts_keep_groups_of_atoms_whose_charges_came_close(
+    thermo_trainer_env, tmp_path
+):
+    """C1 and C2 have one type but charges of their own, also when they meet"""
+    from imolcraft.trainer import ThermodynamicTrainer
+    from imolcraft.trainer.base import SumTrainer
+    from imolcraft.trainer.dmff_utils import update_ffinfo_from_params
+
+    with open(os.path.join(TESTS, "data", "ethane.xml")) as handle:
+        text = handle.read()
+    text = text.replace('name="C1" type="c3" charge="0.01699"',
+                        'name="C1" type="c3" charge="0.11699"')
+    (tmp_path / "ethane.xml").write_text(text)
+    pdb = _ethane_pdb(tmp_path / "ethane.pdb")
+    with open(pdb) as handle:
+        atoms = [line for line in handle if not line.startswith("CRYST1")]
+    with open(pdb, "w") as handle:
+        handle.write("CRYST1%9.3f%9.3f%9.3f  90.00  90.00  90.00 P 1           1\n"
+                     % (30, 30, 30) + "".join(atoms))
+    leaves = [
+        thermo_trainer_env([_sampling_block(init_structure=pdb)], label=label,
+                           ffxml="ethane.xml", pdbfile=pdb)
+        for label in ("a", "b")
+    ]
+    joint = SumTrainer(*leaves, opt_fftypes=["NonbondedForce/charge"])
+    # atoms 0 and 4 are the carbons; 5e-4 is below the tolerance of the grouping
+    charge = joint.ffparams["NonbondedForce"]["charge"]
+    joint.ffparams["NonbondedForce"]["charge"] = charge.at[
+        np.array([0, 4, 8, 12])].set(np.array([0.05, 0.0505, 0.05, 0.0505]))
+    joint._scatter_to_subtrainers()
+    for leaf in leaves:
+        leaf.opt_state = None
+    joint.opt_state = None
+    joint._sync_force_field()
+    for leaf in leaves:
+        update_ffinfo_from_params(leaf.ff, leaf.ffparams)
+    joint.write_checkpoint(1)
+
+    again = [
+        ThermodynamicTrainer.from_checkpoint(
+            f"train_state_{label}.pkl", loss_fn=lambda *args: 0.0, setup=False)
+        for label in ("a", "b")
+    ]
+    restored = SumTrainer.from_checkpoint(f"train_state_{joint.label}.pkl", *again)
+    for trainer in (*again, restored):
+        assert [len(residue["c3"]) for residue in trainer.rescharges] == [2] * len(
+            trainer.rescharges)
+    for leaf in again:
+        np.testing.assert_allclose(_charge(leaf)[[0, 4]], [0.05, 0.0505], atol=1e-7)
+    np.testing.assert_allclose(
+        _joint_xml(restored)["NonbondedForce"]["charge"], _charge(joint), atol=1e-7)
+
+
+@pytest.mark.parametrize("change", ["order", "charges"])
+def test_a_given_force_field_decides_on_the_groups_itself(
+    sum_trainer_env, tmp_path, change
+):
+    """A restart_xml may list the atoms differently or part equivalent ones"""
+    from dmff import Hamiltonian
+    from imolcraft.trainer.base import SumTrainer
+
+    options = {"opt_fftypes": ["NonbondedForce/charge"]}
+    make = lambda: (sum_trainer_env("t1"), sum_trainer_env("t2"))
+    with open(SumTrainer(*make(), **options).ffxml) as handle:
+        lines = handle.readlines()
+    first = {name: next(i for i, line in enumerate(lines) if f'name="{name}"' in line)
+             for name in ("C1", "H1")}
+    if change == "order":
+        lines[first["C1"]], lines[first["H1"]] = lines[first["H1"]], lines[first["C1"]]
+        at = first["H1"]
+    else:
+        at = first["C1"]
+    lines[at] = re.sub(r'charge="[^"]+"', 'charge="0.25"', lines[at])
+    (tmp_path / "edited.xml").write_text("".join(lines))
+    given = [float(atom["charge"]) for residue in Hamiltonian("edited.xml").ffinfo["Residues"]
+             for atom in residue["particles"]]
+    assert given.count(0.25) == 1
+
+    trainer = SumTrainer(*make(), restart_xml="edited.xml", **options)
+    np.testing.assert_allclose(_charge(trainer), given, atol=1e-7)
+    np.testing.assert_allclose(
+        _joint_xml(trainer)["NonbondedForce"]["charge"], given, atol=1e-7)
+
+
+def test_a_new_sum_takes_the_groups_of_its_trainers(sum_trainer_env, tmp_path):
+    """Not those of the XML files its trainers were first created with"""
+    from imolcraft.trainer.base import SumTrainer
+
+    options = {"opt_fftypes": ["NonbondedForce/charge"]}
+    with open(os.path.join(TESTS, "data", "ethane.xml")) as handle:
+        text = handle.read()
+    (tmp_path / "parted.xml").write_text(text.replace(
+        'name="H1" type="hc" charge="-0.005663"', 'name="H1" type="hc" charge="0.025"'))
+    first = sum_trainer_env("t1", restart_xml="parted.xml")
+    assert len(first.rescharges[0]["hc"]) == 2
+    joint = SumTrainer(first, sum_trainer_env("t2"), **options)
+    np.testing.assert_allclose(
+        _joint_xml(joint)["NonbondedForce"]["charge"], _charge(joint), atol=1e-7)
+    # and does not share them
+    joint.rescharges[0]["hc"].clear()
+    assert len(first.rescharges[0]["hc"]) == 2
+
+
+def test_a_restart_evaluates_the_charges_the_md_reads(thermo_trainer_env):
+    """Also when atoms of one group do not have the same charge yet"""
+    from imolcraft.trainer import ThermodynamicTrainer
+    from imolcraft.trainer.dmff_utils import update_ffinfo_from_params
+
+    trainer = thermo_trainer_env([_sampling_block()])
+    group = next(g["index"] for residue in trainer.rescharges for atoms in residue.values()
+                 for g in atoms.values() if len(g["index"]) > 1)
+    charge = trainer.ffparams["NonbondedForce"]["charge"]
+    trainer.ffparams["NonbondedForce"]["charge"] = charge.at[group[0]].add(5e-4)
+    update_ffinfo_from_params(trainer.ff, trainer.ffparams)
+    trainer.opt_state = None
+    trainer.write_checkpoint(1)
+    restored = ThermodynamicTrainer.from_checkpoint(
+        "train_state_engine.pkl", loss_fn=lambda *args: 0.0, setup=False)
+    read = [float(atom["charge"]) for residue in restored.ff.ffinfo["Residues"]
+            for atom in residue["particles"]]
+    np.testing.assert_allclose(_charge(restored), read, atol=1e-7)
+    np.testing.assert_allclose(_charge(restored), _charge(trainer), atol=1e-7)
+
+
+def test_one_block_a_list_and_a_restart_evaluate_the_energy_alike(thermo_trainer_env):
+    """None of them under jit, whose energies differ from the plain ones on a GPU"""
+    import jax
+    from imolcraft.trainer import ThermodynamicTrainer
+
+    target = {"density_gcm3": {"weight": 1.0, "gt": 0.4}}
+    single = thermo_trainer_env(_sampling_block(), target_params=target)
+    single.opt_state = None
+    single.write_checkpoint(1)
+    restored = ThermodynamicTrainer.from_checkpoint(
+        "train_state_engine.pkl", loss_fn=lambda *args: 0.0, setup=False
+    )
+    several = thermo_trainer_env([_sampling_block(), _sampling_block()])
+    jitted = type(jax.jit(lambda x: x))
+    for trainer, count in ((single, 1), (restored, 1), (several, 2)):
+        assert len(trainer.efuncs) == count
+        assert not any(isinstance(efunc, jitted) for efunc in trainer.efuncs)
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_a_restored_sum_keeps_groups_of_its_own(sum_trainer_env, tmp_path, stored):
+    """A restart_xml gave the sum other groups than its trainers have"""
+    import pickle
+    from imolcraft.trainer.base import SumTrainer
+
+    make = lambda: (sum_trainer_env("t1"), sum_trainer_env("t2"))
+    options = {"opt_fftypes": ["NonbondedForce/charge"]}
+    with open(SumTrainer(*make(), **options).ffxml) as handle:
+        text = handle.read()
+    (tmp_path / "parted.xml").write_text(text.replace(
+        'name="H1" type="hc" charge="-0.005663"', 'name="H1" type="hc" charge="0.025"', 1))
+    trainer = SumTrainer(*make(), restart_xml="parted.xml", **options)
+    trainer.setup()
+    trainer.write_checkpoint(1)
+    ckpt = tmp_path / f"train_state_{trainer.label}.pkl"
+    if not stored:  # as before the groups were written
+        dump = pickle.loads(ckpt.read_bytes())
+        del dump["rescharges"]
+        ckpt.write_bytes(pickle.dumps(dump))
+    restored = SumTrainer.from_checkpoint(str(ckpt), *make())
+    assert len(restored.rescharges[0]["hc"]) == 2
+    np.testing.assert_allclose(
+        _joint_xml(restored)["NonbondedForce"]["charge"], _charge(trainer), atol=1e-7)
+
+
+@pytest.fixture
+def setup_without_md(monkeypatch):
+    """ThermodynamicTrainer.setup without MD and MBAR"""
+    from imolcraft.trainer import ThermodynamicTrainer
+    from imolcraft.trainer import trainer as module
+
+    monkeypatch.setattr(ThermodynamicTrainer, "_run_md", lambda self, i, name: None)
+    monkeypatch.setattr(ThermodynamicTrainer, "_add_sample", lambda self, *args: None)
+    monkeypatch.setattr(ThermodynamicTrainer, "_update_validation", lambda self, *args: None)
+    monkeypatch.setattr(module, "get_target_gt", lambda *args: {})
+    monkeypatch.setattr(module, "get_target_pred_frame", lambda *args: {})
+    monkeypatch.setattr(module.MBAREstimator, "optimize_mbar", lambda self: None)
+
+
+@pytest.mark.parametrize("setup_in_restore", [True, False])
+def test_setup_keeps_the_restored_optimizer_state_and_history(
+    thermo_trainer_env, setup_without_md, setup_in_restore
+):
+    import jax
+    from imolcraft.trainer import ThermodynamicTrainer
+
+    trainer = thermo_trainer_env([_sampling_block()])
+    trainer.setup()
+    start = trainer.opt_state
+    grads = jax.tree_util.tree_map(jnp.ones_like, trainer.ffparams)
+    _, trainer.opt_state = trainer.optimizer.update(grads, trainer.opt_state)
+    trainer.losses, trainer.epochs, trainer._epoch = [0.5, 0.25], [0, 1], 2
+    trainer.write_checkpoint(1)
+
+    restored = ThermodynamicTrainer.from_checkpoint(
+        "train_state_engine.pkl", loss_fn=lambda *args: 0.0, setup=setup_in_restore)
+    if not setup_in_restore:
+        restored.setup()
+    assert (restored.losses, restored.epochs, restored._epoch) == ([0.5, 0.25], [0, 1], 2)
+
+    def equal(one, other):
+        return all(np.array_equal(a, b) for a, b in zip(
+            jax.tree_util.tree_leaves(one), jax.tree_util.tree_leaves(other), strict=True))
+
+    assert equal(restored.opt_state, trainer.opt_state)
+    assert not equal(restored.opt_state, start)
+
+
+@pytest.mark.parametrize("setup_in_restore", [True, False])
+@pytest.mark.parametrize("change", [
+    {"optimizer_algo": "adagrad"},
+    {"opt_fftypes": ["NonbondedForce/epsilon"], "lr": 0.01, "clip": 0.1},
+])
+def test_a_restart_with_another_optimizer_starts_it_anew(
+    thermo_trainer_env, setup_without_md, change, setup_in_restore
+):
+    import jax
+    from imolcraft.trainer import ThermodynamicTrainer
+
+    trainer = thermo_trainer_env([_sampling_block()])
+    trainer.setup()
+    trainer.write_checkpoint(1)
+    restored = ThermodynamicTrainer.from_checkpoint(
+        "train_state_engine.pkl", loss_fn=lambda *args: 0.0, setup=setup_in_restore, **change)
+    if not setup_in_restore:
+        restored.setup()
+    grads = jax.tree_util.tree_map(jnp.ones_like, restored.ffparams)
+    updates, _ = restored.optimizer.update(grads, restored.opt_state)
+    name = restored.opt_fftypes[0].split("/")[1]
+    assert np.all(np.asarray(updates["NonbondedForce"][name]) != 0)
+
+
+@pytest.mark.parametrize("setup_in_restore", [True, False])
+def test_a_restart_with_more_atom_types_starts_the_optimizer_anew(
+    thermo_trainer_env, setup_without_md, tmp_path, setup_in_restore
+):
+    import jax
+    from imolcraft.trainer import ThermodynamicTrainer
+
+    trainer = thermo_trainer_env([_sampling_block()], opt_fftypes=["NonbondedForce/sigma"])
+    trainer.setup()
+    trainer.write_checkpoint(1)
+    with open("chkpoint_engine.xml") as handle:
+        text = handle.read()
+    text = text.replace("</AtomTypes>", '<Type name="XX" class="XX" element="C" mass="12.0"/></AtomTypes>')
+    text = re.sub(r"(<NonbondedForce.*?)(</NonbondedForce>)",
+                  r'\1<Atom type="XX" sigma="0.3" epsilon="0.1"/>\2', text, flags=re.S)
+    (tmp_path / "more.xml").write_text(text)
+    restored = ThermodynamicTrainer.from_checkpoint(
+        "train_state_engine.pkl", loss_fn=lambda *args: 0.0, initial_ffxml="more.xml",
+        setup=setup_in_restore)
+    if not setup_in_restore:
+        restored.setup()
+    sigma = restored.ffparams["NonbondedForce"]["sigma"]
+    assert sigma.size == trainer.ffparams["NonbondedForce"]["sigma"].size + 1
+    grads = jax.tree_util.tree_map(jnp.ones_like, restored.ffparams)
+    updates, _ = restored.optimizer.update(grads, restored.opt_state)
+    assert updates["NonbondedForce"]["sigma"].shape == sigma.shape

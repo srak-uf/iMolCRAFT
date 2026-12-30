@@ -3,7 +3,6 @@ import os
 import subprocess
 import tempfile
 
-import cclib
 import networkx as nx
 import numpy as np
 from ase import units
@@ -262,14 +261,13 @@ class DihedralCalculator:
                     atoms_list=self.qm_scan[di]["atoms"],
                 )
             else:
-                angles = self._resolve_angles(di, angles)
                 (
                     self.ff_scan[di]["angle_deg"],
                     self.ff_scan[di]["energy_kjmol"],
                     self.ff_scan[di]["atoms"],
                 ) = scan_ff_dihedral(
                     ffxml,
-                    angles,
+                    self._resolve_angles(di, angles),
                     self.scan_list[di],
                     geoopt_atoms=self.atoms,
                 )
@@ -343,6 +341,9 @@ def load_g16scan(g16logfile):
     aseatoms: list of ase.Atoms
         List of ASE Atoms objects for each dihedral angle.
     """
+    # imported here: cclib takes seconds to load and only this parser needs it
+    import cclib
+
     try:
         _fix_g16_version_line(g16logfile)
 

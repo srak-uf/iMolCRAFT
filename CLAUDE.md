@@ -44,6 +44,24 @@ OpenMM and Psi4. Package code lives in `imolcraft/` (`analyzer`, `calculator`,
   `tests/test_*` directory with `-m "not g16"` on a PR to `dev` or `main`.
 - Run locally in the `imc_cpu` conda environment, e.g.
   `pytest tests/test_io -m "not g16"`.
+- Keep test runs short without skipping any:
+  - While editing, run the test files that cover the change; run all five
+    `tests/test_*` directories before opening the PR.
+  - The five directories are independent. Run them as parallel processes, each
+    from its own copy of the checkout, because tests write fixed file names
+    into the working directory. The same goes for trying several variants of
+    the code against one test file.
+  - In such a copy run `PYTHONPATH="$PWD" python -m pytest ...` from its root.
+    Plain `pytest` tests the installed `imolcraft`, which may be another
+    checkout. `git worktree` and `git archive` only contain committed files;
+    copy uncommitted changes over as well.
+  - `conda activate` costs about a second per shell. Prefixing `PATH` with the
+    `bin` of the environment and setting `AMBERHOME` to its root does the same
+    for the tests.
+  - Do not set `OMP_NUM_THREADS`: the GROMACS tests pass `-ntomp` and fail when
+    the two differ.
+  - Start anything over a minute in the background instead of polling with
+    `sleep`. macOS has no `timeout` command.
 - The full stack (openmm, psi4, DMFF) is not pip-installable, so in a
   sandbox without the conda environment most tests cannot run. In that case
   say so plainly in the report rather than claiming the tests passed; at
