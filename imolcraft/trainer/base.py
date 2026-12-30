@@ -11,6 +11,7 @@ import jax.numpy as jnp
 import os
 import pickle
 import optax
+import stat
 import time
 from typing import List, Callable, Optional, Any, Union, Tuple
 from imolcraft.crafter.ffxml import check_vsite
@@ -39,6 +40,30 @@ DEFAULT_PARAM_FLOORS = {
 }
 
 
+def _create_empty(temp: str, like: str) -> None:
+    """
+    Create ``temp`` as a new, empty file with the permissions of ``like``.
+
+    Whatever has the name already is removed and the file created anew, so
+    that nothing is written through a link somebody left there, into the
+    file it points at. It takes the mode of ``like``, the file it is to
+    replace, when that exists and before anything is written to it: a
+    checkpoint keeps the permissions it has, and one that may not be written
+    to is not replaced, as a write into it would fail as well. A mode that
+    agrees already is not set again, for the file systems that refuse to.
+    """
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(temp)
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+    try:
+        with contextlib.suppress(FileNotFoundError):
+            mode = stat.S_IMODE(os.stat(like).st_mode)
+            if mode != stat.S_IMODE(os.fstat(fd).st_mode):
+                os.fchmod(fd, mode)
+    finally:
+        os.close(fd)
+
+
 @contextlib.contextmanager
 def _replacing(*paths: str):
     """
@@ -48,8 +73,15 @@ def _replacing(*paths: str):
     written all of them, and a block that is left by an exception, a
     KeyboardInterrupt included, leaves ``paths`` as they were and no
     temporary file behind. So whatever fails while a trainer writes its
-    checkpoint, its previous one is still whole. The temporary files sit next
-    to ``paths``, which is what lets a rename be atomic.
+    checkpoint, its previous one is still whole.
+
+    A path that is a symbolic link stands for the file it points at, as it
+    does for a plain write: that file is replaced and the link stays. The
+    temporary file sits next to the file it replaces, which is what lets the
+    rename be atomic, and is created by :func:`_create_empty`. What takes
+    the place of a file is a new file with its permissions: its owner is
+    whoever runs the trainer, and a hard link to the old one keeps the old
+    one. The directory has to allow creating a file.
 
     The renames follow one another, in the order of ``paths``, and cannot be
     taken back: a run that dies between two of them, or a rename that fails,
@@ -60,18 +92,23 @@ def _replacing(*paths: str):
     Every block stands for itself: the files of two trainers, such as a
     SumTrainer and its sub-trainers, are not renamed together.
     """
-    temps = [f"{path}.tmp" for path in paths]
+    targets = [os.path.realpath(path) for path in paths]
+    temps = [f"{target}.tmp" for target in targets]
     try:
+        for temp, target in zip(temps, targets):
+            _create_empty(temp, target)
         yield temps
         for temp in temps:
             # on disk before it replaces the only good copy
             with open(temp, "rb") as f:
                 os.fsync(f.fileno())
-        for temp, path in zip(temps, paths):
-            os.replace(temp, path)
+        for temp, target in zip(temps, targets):
+            os.replace(temp, target)
     finally:
         for temp in temps:
-            with contextlib.suppress(FileNotFoundError):
+            # must not hide what went wrong; the next write removes what
+            # is left under this name before it starts
+            with contextlib.suppress(OSError):
                 os.remove(temp)
 
 

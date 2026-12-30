@@ -884,6 +884,12 @@ force field you want to go on with, as `initial_ffxml`, which is never
 checked. A checkpoint written before the digest was recorded is read as it
 always was.
 
+A file that is replaced keeps its permissions. A checkpoint that is a symbolic
+link is written where the link points, with the temporary file next to the
+file it points at, and the link stays. Since the new file takes the place of
+the old one, the directory has to allow creating files, and a hard link to the
+old file keeps the old file.
+
 All of this holds for one trainer. A `SumTrainer` and its two sub-trainers
 each write a checkpoint of their own, one trainer after another, and the three
 are not replaced together: a failure in between leaves them from different

@@ -209,6 +209,19 @@ def test_replacing_leaves_nothing_behind_when_it_is_interrupted(tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir()) == ["state.pkl", "state.xml"]
 
 
+def test_replacing_does_not_hide_the_failure_behind_one_of_its_cleanup(tmp_path):
+    path = tmp_path / "state.pkl"
+    path.write_text("old")
+
+    with pytest.raises(ValueError, match="what went wrong"):
+        with _replacing(str(path)) as (temp,):
+            # in the way of the cleanup, which removes files
+            os.remove(temp)
+            os.mkdir(temp)
+            raise ValueError("what went wrong")
+    assert path.read_text() == "old"
+
+
 def test_replacing_renames_in_the_order_it_was_given(tmp_path, monkeypatch):
     """What goes first is what is left when the second rename does not happen"""
     one, two = tmp_path / "state.pkl", tmp_path / "state.xml"
@@ -269,12 +282,14 @@ def _ethane_pdb(path):
     return str(path)
 
 
-def _move_the_parameters(trainer):
+def _move_the_parameters(trainer, gradient=0.1):
     """Constant gradients in place of a loss, so that every step moves the
     optimized parameters and the optimizer state"""
     trainer.get_loss_gradients = lambda: (
         jnp.float32(1.0),
-        jax.tree_util.tree_map(lambda x: jnp.ones_like(x) * 0.1, trainer.ffparams),
+        jax.tree_util.tree_map(
+            lambda x: jnp.ones_like(x) * gradient, trainer.ffparams
+        ),
     )
     return trainer
 
@@ -496,7 +511,8 @@ def test_a_sub_trainer_that_cannot_be_saved_leaves_every_file_whole(
 
     with monkeypatch.context() as patch:
         _failing(
-            patch, pickle, "dump", lambda obj, f: f.name.startswith(names[2])
+            patch, pickle, "dump",
+            lambda obj, f: os.path.basename(f.name).startswith(names[2]),
         )
         with pytest.raises(OSError, match="refused"):
             trainer.fit(steps=1)
@@ -512,15 +528,162 @@ def test_two_sub_trainers_of_one_label_are_saved_as_they_were_before(make_traine
     """They share train_state_same.pkl, the second writing over the first"""
     trainer = SumTrainer(
         _move_the_parameters(make_trainer("dihedral", label="same")),
-        _move_the_parameters(make_trainer("dihedral", label="same")),
+        _move_the_parameters(make_trainer("dihedral", label="same"), gradient=-0.1),
         opt_fftypes=["NonbondedForce/charge"], lr=0.01,
     )
     trainer.setup()
     trainer.fit(steps=2)
 
-    assert _load("train_state_same.pkl")["epochs"] == [0, 1]
+    def charge(sub):
+        return np.array(sub.ffparams["NonbondedForce"]["charge"])
+
+    # pushed apart, so that the file tells whose it is
+    assert np.abs(charge(trainer.trainer1) - charge(trainer.trainer2)).max() > 1e-2
+    saved = _load("train_state_same.pkl")
+    np.testing.assert_array_equal(
+        saved["ffparams"]["NonbondedForce"]["charge"], charge(trainer.trainer2)
+    )
+    assert saved["epochs"] == [0, 1]
     assert _load("train_state_same_same.pkl")["epochs"] == [0, 1]
     assert _temporary_files() == []
+
+
+# ------------------------------------------------- files that are already there
+def _mode(path):
+    return os.stat(path).st_mode & 0o777
+
+
+@pytest.mark.parametrize("kind", ["dihedral", "thermodynamic"])
+def test_a_link_left_at_the_temporary_name_is_not_written_through(
+    kind, make_trainer, monkeypatch
+):
+    """The write went into the file the link pointed at, which it truncated:
+    the previous checkpoint itself, at the worst"""
+    trainer = make_trainer(kind)
+    state = f"train_state_{trainer.label}.pkl"
+    trainer.write_checkpoint(1)
+    with open("notes.txt", "w") as f:
+        f.write("not a checkpoint")
+
+    def dump_that_dies(obj, f):
+        f.write(b"half a pickle")
+        raise OSError("disk full")
+
+    os.symlink(state, f"{state}.tmp")
+    trainer._epoch = 5
+    with monkeypatch.context() as patch:
+        patch.setattr(pickle, "dump", dump_that_dies)
+        with pytest.raises(OSError, match="disk full"):
+            trainer.write_checkpoint(1)
+    assert _load(state)["epoch"] == 0
+
+    os.symlink("notes.txt", f"{state}.tmp")
+    trainer.write_checkpoint(1)
+    assert _load(state)["epoch"] == 5
+    assert open("notes.txt").read() == "not a checkpoint"
+    assert _temporary_files() == []
+
+
+def test_a_checkpoint_keeps_the_permissions_it_has(make_trainer):
+    """It took those of the temporary file, which opened up a file that had
+    been made private"""
+    trainer = make_trainer("thermodynamic")
+    state, ffxml = "train_state_run.pkl", "chkpoint_run.xml"
+    umask = os.umask(0o022)
+    try:
+        trainer.write_checkpoint(1)
+        # what any new file gets
+        assert (_mode(state), _mode(ffxml)) == (0o644, 0o644)
+        os.chmod(state, 0o600)
+        os.chmod(ffxml, 0o660)
+        trainer._epoch = 5
+        trainer.write_checkpoint(1)
+    finally:
+        os.umask(umask)
+
+    assert _load(state)["epoch"] == 5
+    assert (_mode(state), _mode(ffxml)) == (0o600, 0o660)
+
+
+def test_permissions_that_agree_already_are_not_set_again(
+    make_trainer, monkeypatch
+):
+    """Some file systems refuse to, and a plain write never asked them"""
+    trainer = make_trainer("dihedral")
+    trainer.write_checkpoint(1)
+
+    def refused(fd, mode):
+        raise PermissionError("no modes here")
+
+    monkeypatch.setattr(os, "fchmod", refused)
+    trainer._epoch = 5
+    trainer.write_checkpoint(1)
+    assert _load("train_state_run.pkl")["epoch"] == 5
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may write to any file")
+def test_a_checkpoint_that_may_not_be_written_to_is_not_replaced(make_trainer):
+    """A rename asks the directory only; the file is asked as a write would"""
+    trainer = make_trainer("thermodynamic")
+    state, ffxml = "train_state_run.pkl", "chkpoint_run.xml"
+    trainer.write_checkpoint(1)
+    before = open(ffxml).read()
+    os.chmod(state, 0o400)
+
+    trainer._epoch = 5
+    with pytest.raises(PermissionError):
+        trainer.write_checkpoint(1)
+    assert _load(state)["epoch"] == 0 and _mode(state) == 0o400
+    assert open(ffxml).read() == before
+    assert _temporary_files() == []
+
+
+def test_a_checkpoint_that_is_a_link_is_written_where_it_points(make_trainer):
+    """Kept on another disk, say. The link was replaced by a file of its own
+    and the file it pointed at stayed at the old epoch"""
+    trainer = make_trainer("thermodynamic")
+    names = ["chkpoint_run.xml", "train_state_run.pkl"]
+    trainer.write_checkpoint(1)
+    os.mkdir("elsewhere")
+    for name in names:
+        os.replace(name, f"elsewhere/{name}")
+        os.symlink(f"elsewhere/{name}", name)
+
+    trainer._epoch = 5
+    trainer.write_checkpoint(1)
+
+    assert all(os.path.islink(name) for name in names)
+    saved = _load("elsewhere/train_state_run.pkl")
+    assert saved["epoch"] == 5
+    assert _digest("elsewhere/chkpoint_run.xml") == saved["initial_ffxml_sha256"]
+    assert sorted(os.listdir("elsewhere")) == names
+    assert _temporary_files() == []
+    # and it is read back through the links
+    assert _restore("train_state_run.pkl")._epoch == 5
+
+
+def test_a_link_to_a_file_that_is_not_there_yet_is_written_through(make_trainer):
+    trainer = make_trainer("dihedral")
+    os.mkdir("elsewhere")
+    os.symlink("elsewhere/real.pkl", "train_state_run.pkl")
+
+    trainer.write_checkpoint(1)
+    assert os.path.islink("train_state_run.pkl")
+    assert _load("elsewhere/real.pkl")["epoch"] == 0
+    assert os.listdir("elsewhere") == ["real.pkl"]
+
+
+def test_a_file_that_cannot_be_read_does_not_hide_the_advice(make_trainer):
+    """A link to nowhere among the files of the epochs raised
+    FileNotFoundError in place of the message that names the right one"""
+    trainer = _move_the_charges(make_trainer("thermodynamic"))
+    trainer.fit(steps=1)
+    os.symlink("nowhere.xml", "xmlfiles/epoch_run-0.xml")
+    with open("chkpoint_run.xml", "a") as f:
+        f.write("<!-- edited -->\n")
+
+    with pytest.raises(ValueError, match="xmlfiles/epoch_run-1.xml holds"):
+        _restore("train_state_run.pkl")
 
 
 @pytest.mark.parametrize("kind", ["thermodynamic", "sum"])
@@ -573,7 +736,10 @@ def test_a_run_that_dies_between_the_two_renames_is_told_at_restore(
     _restore("train_state_run.pkl")
 
     with monkeypatch.context() as patch:
-        _failing(patch, os, "replace", lambda src, dst: dst == "chkpoint_run.xml")
+        _failing(
+            patch, os, "replace",
+            lambda src, dst: os.path.basename(dst) == "chkpoint_run.xml",
+        )
         with pytest.raises(OSError, match="refused"):
             trainer.fit(steps=1)
     # the pickle went first, so the newer state is the one that is left

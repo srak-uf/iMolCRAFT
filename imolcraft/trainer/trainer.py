@@ -1,6 +1,7 @@
 from dmff.common.nblist import NoCutoffNeighborList
 from typing import List, Union, Optional, Callable, Any, Tuple
 from dmff.mbar import MBAREstimator, Sample, OpenMMSampleState
+import contextlib
 import glob
 import pickle
 from openmm import app
@@ -640,8 +641,13 @@ def _refuse_another_ffxml(trainer_checkpoint: str, dump_dict: dict) -> None:
     if recorded is None or not os.path.exists(ffxml) or _sha256(ffxml) == recorded:
         return
 
+    same = []
     pattern = f"xmlfiles/epoch_{glob.escape(dump_dict['label'])}-*.xml"
-    same = [path for path in sorted(glob.glob(pattern)) if _sha256(path) == recorded]
+    for path in sorted(glob.glob(pattern)):
+        # one that cannot be read, a link to nowhere say, is none to offer
+        with contextlib.suppress(OSError):
+            if _sha256(path) == recorded:
+                same.append(path)
     if same:
         found = f"{same[0]} holds the force field of the checkpoint"
     else:
