@@ -666,7 +666,7 @@ sampling:
 Both programs read the same keys (`rcut_nm`, `temperature_K`, `dt_fs`,
 `ensemble`, `pressure_bar`, `anneal_T`, ...), in the same units. GROMACS adds
 its own (`compressibility_bar`, `tau_t_ps`, `tau_p_ps`, `tcoupl`, `pcoupl`,
-`min_steps`, `emtol`, `gmx_bin`, `mpi_command`, `ntmpi`, `ntomp`, `maxwarn`,
+`relax_pcoupl`, `min_steps`, `emtol`, `gmx_bin`, `mpi_command`, `ntmpi`, `ntomp`, `maxwarn`,
 `mdp_templates`, `mdp_extra`, `workdir`; see `GMXCalculator`), while
 `anneal_interval` and `rigidWater` mean something to OpenMM only.
 `imolcraft.calculator.SOFTWARE_SETTINGS` lists which key belongs to which. A

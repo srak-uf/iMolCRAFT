@@ -54,6 +54,35 @@ def _state_name(idx: int) -> str:
     return f"sample_{idx}"
 
 
+def _make_molecules_whole(traj, system) -> None:
+    """
+    Rejoin, in place, the molecules of a trajectory whose atoms were each
+    wrapped into the box, as GROMACS writes them.
+
+    DMFF takes minimum images, but the OpenMM reference energy computes the
+    nonbonded exceptions (1-4 pairs and exclusions) without periodic images,
+    so split molecules make the two disagree frame by frame and the MBAR
+    weights collapse onto a few frames.
+
+    Atoms only move by lattice vectors, so any cell shape is fine. Molecules
+    are not wrapped back afterwards: which image a whole molecule sits in does
+    not change its energy.
+
+    ``system`` is the OpenMM System of the same particles. It says which atom
+    a virtual site is built from, which the bonds of the PDB do not.
+    """
+    # a copy, as the added pairs are not bonds of the force field
+    traj.topology = traj.topology.copy()
+    atoms = list(traj.topology.atoms)
+    for i in range(system.getNumParticles()):
+        if system.isVirtualSite(i):
+            parent = system.getVirtualSite(i).getParticle(0)
+            traj.topology.add_bond(atoms[parent], atoms[i])
+    # mdtraj fails without any bond, e.g. in a box of monatomic ions
+    if traj.topology.n_bonds > 0:
+        traj.make_molecules_whole(inplace=True)
+
+
 def _validation_record(
     values_per_replica: List[dict], epoch: int, ffxml: str
 ) -> dict:
@@ -925,6 +954,8 @@ class ThermodynamicTrainer(BaseTrainer):
             platform=self.device,
         )
         traj = md.load(xtcfile, top=self.pdbfile_vsite[idx])
+        if self.md_calculators[idx].software == "gromacs":
+            _make_molecules_whole(traj, state.ctx.getSystem())
         self.estimator.add_state(state)
         self.estimator.add_sample(Sample(traj, state_name))
         self._fresh_frames[idx] = True

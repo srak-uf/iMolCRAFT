@@ -310,6 +310,29 @@ def test_mdp_templates_rejects_an_unknown_stage():
         GMXCalculator("start.pdb", mdp_templates={"production": "x.mdp"})
 
 
+def test_relax_pcoupl_changes_the_relax_barostat_only():
+    calc = GMXCalculator("start.pdb", ensemble="isonpt", relax_pcoupl="C-rescale")
+    assert calc.mdp_options("relax")["pcoupl"] == "C-rescale"
+    assert calc.mdp_options("prod")["pcoupl"] == "Parrinello-Rahman"
+
+
+def test_relax_pcoupl_defaults_to_pcoupl():
+    calc = GMXCalculator("start.pdb", ensemble="isonpt", pcoupl="C-rescale")
+    assert calc.relax_pcoupl is None
+    assert calc.mdp_options("relax")["pcoupl"] == "C-rescale"
+    assert calc.mdp_options("prod")["pcoupl"] == "C-rescale"
+
+
+def test_relax_pcoupl_leaves_fixed_volume_runs_without_barostat():
+    calc = GMXCalculator("start.pdb", ensemble="nvt", relax_pcoupl="C-rescale")
+    assert calc.mdp_options("relax")["pcoupl"] == "no"
+
+
+def test_relax_pcoupl_is_refused_under_openmm():
+    with pytest.raises(ValueError, match="relax_pcoupl"):
+        MDCalculator("start.pdb", software="openmm", relax_pcoupl="C-rescale")
+
+
 def test_mdp_options_rejects_an_unknown_stage():
     with pytest.raises(ValueError, match="stage must be one of"):
         GMXCalculator("start.pdb").mdp_options("equil")
