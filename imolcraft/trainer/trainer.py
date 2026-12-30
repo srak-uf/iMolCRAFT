@@ -26,7 +26,6 @@ from ..trainer.dmff_utils import (
     get_chgparams_from_rescharges,
 )
 from .loss import _NPT_ENSEMBLES, _distribution_loss, standard_loss_settings
-from .properties import DISTRIBUTION_TARGETS
 from .base import (
     BaseTrainer,
     _loss_is_invalid,
@@ -1067,7 +1066,9 @@ class ThermodynamicTrainer(BaseTrainer):
 
         Whatever they raise is a ``ValueError``, a ``KeyError`` for a key a
         block lacks or the ``OSError`` of a file that cannot be read, and
-        says which block or setting it is about.
+        says which block or setting it is about. Only blocks made of plain
+        data are read; one that holds an object of another kind is left to
+        the analysis unchecked.
 
         Here rather than in the constructor because the answers depend on
         the machine and on the files around, and a trainer rebuilt with
@@ -1093,7 +1094,7 @@ class ThermodynamicTrainer(BaseTrainer):
                 # None for a loss function of the user's own, which may make
                 # of the targets whatever it likes
                 settings = standard_loss_settings(self.loss_fn[idx])
-                check_property_blocks(
+                compares_distributions = check_property_blocks(
                     self.pdbfile_vsite[idx],
                     targets,
                     self.validation_params[idx],
@@ -1104,7 +1105,7 @@ class ThermodynamicTrainer(BaseTrainer):
                 if (
                     settings is not None
                     and "losstype_distribfn" in settings
-                    and any(targets.get(name) for name in DISTRIBUTION_TARGETS)
+                    and compares_distributions
                 ):
                     _distribution_loss(settings["losstype_distribfn"])
             except (KeyError, ValueError, OSError, Warning):

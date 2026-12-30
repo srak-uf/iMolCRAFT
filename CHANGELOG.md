@@ -40,14 +40,19 @@ fixes and backwards-compatible additions moves the patch number.
   one of them used to stop the run only after its first MD, or to make the
   loss NaN, Inf or wrong. The list is what is checked, not everything that
   can stop a run after its MD, and a run that went through with a correct
-  fit still does. The errors of these checks name the block or the setting
-  they are about (`target rdf: Li-O: elem2 = 'Ox' matches no atom of
-  vs_supercell.pdb, whose elements are B, F, Li, O, S.`) and are a
-  `ValueError`, a `KeyError` for a key a block lacks, or the `OSError` of a
-  file that cannot be read, of the type it was raised with
-  (`FileNotFoundError`, `IsADirectoryError`, ...). No check uses up what it
-  looks at: a `gt` or a `fit_range` handed over as an open file or an
-  iterator is left unread for the analysis, and so goes unchecked.
+  fit still does. The checks read target and validation blocks made of plain
+  data, as a YAML file or plain dicts give them: dicts, lists, tuples,
+  strings, numbers, booleans, None, NumPy numbers and arrays, paths, and
+  what else a YAML file can hold (dates, binary data, sets). A block that
+  holds anything else - an open file, an iterator, an object of a class of
+  one's own, a dict subclass - is left unchecked for the analysis. The
+  errors of these checks name the block or the setting they are about
+  (`target rdf: Li-O: elem2 = 'Ox' matches no atom of vs_supercell.pdb, whose
+  elements are B, F, Li, O, S.`) and are a `ValueError`, a `KeyError` for a
+  key a block lacks, or the `OSError` of a file that cannot be read: a
+  built-in one (`FileNotFoundError`, `IsADirectoryError`, `PermissionError`,
+  ...) keeps its type, any other comes out as `OSError` with the original
+  as its cause.
   What the trainer refuses when it is built is not one of these checks and
   is as before, with Python's own message: the `gt` of a scalar validation
   block that is not a number (`could not convert string to float`) and a
@@ -76,14 +81,16 @@ fixes and backwards-compatible additions moves the patch number.
   - `device` is an OpenMM platform of the installation, which a run with
     `software: gromacs` found out only when the reweighting asked OpenMM for
     it;
-  - a target or validation block has the keys its property takes;
+  - a target, a pair or triplet under `rdf` / `adf` and a validation block
+    are mappings of settings, not None, a number or a list, and have the
+    keys their property takes;
   - `weight` of a target and `gt` of a scalar target are numbers;
   - `rcut12_A` and `dr_A` of an `rdf` block are finite numbers with
     `0 < dr_A <= rcut12_A`, and `rcut12_A` and `rcut23_A` of an `adf` block
     are numbers above zero;
   - the `gt` of an `rdf` / `adf` block that is the path of a file can be
     read, and under a validation block holds as many bins as the analysis
-    gives; a `gt` given as an open file or as lines is not read ahead;
+    gives; a `gt` given as lines is not read ahead;
   - `elem1` to `elem3` of an `adf` block match an atom of the structure;
   - `select` of a `dself_cm2s` block is a selection MDAnalysis can read that
     matches an atom, `msd_type` is valid and so is a `fit_range` given as a

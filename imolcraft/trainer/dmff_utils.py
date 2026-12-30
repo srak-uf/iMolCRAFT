@@ -1,5 +1,7 @@
 #!/usr/bin/env python
+import datetime
 import os
+import pathlib
 from collections.abc import Iterable
 
 import yaml
@@ -56,6 +58,22 @@ DEFAULT_SCALAR_METRIC = "relerr"
 
 #: Bin width of an RDF, in angstrom, for a block that gives no ``dr_A``.
 DEFAULT_RDF_DR_A = 0.01
+
+#: Types of the plain data the checks before the first MD read, each taken
+#: exactly and none of its subclasses: the scalars a YAML file gives, and the
+#: paths and NumPy numbers a dict written in Python may hold besides. Lists,
+#: tuples, sets and dicts of plain data, and NumPy arrays of numbers or
+#: strings, are plain as well, see :func:`_is_plain`.
+_PLAIN_SCALARS = (
+    str, int, float, bool, type(None), bytes,
+    datetime.date, datetime.datetime,
+    pathlib.PurePath, pathlib.PurePosixPath, pathlib.PureWindowsPath,
+    pathlib.Path, pathlib.PosixPath, pathlib.WindowsPath,
+    *(
+        kind for kind in set(np.sctypeDict.values())
+        if kind not in (np.object_, np.void)
+    ),
+)
 
 #: Sections of the YAML file.
 YAML_SECTIONS = ("sampling", "targets", "validation")
@@ -183,6 +201,7 @@ def parser_dmffyaml(yaml_file):
                 f"{list(REQUIRED_TARGET_KEYS)}."
             )
         for name, block in _target_blocks(target_name, data["targets"][target_name]):
+            _require_target_keys(target_name, name, block)
             warn_unknown_keys(block, TARGET_KEYS[target_name], f"target {name}")
 
     # validation targets are optional, an empty section keeps the callers from
@@ -201,19 +220,20 @@ def _target_blocks(target_name, target):
     """
     The blocks of one target, each with the name it is reported under: a
     scalar target is one block, rdf / adf hold one per pair or triplet.
-
-    A block is refused, when its turn comes, unless it carries every key of
-    :data:`~imolcraft.trainer.properties.REQUIRED_TARGET_KEYS`.
     """
     if target_name in SCALAR_TARGETS:
-        blocks = [(target_name, target)]
-    else:
-        blocks = [(f"{target_name}: {key}", block) for key, block in target.items()]
-    for name, block in blocks:
-        for key in REQUIRED_TARGET_KEYS[target_name]:
-            if key not in block:
-                raise KeyError(f"Missing {key} for target {name}.")
-        yield name, block
+        return [(target_name, target)]
+    return [(f"{target_name}: {key}", block) for key, block in target.items()]
+
+
+def _require_target_keys(target_name, name, block):
+    """
+    Refuse the target block ``name`` unless it carries every key of
+    :data:`~imolcraft.trainer.properties.REQUIRED_TARGET_KEYS`.
+    """
+    for key in REQUIRED_TARGET_KEYS[target_name]:
+        if key not in block:
+            raise KeyError(f"Missing {key} for target {name}.")
 
 
 def _check_validation(validation_params):
@@ -575,6 +595,75 @@ def plot_validation_curves(curves: dict, validation_params: dict,
     plt.close(fig)
 
 
+def _is_plain(value):
+    """
+    Whether ``value`` is plain data: one of :data:`_PLAIN_SCALARS`, a NumPy
+    array without objects in it, or a list, tuple, set or dict of plain data.
+
+    Only the type of a value is looked at, and by identity, so that telling
+    an object of another kind apart calls nothing of it.
+    """
+    kind = type(value)
+    if kind is list or kind is tuple or kind is set:
+        return all(_is_plain(item) for item in value)
+    if kind is dict:
+        return all(_is_plain(key) and _is_plain(item) for key, item in value.items())
+    if kind is np.ndarray:
+        return not value.dtype.hasobject
+    return any(kind is plain for plain in _PLAIN_SCALARS)
+
+
+def _checkable(mapping, where, of_blocks=False):
+    """
+    The gate of the checks before the first MD: whether ``mapping`` is theirs
+    to read.
+
+    They read plain data only, as a YAML file or dicts written out in Python
+    give it. What an object of another kind does when it is asked for a key,
+    a number or its items is known to the reader it was made for alone, and
+    asking may leave that reader less; so a mapping that is, or holds,
+    anything else is handed on to the analysis after the MD unchecked.
+
+    Parameters
+    ----------
+    mapping
+        A block of settings, or with ``of_blocks`` what holds blocks under
+        their names: the targets, the pairs of an ``rdf``, the validation
+        section.
+    where : str
+        Its name, for the error.
+    of_blocks : bool, optional
+        Whether ``mapping`` holds blocks, which pass the gate one by one, so
+        that only its keys have to be plain. Default False: a block, whose
+        values have to be plain as well.
+
+    Returns
+    -------
+    bool
+        True for a dict of plain data, which is checked. False for anything
+        that is not plain, which is left alone without a word.
+
+    Raises
+    ------
+    ValueError
+        For plain data that is no dict - None, a number, a list - which
+        cannot hold settings whoever reads it.
+    """
+    try:
+        if type(mapping) is dict:
+            return all(
+                _is_plain(key) and (of_blocks or _is_plain(value))
+                for key, value in mapping.items()
+            )
+        plain = _is_plain(mapping)
+    except RecursionError:
+        # data that holds itself, which the anchors of a YAML file can build
+        return False
+    if plain:
+        raise ValueError(f"{where}: {mapping!r} is not a mapping of settings.")
+    return False
+
+
 def check_property_blocks(
     pdbfile, target_params: dict, validation_params: dict, standard_loss=True
 ):
@@ -597,9 +686,15 @@ def check_property_blocks(
 
     These are the settings covered, not a proof that the analysis after the
     MD cannot fail: what depends on the trajectory, such as the number of
-    frames a fit is left with, cannot be told here. No check uses up what it
-    looks at: a value that may be read once only, an iterator or an open
-    file, is left unread for the analysis and goes unchecked.
+    frames a fit is left with, cannot be told here.
+
+    Only blocks made of plain data are read, as a YAML file or dicts written
+    out in Python give them: dicts, lists, tuples, strings, numbers,
+    booleans, None, NumPy numbers and arrays, paths. A block that holds
+    anything else - an open file, an iterator, an object of a class of one's
+    own, a dict subclass - is left unchecked for the analysis, and so is
+    whatever holds blocks without being a dict; :func:`_checkable` is the
+    gate that decides.
 
     Only what stops a run after its MD, or spoils the standard loss, is
     refused. What a run goes through with is reported with a ``UserWarning``
@@ -627,33 +722,56 @@ def check_property_blocks(
         NaN. Another loss function may make something else of the targets,
         so False leaves these alone. Default True.
 
+    Returns
+    -------
+    bool
+        Whether an ``rdf`` or ``adf`` target was among the blocks checked,
+        which is when the standard loss reads its ``losstype_distribfn``.
+
     Raises
     ------
     ValueError, KeyError, OSError
         Naming the block at fault: a ``KeyError`` for a key the block lacks,
-        the ``OSError`` of a file that cannot be read, of the type it was
-        raised with (``FileNotFoundError``, ``IsADirectoryError``, ...), and
-        a ``ValueError`` for anything else that goes wrong while a block is
-        looked at, whatever it was raised as, with the original as its cause.
+        the ``OSError`` of a file that cannot be read, and a ``ValueError``
+        for anything else that goes wrong while a block is looked at,
+        whatever it was raised as, with the original as its cause. A
+        built-in ``OSError`` (``FileNotFoundError``, ``IsADirectoryError``,
+        ``PermissionError``, ...) keeps its type; any other comes out as
+        ``OSError`` with the original as its cause.
     """
     # everything below runs under the one handler at the end, with `where`
     # saying what is being looked at, so that nothing leaves without its name
     where = "the targets"
     try:
-        blocks = []
-        for prop, target in target_params.items():
-            if prop not in REQUIRED_TARGET_KEYS:
-                continue
-            where = f"target {prop}"
-            blocks += [
-                (f"target {name}", prop, block, True)
-                for name, block in _target_blocks(prop, target)
-            ]
+        named = []
+        if _checkable(target_params, where, of_blocks=True):
+            for prop, target in target_params.items():
+                if prop not in REQUIRED_TARGET_KEYS:
+                    continue
+                where = f"target {prop}"
+                if prop in SCALAR_TARGETS or _checkable(target, where, of_blocks=True):
+                    named += [
+                        (f"target {name}", prop, name, block)
+                        for name, block in _target_blocks(prop, target)
+                    ]
         where = "the validation blocks"
-        for name, block in validation_params.items():
-            where = f"validation target {name}"
-            prop = _check_validation_block(name, block, strict=False)
-            blocks.append((where, prop, block, False))
+        if _checkable(validation_params, where, of_blocks=True):
+            named += [
+                (f"validation target {name}", None, name, block)
+                for name, block in validation_params.items()
+            ]
+
+        blocks = []
+        for where, prop, name, block in named:
+            # the one gate every block passes before anything of it is read
+            if not _checkable(block, where):
+                continue
+            is_target = prop is not None
+            if is_target:
+                _require_target_keys(prop, name, block)
+            else:
+                prop = _check_validation_block(name, block, strict=False)
+            blocks.append((where, prop, block, is_target))
 
         # each property is asked through the library that computes it, so
         # that the answer here is the one its analysis will get
@@ -699,9 +817,8 @@ def check_property_blocks(
 
             if PROPERTY_KINDS[prop] == "distribution":
                 nbins = _distribution_nbins(prop, block)
-                # only the path of a file is read: whatever else np.loadtxt
-                # takes, an open file above all, may hold its lines for one
-                # reading, which belongs to the reader after the MD
+                # a file is read where it is named; lines written out in the
+                # block are left to the reader after the MD
                 if isinstance(block["gt"], (str, os.PathLike)):
                     if is_target and not standard_loss:
                         # as get_target_gt reads it; what its length has to
@@ -714,10 +831,9 @@ def check_property_blocks(
                 # a setting left out takes a default, which is valid
                 if "msd_type" in block:
                     _check_msd_type(block["msd_type"])
-                # only a list or a tuple is unpacked, which leaves it as it
-                # was, and what cannot be iterated at all, which fails here
-                # as in the analysis: anything else, an iterator above all,
-                # may hand out its values once, and that is for the analysis
+                # a list or a tuple is unpacked, and what cannot be iterated
+                # at all fails here as it does in the analysis; an array or a
+                # string is left to the analysis
                 fit_range = block.get("fit_range")
                 if "fit_range" in block and (
                     isinstance(fit_range, (list, tuple))
@@ -730,6 +846,11 @@ def check_property_blocks(
                     block.get("start"), block.get("stop"), block.get("step")
                 )
                 _check_selection(universe, block["select"], pdbfile, where)
+
+        return any(
+            is_target and PROPERTY_KINDS[prop] == "distribution"
+            for _, prop, _, is_target in blocks
+        )
     except Warning:
         # a warning the caller's filter turned into an error is the caller's
         raise
@@ -744,11 +865,11 @@ def check_property_blocks(
             message = f"{where}: {type(error).__name__}: {error}"
         named = ValueError(message)
         if isinstance(error, OSError):
-            # its own type says what is wrong with the file
-            try:
-                named = type(error)(message)
-            except Exception:
-                named = OSError(message)
+            # a built-in one says by its type what is wrong with the file,
+            # and can be built from a message; of any other only the cause
+            # is kept
+            builtin = type(error).__module__ == "builtins"
+            named = (type(error) if builtin else OSError)(message)
         raise named from error
 
 

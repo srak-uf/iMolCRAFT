@@ -669,24 +669,30 @@ runs the same checks for both of its trainers before either samples. The
 errors of these checks name the block or the setting they are about, e.g.
 `target rdf: Li-O: elem2 = 'Ox' matches no atom of vs_supercell.pdb, whose
 elements are B, F, Li, O, S.` They are a `ValueError`, a `KeyError` for a key
-a block lacks, or the `OSError` of a file that cannot be read, of the type it
-was raised with (`FileNotFoundError`, `IsADirectoryError`, ...).
+a block lacks, or the `OSError` of a file that cannot be read: a built-in one
+(`FileNotFoundError`, `IsADirectoryError`, `PermissionError`, ...) keeps its
+type, any other comes out as `OSError` with the original as its cause.
 
 The tables are what is checked, not everything that can stop a run after its
 MD: what depends on the trajectory, such as how many frames an MSD fit is left
 with or whether any triplet lies within the cutoffs of an ADF, cannot be told
 beforehand. A run that went through with a correct fit before these checks
-existed still does. No check uses up what it looks at: a `gt` or a `fit_range`
-handed over as an open file or an iterator is left unread for the analysis,
-and so goes unchecked.
+existed still does.
+
+The checks read target and validation blocks made of plain data, as a YAML
+file or plain dicts give them: dicts, lists, tuples, strings, numbers,
+booleans, None, NumPy numbers and arrays, paths, and what else a YAML file can
+hold (dates, binary data, sets). A block that holds anything else - an open
+file, an iterator, an object of a class of your own, a dict subclass - is left
+unchecked for the analysis.
 
 | Checked | Raises |
 | --- | --- |
 | `device` is an OpenMM platform of the installation. The energies the reweighting starts from are computed with OpenMM on it whichever software samples, so `software: gromacs` on a GPU needs `CUDA` or `OpenCL` as well, not `GPU`. | `ValueError` |
-| Every target and validation block has the keys its property takes, also when it was handed to the trainer as a dict and not read by `parser_dmffyaml`. | `KeyError` |
+| Every target, every pair or triplet under `rdf` / `adf` and every validation block is a mapping of settings, not None, a number or a list, and has the keys its property takes, also when it was handed to the trainer as a dict and not read by `parser_dmffyaml`. | `ValueError`, `KeyError` |
 | `weight` of every target and `gt` of a scalar target are numbers. | `ValueError` |
 | `rcut12_A` and `dr_A` of an `rdf` block are finite numbers with `0 < dr_A <= rcut12_A`; `rcut12_A` and `rcut23_A` of an `adf` block are numbers above zero. A string such as `"2.0"` is not a number here. | `ValueError` |
-| The `gt` of an `rdf` / `adf` block given as the path of a file can be read; under a validation block it also has as many bins as the analysis gives, `int(rcut12_A / dr_A)` for an RDF and 180 for an ADF. A `gt` handed over as an open file or as lines is not read ahead. | `OSError` (`FileNotFoundError`, `IsADirectoryError`, ...), `ValueError` |
+| The `gt` of an `rdf` / `adf` block given as the path of a file can be read; under a validation block it also has as many bins as the analysis gives, `int(rcut12_A / dr_A)` for an RDF and 180 for an ADF. A `gt` given as lines is not read ahead. | `OSError` (`FileNotFoundError`, `IsADirectoryError`, ...), `ValueError` |
 | `elem1`, `elem2` and `elem3` of an `adf` block each match an atom of the structure. | `ValueError` |
 | `select` of a `dself_cm2s` block is a selection MDAnalysis can read and matches an atom; `msd_type` is valid, and so is a `fit_range` given as a list or a tuple; `start`, `stop` and `step`, where given, are integers, `step` not zero. | `ValueError` |
 | The `metric` of a validation block is valid where the block is scored, and the `gt` of a scalar one is not zero under a metric that divides by it (`relerr`, `absrelerr`, `sqrelerr`). | `ValueError` |

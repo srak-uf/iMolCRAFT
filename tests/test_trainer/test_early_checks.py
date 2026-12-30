@@ -438,7 +438,122 @@ def test_a_metric_is_checked_where_it_is_read():
             )
 
 
-# -- a check never uses up what it looks at ------------------------------------
+# -- the checks read plain data only -------------------------------------------
+
+
+class _Asked:
+    """An object of a class of one's own, which notes whatever is asked of it."""
+
+    def __init__(self):
+        object.__setattr__(self, "asked", [])
+
+    def __getattribute__(self, name):
+        asked = object.__getattribute__(self, "asked")
+        if name != "asked":
+            asked.append(name)
+        return object.__getattribute__(self, name)
+
+
+class _OnceByIndex(_Asked):
+    """
+    Two numbers handed out by index, once: no Iterable to isinstance(), and
+    yet tuple() of it works for the first reader alone.
+    """
+
+    def __init__(self):
+        super().__init__()
+        object.__setattr__(self, "left", iter((0.0, 0.8)))
+
+    def __getitem__(self, index):
+        self.asked.append("__getitem__")
+        try:
+            return next(object.__getattribute__(self, "left"))
+        except StopIteration:
+            raise IndexError(index) from None
+
+
+class _HostilePath(_Asked):
+    """A path that answers with an error no message can rebuild."""
+
+    def __fspath__(self):
+        import urllib.error
+
+        self.asked.append("__fspath__")
+        raise urllib.error.HTTPError("http://x/gt.txt", 404, "Not Found", None, None)
+
+
+class _CountingFloat(_Asked):
+    """A number that counts how often it is read."""
+
+    def __float__(self):
+        self.asked.append("__float__")
+        return 1.0
+
+
+class _Watched(_Asked):
+    """An object that notes every protocol it is put through."""
+
+
+def _noting(name):
+    def dunder(self, *args):
+        self.asked.append(name)
+        raise TypeError(f"{name} was asked of what the checks must not read")
+
+    return dunder
+
+
+for _name in (
+    "__getitem__", "__iter__", "__next__", "__len__", "__contains__", "__bool__",
+    "__float__", "__int__", "__index__", "__fspath__", "__str__", "__repr__",
+    "__format__", "__eq__", "__lt__", "__le__", "__gt__", "__ge__",
+    "__truediv__", "__rtruediv__", "__call__", "__getattr__",
+):
+    setattr(_Watched, _name, _noting(_name))
+
+
+def _counting_dict():
+    """A dict subclass that makes up the keys it lacks, and counts them."""
+    from collections import defaultdict
+
+    made = []
+    return defaultdict(lambda: made.append(1) or 1.0), made
+
+
+def _not_plain(kind):
+    """
+    A value of ``kind`` that is no plain data, and what tells afterwards
+    whether anything was asked of it.
+    """
+    if kind in ("iterator", "generator"):
+        held = [0.0, 0.8]
+        value = iter(held) if kind == "iterator" else (x for x in held)
+        return value, lambda: list(value) == held
+    if kind == "open file":
+        value = io.StringIO(_lines(800))
+        return value, lambda: value.tell() == 0
+    if kind == "dict subclass":
+        value, made = _counting_dict()
+        return value, lambda: made == [] and len(value) == 0
+    value = {
+        "object with __getitem__": _OnceByIndex,
+        "object with a hostile __fspath__": _HostilePath,
+        "object whose __float__ counts": _CountingFloat,
+        "object that notes every protocol": _Watched,
+    }[kind]()
+    return value, lambda: value.asked == []
+
+
+_NOT_PLAIN = (
+    "iterator", "generator", "open file", "dict subclass",
+    "object with __getitem__", "object with a hostile __fspath__",
+    "object whose __float__ counts", "object that notes every protocol",
+)
+
+#: (validation, property) of every kind of block
+_BLOCK_KINDS = [
+    (False, "density_gcm3"), (False, "rdf"), (False, "adf"),
+    (True, "density_gcm3"), (True, "rdf"), (True, "adf"), (True, "dself_cm2s"),
+]
 
 
 def _valid_block(tmp_path, prop, validation):
@@ -461,6 +576,50 @@ def _valid_block(tmp_path, prop, validation):
     return block
 
 
+def _as_params(prop, validation, block):
+    """``(target_params, validation_params)`` holding one block of ``prop``."""
+    if validation:
+        return {}, {"x": block}
+    return ({prop: block} if prop == "density_gcm3" else {prop: {"pair": block}}), {}
+
+
+def _check_in_silence(targets, validation):
+    """Run the check, which has to pass without a word of its own."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        dmff_utils.check_property_blocks(VS_PDB, targets, validation)
+    # MDAnalysis has its own to say about the virtual sites of the structure
+    assert not [
+        str(w.message) for w in caught
+        if "target" in str(w.message) or "Unknown keys" in str(w.message)
+    ]
+
+
+@pytest.mark.parametrize("validation, prop", _BLOCK_KINDS)
+@pytest.mark.parametrize("kind", _NOT_PLAIN)
+def test_a_block_holding_anything_but_plain_data_is_not_read(
+    tmp_path, validation, prop, kind
+):
+    """
+    What an object does when it is asked for a number, a key or its items is
+    known to its reader after the MD alone, so nothing is asked of it here,
+    and the block it sits in is left to that reader whole: a run that got
+    through with it is not stopped by the checks.
+    """
+    block = _valid_block(tmp_path, prop, validation)
+    value, untouched = _not_plain(kind)
+    block["gt"] = value
+    # a mistake the check of a plain block refuses
+    block["property" if validation else "weight"] = "no such thing"
+    before = dict(block)
+
+    _check_in_silence(*_as_params(prop, validation, block))
+
+    assert untouched()
+    assert list(block) == list(before)
+    assert all(block[key] is before[key] for key in before)
+
+
 _EVERY_KEY = [
     (validation, prop, key)
     for validation, keys in ((False, TARGET_KEYS), (True, VALIDATION_KEYS))
@@ -472,42 +631,95 @@ _EVERY_KEY = [
 
 
 @pytest.mark.parametrize("validation, prop, key", _EVERY_KEY)
-@pytest.mark.parametrize("standard_loss", [True, False])
-def test_no_check_uses_up_a_value_that_can_be_read_once(
-    tmp_path, validation, prop, key, standard_loss
+@pytest.mark.parametrize("kind", ["iterator", "object that notes every protocol"])
+def test_what_is_no_plain_data_is_left_alone_under_every_key(
+    tmp_path, validation, prop, key, kind
 ):
-    """
-    An iterator hands out what it holds once. Whatever the check makes of one
-    under any key of any block, the values are still there for the reader the
-    block was written for, and the block is the one that was handed over.
-    """
+    """The gate is one for the block, whichever setting holds the object"""
     block = _valid_block(tmp_path, prop, validation)
     assert key in block, "the block has to carry every key it may"
-    held = ["0.0 1.0", "0.8 1.0"] if key == "gt" else [0.0, 0.8]
-    block[key] = once = iter(held)
-    before = dict(block)
-    name = "x" if validation or prop == "density_gcm3" else "pair"
-    targets = {} if validation else (
-        {prop: block} if prop == "density_gcm3" else {prop: {name: block}}
-    )
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            dmff_utils.check_property_blocks(
-                VS_PDB, targets, {name: block} if validation else {},
-                standard_loss=standard_loss,
-            )
-    except (ValueError, KeyError, OSError):
-        pass  # refusing it is fine, reading it is not
-    assert block == before and block[key] is once
-    assert list(once) == held
+    block[key], untouched = _not_plain(kind)
+
+    _check_in_silence(*_as_params(prop, validation, block))
+
+    assert untouched()
 
 
-def test_an_open_file_is_not_an_iterator_to_python_and_is_left_alone_as_well(tmp_path):
+@pytest.mark.parametrize(
+    "kind", ["dict subclass", "object that notes every protocol"]
+)
+@pytest.mark.parametrize(
+    "place",
+    ["targets", "scalar target", "pairs of rdf", "pair of rdf", "validation",
+     "validation block"],
+)
+def test_what_holds_settings_without_being_a_dict_is_not_read(tmp_path, place, kind):
+    """
+    A dict subclass may make up what it lacks, and an object of another
+    class do anything at all, when asked for a key: neither is asked.
+    """
+    other, untouched = _not_plain(kind)
+    rdf = _rdf(_reference(tmp_path / "rdf.txt", 800))
+    targets, validation = {
+        "targets": (other, {}),
+        "scalar target": ({"density_gcm3": other}, {}),
+        "pairs of rdf": ({"rdf": other}, {}),
+        "pair of rdf": ({"rdf": {"A-B": rdf, "C-N": other}}, {}),
+        "validation": ({}, other),
+        "validation block": ({}, {"rho": other}),
+    }[place]
+
+    _check_in_silence(targets, validation)
+
+    assert untouched()
+
+
+def test_a_dict_subclass_that_fills_in_a_weight_is_left_to_fill_it_in(make_trainer):
+    """
+    It ran before the checks existed, the loss reading a weight of 1 the
+    block never held. Asking whether the key is there says it is missing.
+    """
+    from collections import defaultdict
+
+    block = defaultdict(partial(float, 1), gt=0.4)
+    trainer = make_trainer(target_params={"density_gcm3": block})
+    trainer._check_inputs()
+    assert dict(block) == {"gt": 0.4}
+    with pytest.raises(_MDStarted):
+        trainer.setup()
+    assert dmff_utils.get_target_gt({"density_gcm3": block}) == {
+        "density_gcm3": {"gt": 0.4, "weight": 1.0}
+    }
+
+
+def test_a_fit_range_read_by_index_once_is_left_for_the_analysis(make_trainer):
+    """No Iterable to isinstance(), and tuple() of it works one time"""
+    fit_range = _OnceByIndex()
+    block = {"property": "dself_cm2s", "select": "element C", "fit_range": fit_range}
+    trainer = make_trainer(validation_params={"d": block})
+    trainer._check_inputs()
+    assert fit_range.asked == [] and block["fit_range"] is fit_range
+    with pytest.raises(_MDStarted):
+        trainer.setup()
+    assert tuple(fit_range) == (0.0, 0.8)
+
+
+def test_a_reference_that_is_an_object_of_ones_own_is_not_asked_for_its_path(
+    make_trainer,
+):
+    """Its __fspath__ may do anything, an error of the web included"""
+    gt = _HostilePath()
+    trainer = make_trainer(target_params={"rdf": {"C-N": _rdf(gt)}})
+    trainer._check_inputs()
+    assert gt.asked == []
+    with pytest.raises(_MDStarted):
+        trainer.setup()
+
+
+def test_an_open_file_of_tempfile_is_no_plain_data_either(tmp_path):
     """
     tempfile hands out a wrapper that isinstance() does not take for an
-    iterator, so what is read is decided by what a path is, not by what an
-    iterator is.
+    iterator: the gate asks what a value is, not what it is not.
     """
     import tempfile
 
@@ -518,6 +730,117 @@ def test_an_open_file_is_not_an_iterator_to_python_and_is_left_alone_as_well(tmp
         assert handle.tell() == 0
 
 
+def test_whatever_a_yaml_file_or_a_plain_dict_holds_is_plain_data(tmp_path):
+    """Or a file could hold a block the checks pass by"""
+    import datetime
+    import pathlib
+
+    import yaml
+
+    document = yaml.safe_load(
+        "note: {by: me, date: 2024-01-02, time: 2024-01-02 10:00:00}\n"
+        "raw: !!binary aGk=\n"
+        "tags: !!set {a, b}\n"
+        "ordered: !!omap [first: 1]\n"
+        "numbers: [1, 2.5, .inf, 1e-2, true, ~]\n"
+    )
+    assert type(document["note"]["date"]) is datetime.date
+    assert type(document["note"]["time"]) is datetime.datetime
+    assert type(document["raw"]) is bytes and type(document["tags"]) is set
+    assert isinstance(document["ordered"][0], tuple)
+    assert dmff_utils._is_plain(document)
+    for value in (
+        np.float64(1.0), np.int32(2), np.bool_(True), np.str_("C"),
+        np.array([0.1, 0.5]), np.array(["C", "N"]),
+        pathlib.Path("gt.txt"), pathlib.PurePosixPath("gt.txt"), (0.1, 0.5),
+    ):
+        assert dmff_utils._is_plain(value), value
+
+    class Name(str):
+        pass
+
+    class Number(float):
+        pass
+
+    for value in (
+        Name("C"), Number(1.0), np.array([object()], dtype=object), jnp.array(1.0),
+        iter(()), {"a": iter(())}, [1, [2, iter(())]], range(2), frozenset(),
+    ):
+        assert not dmff_utils._is_plain(value), value
+
+
+def test_data_that_holds_itself_is_left_alone(tmp_path):
+    """The anchors of a YAML file can build it, under a key nothing reads"""
+    import yaml
+
+    block = _rdf(_reference(tmp_path / "rdf.txt", 800), elem2="Li")
+    block["note"] = yaml.safe_load("&again [1, *again]")
+    assert block["note"][1] is block["note"]
+    _check_in_silence({"rdf": {"C-Li": block}}, {})
+
+
+def test_a_block_with_more_than_settings_from_a_yaml_file_is_checked(tmp_path):
+    """A note of any shape under a key nothing reads does not close the gate"""
+    block = _rdf(_reference(tmp_path / "rdf.txt", 800), elem2="Li")
+    block["note"] = {"from": "the 2024 paper", "tags": ["a", "b"]}
+    with pytest.raises(ValueError, match="target rdf: C-Li: elem2 = 'Li'"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            dmff_utils.check_property_blocks(VS_PDB, {"rdf": {"C-Li": block}}, {})
+
+
+def test_a_reference_named_by_a_path_object_is_read(tmp_path):
+    import pathlib
+
+    targets = {"rdf": {"C-N": _rdf(pathlib.Path(_reference(tmp_path / "r.txt", 5)))}}
+    with pytest.raises(ValueError, match="target rdf: C-N: .*800 bins"):
+        dmff_utils.check_property_blocks(VS_PDB, targets, {})
+
+
+# -- a block that is no block ------------------------------------------------------
+
+
+@pytest.mark.parametrize("child", [None, 8.0, "C-N", ["C", "N"], True])
+def test_a_pair_that_is_no_block_is_refused_under_its_own_name(tmp_path, child):
+    """After the MD before, and without the name of the pair"""
+    rdf = _rdf(_reference(tmp_path / "rdf.txt", 800))
+    targets = {"rdf": {"C-H": dict(rdf, elem2="H"), "C-N": child, "N-H": rdf}}
+    with pytest.raises(ValueError) as error:
+        dmff_utils.check_property_blocks(VS_PDB, targets, {})
+    assert str(error.value) == (
+        f"target rdf: C-N: {child!r} is not a mapping of settings."
+    )
+
+
+@pytest.mark.parametrize(
+    "targets, validation, message",
+    [
+        ({"adf": {"x": None}}, {}, "target adf: x: None is not a mapping"),
+        ({"rdf": None}, {}, "target rdf: None is not a mapping"),
+        ({"rdf": [1, 2]}, {}, "target rdf: .1, 2. is not a mapping"),
+        ({"density_gcm3": 0.4}, {}, "target density_gcm3: 0.4 is not a mapping"),
+        (None, {}, "the targets: None is not a mapping"),
+        ({}, None, "the validation blocks: None is not a mapping"),
+        ({}, {"rho": None}, "validation target rho: None is not a mapping"),
+    ],
+)
+def test_plain_data_where_settings_belong_is_refused_under_its_name(
+    targets, validation, message
+):
+    """None, a number or a list holds no settings, whoever reads it"""
+    with pytest.raises(ValueError, match=message) as error:
+        dmff_utils.check_property_blocks(VS_PDB, targets, validation)
+    assert type(error.value) is ValueError
+
+
+def test_a_pair_that_is_no_block_is_refused_before_the_md(make_trainer, tmp_path):
+    rdf = _rdf(_reference(tmp_path / "rdf.txt", 800))
+    trainer = make_trainer(target_params={"rdf": {"C-N": rdf, "C-H": None}})
+    with pytest.raises(ValueError, match="target rdf: C-H: None is not a mapping"):
+        trainer.setup()
+    assert make_trainer.started == []
+
+
 # -- whatever goes wrong comes out under the name of its block -----------------
 
 
@@ -526,10 +849,14 @@ class _Odd(Exception):
 
 
 class _OddFileError(OSError):
-    """An OSError that cannot be built from a message alone."""
+    """An OSError of a library, which cannot be built from a message alone."""
 
     def __init__(self, code, url, headers):
         super().__init__(code, url)
+
+
+class _OtherFileError(OSError):
+    """An OSError of a library that a message alone could build."""
 
 
 @pytest.mark.parametrize(
@@ -542,9 +869,15 @@ class _OddFileError(OSError):
         (ZeroDivisionError("by zero"), ValueError,
          "target rdf: C-N: ZeroDivisionError: by zero"),
         (ValueError("of the check"), ValueError, "target rdf: C-N: of the check"),
+        # a built-in OSError keeps its type
         (PermissionError(13, "Permission denied", "gt.txt"), PermissionError,
          "target rdf: C-N: .Errno 13. Permission denied: 'gt.txt'"),
+        (NotADirectoryError(20, "Not a directory", "gt.txt"), NotADirectoryError,
+         "target rdf: C-N: .Errno 20. Not a directory: 'gt.txt'"),
+        (OSError("of the disk"), OSError, "target rdf: C-N: of the disk"),
+        # any other comes out as OSError, whether or not it could be rebuilt
         (_OddFileError(404, "http://x", None), OSError, "target rdf: C-N: "),
+        (_OtherFileError("of a library"), OSError, "target rdf: C-N: of a library"),
     ],
 )
 def test_whatever_a_check_of_a_block_raises_comes_out_under_the_name_of_the_block(
@@ -564,12 +897,17 @@ def test_whatever_a_check_of_a_block_raises_comes_out_under_the_name_of_the_bloc
 
 
 def test_what_goes_wrong_before_a_block_is_reached_is_named_as_well(monkeypatch):
-    """The section that is no dict of blocks, and the structure that cannot be read"""
-    with pytest.raises(ValueError, match="target rdf: AttributeError: "):
-        dmff_utils.check_property_blocks(VS_PDB, {"rdf": None}, {})
-    with pytest.raises(ValueError, match="the targets: AttributeError: "):
-        dmff_utils.check_property_blocks(VS_PDB, None, {})
+    """The structure that cannot be read, and what a check of the keys runs into"""
     block = {"property": "dself_cm2s", "select": "element C"}
+
+    def require(target_name, name, block):
+        raise _Odd("boom")
+
+    monkeypatch.setattr(dmff_utils, "_require_target_keys", require)
+    with pytest.raises(ValueError, match="target density_gcm3: _Odd: boom"):
+        dmff_utils.check_property_blocks(
+            VS_PDB, {"density_gcm3": {"gt": 0.4, "weight": 1.0}}, {}
+        )
     with pytest.raises(FileNotFoundError, match="the structure no_such.pdb: "):
         dmff_utils.check_property_blocks("no_such.pdb", {}, {"d": block})
 
@@ -930,8 +1268,9 @@ def test_a_fit_range_given_as_an_iterator_is_left_for_the_analysis(make_trainer)
     [
         # fewer loss functions than replicas
         ({"loss_fn": []}, "The inputs of sample_0 cannot be checked: IndexError"),
-        ({"target_params": [None]}, "the targets: AttributeError"),
-        ({"target_params": {"density_gcm3": None}}, "target density_gcm3: TypeError"),
+        ({"target_params": [None]}, "the targets: None is not a mapping"),
+        ({"target_params": {"density_gcm3": None}},
+         "target density_gcm3: None is not a mapping"),
     ],
 )
 def test_inputs_of_another_shape_are_refused_as_the_checks_refuse(
@@ -941,7 +1280,7 @@ def test_inputs_of_another_shape_are_refused_as_the_checks_refuse(
     trainer = make_trainer(**options)
     with pytest.raises(ValueError, match=message) as error:
         trainer._check_inputs()
-    assert type(error.value) is ValueError and error.value.__cause__ is not None
+    assert type(error.value) is ValueError
     assert make_trainer.started == []
 
 
