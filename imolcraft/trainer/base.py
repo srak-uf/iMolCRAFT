@@ -109,11 +109,17 @@ def _nan_recovery_gradients(ffparams, epoch):
     They are drawn anew every epoch. Adam scales a gradient of any size to a
     step of about lr, so the same draw again and again would push the
     parameters steadily in one direction.
+
+    Integer leaves (periodicities and the like) get zeros. The mask of
+    :func:`_build_optimizer` passes their gradient on as the update, and a
+    random fraction added to an integer would round it down.
     """
     leaves, treedef = jax.tree_util.tree_flatten(ffparams)
     keys = jax.random.split(jax.random.PRNGKey(epoch), len(leaves))
     return treedef.unflatten(
         _NAN_RECOVERY_SCALE * jax.random.normal(key, shape=x.shape)
+        if jnp.issubdtype(jnp.result_type(x), jnp.floating)
+        else jnp.zeros_like(x)
         for key, x in zip(keys, leaves, strict=True)
     )
 
