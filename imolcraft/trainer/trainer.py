@@ -22,7 +22,6 @@ from ..trainer.dmff_utils import (
     plot_validation,
     plot_validation_curves,
     get_chgparams_from_rescharges,
-    regroup_charges,
 )
 from .loss import _NPT_ENSEMBLES
 from .base import (
@@ -1398,6 +1397,9 @@ class ThermodynamicTrainer(BaseTrainer):
         which is what to pass when something has to be changed before the MD
         starts. The trainer cannot be fitted until setup has run, since it is
         what fills the MBAR estimator.
+
+        The groups of equivalent atoms are those of the checkpoint, unless
+        ``initial_ffxml`` is given: they are then found from its charges.
         """
         with open(trainer_checkpoint, "rb") as f:
             dump_dict = pickle.load(f)
@@ -1426,7 +1428,8 @@ class ThermodynamicTrainer(BaseTrainer):
                 "arguments"
             )
 
-        if initial_ffxml is None:
+        own_xml = initial_ffxml is None
+        if own_xml:
             initial_ffxml = dump_dict.get("initial_ffxml")
             if initial_ffxml is None:
                 raise KeyError(
@@ -1471,9 +1474,18 @@ class ThermodynamicTrainer(BaseTrainer):
             **restart_args,
         )
 
-        # the constructor grouped the equivalent atoms by the trained charges
-        if "rescharges" in dump_dict:
-            trainer.rescharges = regroup_charges(trainer.ff, dump_dict["rescharges"])
+        # The constructor grouped the equivalent atoms by the trained charges, and
+        # groups that came close are one then. A file given by the caller may list
+        # other atoms, so its own charges decide.
+        if own_xml and "rescharges" in dump_dict:
+            charges = [
+                atom["charge"]
+                for residue in trainer.ff.ffinfo["Residues"]
+                for atom in residue["particles"]
+            ]
+            trainer.rescharges = update_rescharges_from_params(
+                dump_dict["rescharges"], {"NonbondedForce": {"charge": charges}}
+            )
             trainer.ffparams = get_chgparams_from_rescharges(
                 trainer.ffparams, trainer.rescharges
             )

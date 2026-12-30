@@ -561,7 +561,7 @@ def test_thermodynamic_from_checkpoint_restores_history_explicitly():
     assert 'trainer.epochs = dump_dict["epochs"]' in src
     assert 'trainer._epoch = dump_dict["epoch"]' in src
     # The force field comes from initial_ffxml, so ffinfo is not restored
-    assert "ff.ffinfo" not in src
+    assert "ff.ffinfo =" not in src
 
 
 @pytest.mark.parametrize("steps", [1, 2, 5])
@@ -2743,7 +2743,7 @@ def test_restarts_keep_groups_of_atoms_whose_charges_came_close(
 
 
 @pytest.mark.parametrize("change", ["order", "charges"])
-def test_groups_that_do_not_fit_a_force_field_are_not_forced_on_it(
+def test_a_given_force_field_decides_on_the_groups_itself(
     sum_trainer_env, tmp_path, change
 ):
     """A restart_xml may list the atoms differently or part equivalent ones"""
@@ -2771,3 +2771,22 @@ def test_groups_that_do_not_fit_a_force_field_are_not_forced_on_it(
     np.testing.assert_allclose(_charge(trainer), given, atol=1e-7)
     np.testing.assert_allclose(
         _joint_xml(trainer)["NonbondedForce"]["charge"], given, atol=1e-7)
+
+
+def test_a_new_sum_takes_the_groups_of_its_trainers(sum_trainer_env, tmp_path):
+    """Not those of the XML files its trainers were first created with"""
+    from imolcraft.trainer.base import SumTrainer
+
+    options = {"opt_fftypes": ["NonbondedForce/charge"]}
+    with open(os.path.join(TESTS, "data", "ethane.xml")) as handle:
+        text = handle.read()
+    (tmp_path / "parted.xml").write_text(text.replace(
+        'name="H1" type="hc" charge="-0.005663"', 'name="H1" type="hc" charge="0.025"'))
+    first = sum_trainer_env("t1", restart_xml="parted.xml")
+    assert len(first.rescharges[0]["hc"]) == 2
+    joint = SumTrainer(first, sum_trainer_env("t2"), **options)
+    np.testing.assert_allclose(
+        _joint_xml(joint)["NonbondedForce"]["charge"], _charge(joint), atol=1e-7)
+    # and does not share them
+    joint.rescharges[0]["hc"].clear()
+    assert len(first.rescharges[0]["hc"]) == 2
