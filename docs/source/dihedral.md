@@ -48,7 +48,7 @@ calculator = DihedralCalculator(atoms, label, nc=0, directory="temp_directory", 
 - `ff_calculators`: FF calculation setup with OpenMM
 
 **Key methods:**
-- `do_qmscan(dihed_idx=None, do_calc=True)`: Run the Gaussian 16 relaxed scans. `do_calc=False` only writes the `<directory>/<label>_dihed_<i>.com` inputs, e.g. to run them on a cluster; `dihed_idx` restricts the scan to some dihedrals
+- `do_qmscan(dihed_idx=None, do_calc=True, reuse=True)`: Run the Gaussian 16 relaxed scans. `do_calc=False` only writes the `<directory>/<label>_dihed_<i>.com` inputs, e.g. to run them on a cluster; `dihed_idx` restricts the scan to some dihedrals. A scan that already ran to its end with the very same input is read from its log instead of being run again, so a script the queue killed part way can simply be submitted again; `reuse=False` runs every scan. A finished scan leaves its input next to the log as `<label>_dihed_<i>.log.input`, which is what a later call compares against: a log Gaussian was run on by hand has none and is not reused (load it with `load_g16scan` instead)
 - `do_ffscan(ffxml, dihed_idx=None, angles=None, ini_geom="QM")`: Relaxed FF scan. `angles="QM"` uses the angles of the loaded QM scan (otherwise -180° to 180° every 10°). `ini_geom="QM"` starts each point from the QM geometry, `ini_geom="FF"` from `calculator.atoms` rotated to the angle
 
 ### Loss Function for Dihedral Fitting

@@ -44,6 +44,11 @@ GMX_BIN_ENV = "IMOLCRAFT_GMX_BIN"
 #: Lines of a failed program's output quoted in the error.
 _OUTPUT_TAIL = 20
 
+#: What the last line of a Gaussian log says when the job ran to its end, and
+#: how much of the end of the log is read to find it.
+_G16_NORMAL_END = "Normal termination of Gaussian"
+_G16_TAIL_BYTES = 1024
+
 
 def _kill_tree(process):
     """Kill the shell of a command together with the program it started."""
@@ -135,6 +140,69 @@ def run_shell(cmd, check=True, echo=False, output=None):
             + (f"\n{tail}" if tail else "")
         )
     return "".join(lines)
+
+
+def _g16_finished(logfile):
+    """Whether ``logfile`` is the log of a Gaussian job that ran to its end."""
+    try:
+        with open(logfile, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(f.tell() - _G16_TAIL_BYTES, 0))
+            lines = f.read().decode(errors="replace").strip().splitlines()
+    except OSError:
+        return False
+    return bool(lines) and _G16_NORMAL_END in lines[-1]
+
+
+def run_g16(comfile, logfile, reuse=True):
+    """
+    Run Gaussian on ``comfile`` into ``logfile``, unless that was done before.
+
+    A job that ends normally leaves the input it ran next to its log, as
+    ``<logfile>.input``. When the same input is asked for again the log
+    already holds its result and Gaussian is not started, which is what lets
+    a script killed half way through its scans be started again as it is.
+
+    The record is what ties a log to an input. A log alone could have come
+    from any input, so an input that differs in a single character, a log
+    that did not end normally and a log without a record (Gaussian run by
+    hand, or by an earlier version) are all run again.
+
+    Parameters
+    ----------
+    comfile : str
+        Gaussian input file.
+    logfile : str
+        Log file Gaussian writes.
+    reuse : bool, optional
+        False runs Gaussian whatever is on disk. Default True.
+
+    Raises
+    ------
+    FileNotFoundError, RuntimeError
+        As :func:`run_shell`. A failed run leaves no record behind.
+    """
+    record = f"{logfile}.input"
+    with open(comfile) as f:
+        text = f.read()
+    try:
+        with open(record) as f:
+            recorded = f.read()
+    except OSError:
+        recorded = None
+
+    if reuse and recorded == text and _g16_finished(logfile):
+        print(f"Reusing {logfile}: Gaussian already ran this input")
+        return
+
+    # the log is about to be overwritten, so its record no longer holds
+    if recorded is not None:
+        os.remove(record)
+    cmd = f"g16 < {comfile}  > {logfile}"
+    print(cmd)
+    run_shell(cmd)
+    with open(record, "w") as f:
+        f.write(text)
 
 
 def main(argv=None):

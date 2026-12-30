@@ -20,7 +20,7 @@ from openmm.unit import (
 )
 from rdkit import Chem
 
-from imolcraft.external import run_shell
+from imolcraft.external import run_g16
 from imolcraft.io.rdkit import atoms2rdkit
 
 #: Default Gaussian settings of a relaxed dihedral scan.
@@ -163,7 +163,7 @@ class DihedralCalculator:
             {"angle_deg": [], "energy_kjmol": [], "atoms": []} for _ in range(n_scans)
         ]
 
-    def do_qmscan(self, dihed_idx=None, do_calc=True):
+    def do_qmscan(self, dihed_idx=None, do_calc=True, reuse=True):
         """
         Perform dihedral angle calculations using quantum mechanical methods.
 
@@ -173,6 +173,11 @@ class DihedralCalculator:
             List of indices of the dihedral angles to be calculated.
         do_calc: bool
             If True, perform the calculations. If False, only prepare the input files.
+        reuse: bool
+            If True (default), a scan Gaussian already ran to its end with the
+            very same input is read from its log instead of being run again,
+            so a script killed part way can be started again as it is. See
+            :func:`imolcraft.external.run_g16`. False runs every scan.
         """
         if dihed_idx is None:
             dihed_idx = [i for i in range(len(self.scan_list))]
@@ -187,11 +192,8 @@ class DihedralCalculator:
 
             comfile = os.path.join(self.directory, f"{label}.com")
             logfile = os.path.join(self.directory, f"{label}.log")
-            cmd = f"g16 < {comfile}  > {logfile}"
-            output = run_shell(cmd)
             print(f"g16dihedral -- {g16.label}")
-            print(cmd)
-            print(output)
+            run_g16(comfile, logfile, reuse=reuse)
 
             (
                 self.qm_scan[di]["angle_deg"],

@@ -525,3 +525,31 @@ def test_resp_does_not_take_the_mol2_of_an_earlier_run_for_a_failed_one(
         _resp_calculator(tmp_path).get_partialcharges()
     assert (tmp_path / "started").exists()
     assert not stale.exists()
+
+
+def test_a_finished_dihedral_scan_is_not_run_again(tmp_path, monkeypatch):
+    """A second pass over the scans reads the log the first one left"""
+    scan_log = os.path.join(TESTS, "data", "test_dihed_0.log")
+    directory = tmp_path / "bin"
+    directory.mkdir()
+    _fake_program(
+        directory, "g16", f'echo run >> "{tmp_path}/runs"; cat "{scan_log}"'
+    )
+    monkeypatch.setenv("PATH", str(directory), prepend=os.pathsep)
+    work = tmp_path / "work"
+    work.mkdir()
+
+    first = _dihedral_calculator(work)
+    first.do_qmscan(dihed_idx=[0])
+    # a new calculator, as when the script is started again
+    second = _dihedral_calculator(work)
+    second.do_qmscan(dihed_idx=[0])
+
+    assert (tmp_path / "runs").read_text().splitlines() == ["run"]
+    assert len(second.qm_scan[0]["angle_deg"]) > 1
+    assert np.array_equal(
+        second.qm_scan[0]["energy_kjmol"], first.qm_scan[0]["energy_kjmol"]
+    )
+
+    second.do_qmscan(dihed_idx=[0], reuse=False)
+    assert (tmp_path / "runs").read_text().splitlines() == ["run", "run"]

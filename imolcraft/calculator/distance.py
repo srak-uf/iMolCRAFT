@@ -17,7 +17,7 @@ from openmm.unit import (
     picoseconds,
 )
 
-from imolcraft.external import run_shell
+from imolcraft.external import run_g16
 
 #: Default Gaussian settings of a relaxed distance scan.
 _DEFAULT_QMPARAMS = {
@@ -173,7 +173,7 @@ class DistanceCalculator:
             {"distance_A": [], "energy_kjmol": [], "atoms": []} for _ in range(n_scans)
         ]
 
-    def do_qmscan(self, dist_idx=None, do_calc=True):
+    def do_qmscan(self, dist_idx=None, do_calc=True, reuse=True):
         """
         Calculate the distance using quantum mechanical methods.
 
@@ -184,6 +184,11 @@ class DistanceCalculator:
            self.scan_idx.
         do_calc: bool, optional
             Whether to perform the calculation or just return the calculator.
+        reuse: bool, optional
+            If True (default), a scan point Gaussian already ran to its end
+            with the very same input is read from its log instead of being
+            run again, so a script killed part way can be started again as it
+            is. See :func:`imolcraft.external.run_g16`. False runs every point.
         """
         if dist_idx is None:
             dist_idx = range(len(self.scan_idx))
@@ -199,11 +204,8 @@ class DistanceCalculator:
 
                 comfile = os.path.join(self.directory, f"{label}.com")
                 logfile = os.path.join(self.directory, f"{label}.log")
-                cmd = f"g16 < {comfile}  > {logfile}"
-                output = run_shell(cmd)
                 print(f"g16distance -- {g16.label}")
-                print(cmd)
-                print(output)
+                run_g16(comfile, logfile, reuse=reuse)
 
                 self.qm_scan[di]["distance_A"].append(distance)
                 self.qm_scan[di]["atoms"].append(read(logfile))
