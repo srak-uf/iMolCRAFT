@@ -142,6 +142,9 @@ moves the minor number.
   gradients matter, at every level.
 - A NaN or Inf produced by an "after_grad" hook no longer gets into the
   optimizer state, where it blocked the parameter for the rest of the run.
+- `Psi4GeoOptimizer` derives its thread count, a power of two, from the cores
+  the process may use (its CPU affinity) instead of all cores of the machine.
+  A Slurm job on 8 cores of a 64-core node used to run 64 threads on them.
 - Examples that no longer ran or silently optimized nothing:
   `examples/crafter/pf6` (import typo, no density for the default packing
   mode), `examples/trainer/distance` (`NonbondedForce/charges` and a missing

@@ -15,6 +15,7 @@ from imolcraft.calculator.dihedral import (
     rotate_dihedral,
 )
 from imolcraft.calculator.distance import change_distance
+from imolcraft.calculator import psi4geoopt
 from imolcraft.calculator.psi4geoopt import Psi4GeoOptimizer
 
 TESTS = os.path.join(os.path.dirname(__file__), "..")
@@ -414,3 +415,20 @@ def test_get_rotatable_dihedral_never_yields_none(smiles, add_hs):
         assert all(isinstance(i, int) for i in dihedral)
         assert len(set(dihedral)) == 4
         assert all(isinstance(e, str) and e for e in elems)
+
+
+@pytest.mark.parametrize("allocated, threads", [(1, 1), (6, 4), (8, 8)])
+def test_psi4_runs_on_the_allocated_cores_only(monkeypatch, allocated, threads):
+    """A job pinned to a few cores of a large machine must not use them all"""
+    monkeypatch.setattr(psi4geoopt.multiprocessing, "cpu_count", lambda: 64)
+    monkeypatch.setattr(
+        psi4geoopt.os, "sched_getaffinity", lambda pid: set(range(allocated)),
+        raising=False,
+    )
+    assert Psi4GeoOptimizer(ETHANE.copy(), "hf", "6-31g").threads == threads
+
+
+def test_psi4_uses_every_core_where_affinity_is_unknown(monkeypatch):
+    monkeypatch.setattr(psi4geoopt.multiprocessing, "cpu_count", lambda: 11)
+    monkeypatch.delattr(psi4geoopt.os, "sched_getaffinity", raising=False)
+    assert Psi4GeoOptimizer(ETHANE.copy(), "hf", "6-31g").threads == 8
