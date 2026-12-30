@@ -91,12 +91,6 @@ jobs:
         with:
           ref: ${{ needs.env.outputs.sha }}
 
-      - name: Install conda
-        uses: conda-incubator/setup-miniconda@v3
-        with:
-          activate-environment: imc_cpu
-          auto-activate-base: false
-
       - name: Restore the environment
         id: cache
         uses: actions/cache/restore@v4
@@ -104,11 +98,27 @@ jobs:
           path: /home/runner/miniconda3/envs/imc_cpu
           key: ${{ needs.env.outputs.key }}
 
+      # The environment runs without conda. Installing Miniconda only to activate
+      # it took longer than most suites.
+      - name: Activate the environment
+        if: steps.cache.outputs.cache-hit == 'true'
+        run: |
+          prefix=/home/runner/miniconda3/envs/imc_cpu
+          echo "$prefix/bin" >> "$GITHUB_PATH"
+          echo "CONDA_PREFIX=$prefix" >> "$GITHUB_ENV"
+          echo "AMBERHOME=$prefix" >> "$GITHUB_ENV"
+
       # Saving a cache only warns when it fails, and a cache can be evicted
       - name: Build the environment without a cache
         if: steps.cache.outputs.cache-hit != 'true'
-        shell: bash -el {0}
-        run: conda env update -n imc_cpu -f env.yml
+        uses: conda-incubator/setup-miniconda@v3
+        with:
+          activate-environment: imc_cpu
+          mamba-version: "*"
+          use-mamba: true
+          channels: conda-forge
+          environment-file: env.yml
+          auto-activate-base: false
 
       - name: Install iMolCRAFT
         shell: bash -el {0}
