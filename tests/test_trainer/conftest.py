@@ -7,10 +7,14 @@ def pytest_configure(config):
     cache = getattr(config, "cache", None)
     if cache is None:
         return
+    try:
+        directory = cache.mkdir("jax")
+    except OSError:  # a read-only checkout: compile as usual
+        return
     # JAX keys an entry by program, jaxlib version, flags and device, so an
     # edited loss or an upgraded jaxlib compiles again. "pytest --cache-clear"
     # empties it.
-    jax.config.update("jax_compilation_cache_dir", str(cache.mkdir("jax")))
+    jax.config.update("jax_compilation_cache_dir", str(directory))
     # the defaults only keep what took over a second; these tests compile
     # hundreds of programs of a few milliseconds each
     jax.config.update("jax_persistent_cache_min_compile_time_secs", 0)
