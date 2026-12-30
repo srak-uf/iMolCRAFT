@@ -1,4 +1,5 @@
 #!/usr/bin/env python
+import functools
 import os
 from typing import Any, Optional
 
@@ -77,7 +78,8 @@ def mse_energy(
         Array of energies from quantum mechanics.
     weight_scheme : str
         Optional weighting scheme for the energies.
-        Options are "uniform", "boltzmann", and "nonboltzmann".
+        Options are "uniform" and "boltzmann"; "nonboltzmann" is not
+        implemented and raises a NotImplementedError.
         Default is "uniform".
     norm_var : bool
         Optional normalization by variance of e_qm. Default is True.
@@ -112,9 +114,10 @@ def mse_energy(
         weight = jnp.exp(-(e_qm - jnp.mean(e_qm)) / kT)
         weight = weight / jnp.sum(weight)
     elif weight_scheme == "nonboltzmann":
-        # NOTE: not implemented; `weight` stays undefined and the line below
-        # raises UnboundLocalError.
-        pass
+        raise NotImplementedError(
+            "weight_scheme 'nonboltzmann' is not implemented. Use 'uniform' "
+            "or 'boltzmann'."
+        )
 
     return jnp.sum(se_array * weight) / var_qm
 
@@ -135,6 +138,16 @@ _DISTRIBUTION_LOSSES = {
     "wrightfactor": wrightfactor,
     "jsdivergence": jsdivergence,
 }
+
+
+def _distribution_loss(losstype_distribfn):
+    """The loss comparing two distributions that goes by this name."""
+    if losstype_distribfn not in _DISTRIBUTION_LOSSES:
+        raise ValueError(
+            f"Unknown losstype_distribfn: {losstype_distribfn!r}. Must be one "
+            f"of {list(_DISTRIBUTION_LOSSES)}."
+        )
+    return _DISTRIBUTION_LOSSES[losstype_distribfn]
 
 
 def relative_error(pred, gt):
@@ -247,6 +260,10 @@ def loss_thermodynamicperturbation(
     Reweighted deviation of the predicted thermodynamic targets from their
     reference values.
 
+    ``losstype_distribfn`` names the loss of the distribution targets,
+    ``"wrightfactor"`` or ``"jsdivergence"``. Any other name raises a
+    ``ValueError`` as soon as there is a distribution to compare.
+
     Returns
     -------
     (loss, (utarget, weighted_results)) : (float, (jnp.ndarray, dict))
@@ -280,8 +297,7 @@ def loss_thermodynamicperturbation(
             for kind in target_gt[key].keys():
                 pred = (target_pred[key][kind] * weight.reshape((-1, 1))).sum(axis=0)
                 weighted_results[key][kind] = pred
-                loss_fn = _DISTRIBUTION_LOSSES.get(losstype_distribfn)
-                loss_tmp = 0.0 if loss_fn is None else loss_fn(
+                loss_tmp = _distribution_loss(losstype_distribfn)(
                     pred, target_gt[key][kind]["gt"]
                 )
                 loss += target_gt[key][kind]["weight"] * loss_tmp
@@ -294,3 +310,30 @@ def loss_thermodynamicperturbation(
         f"{process.memory_info().rss / 1024**2:.2f} MB"
     )
     return loss, (utarget, weighted_results)
+
+
+def check_distribution_loss(loss_fn):
+    """
+    Refuse a loss function whose ``losstype_distribfn`` names no loss, before
+    it is first called.
+
+    The first call waits for the first MD, and only a
+    :func:`functools.partial` of :func:`loss_thermodynamicperturbation` says
+    beforehand what it will be called with. Any other callable is left
+    alone and judged by its own call.
+
+    Parameters
+    ----------
+    loss_fn : callable
+        Loss function as a trainer takes it.
+    """
+    keywords = {}
+    while isinstance(loss_fn, functools.partial):
+        # the outer partial is the one whose keywords win
+        keywords = {**loss_fn.keywords, **keywords}
+        loss_fn = loss_fn.func
+    if (
+        loss_fn is loss_thermodynamicperturbation
+        and "losstype_distribfn" in keywords
+    ):
+        _distribution_loss(keywords["losstype_distribfn"])

@@ -1,5 +1,6 @@
 #!/usr/bin/env python
 import os
+import re
 import yaml
 import numpy as np
 import openmm
@@ -12,6 +13,7 @@ from dmff.operators.templatetype import TemplateATypeOperator
 from dmff.operators.templatevsite import TemplateVSiteOperator
 
 import MDAnalysis
+import mdtraj as md
 
 import matplotlib.pyplot as plt
 import math
@@ -20,6 +22,10 @@ import warnings
 from ..calculator.md import VALID_ENSEMBLES, MDCalculator
 from ..config import warn_unknown_keys
 from ..analyzer.analyzer import (
+    _ADF_BINS,
+    _check_fit_range,
+    _check_msd_type,
+    _rdf_nbins,
     calc_density_frame,
     calc_cellpar_frame,
     calc_rdf_frame,
@@ -28,6 +34,8 @@ from ..analyzer.analyzer import (
 )
 from .loss import _DISTRIBUTION_LOSSES, _SCALAR_DEVIATIONS
 from .properties import (
+    DISTRIBUTION_TARGETS,
+    PROPERTY_KEYS,
     PROPERTY_KINDS,
     REQUIRED_TARGET_KEYS,
     REQUIRED_VALIDATION_KEYS,
@@ -44,6 +52,17 @@ DEFAULT_DISTRIBUTION_METRIC = "wrightfactor"
 #: Metric comparing a validated scalar with its reference. Signed, so that the
 #: record says whether the property comes out too high or too low.
 DEFAULT_SCALAR_METRIC = "relerr"
+
+#: Bin width of an RDF, in angstrom, for a block that gives no ``dr_A``.
+DEFAULT_RDF_DR_A = 0.01
+
+#: Words of an MDAnalysis selection that read the coordinates. What such a
+#: selection matches in the starting structure says nothing about the frame
+#: of the trajectory it will be evaluated on.
+_COORDINATE_SELECTION_WORDS = frozenset((
+    "around", "sphlayer", "isolayer", "sphzone", "cyzone", "cylayer",
+    "point", "prop", "same",
+))
 
 #: Sections of the YAML file.
 YAML_SECTIONS = ("sampling", "targets", "validation")
@@ -277,6 +296,21 @@ def _score_scalar(value, block):
     return float(metric(float(value), float(block["gt"])))
 
 
+def _read_reference(gt_file, nbins):
+    """
+    The ``x`` and ``y`` columns of the reference file of a distribution,
+    which has to hold as many bins as the distribution it is compared with.
+    """
+    x, gt = np.loadtxt(gt_file, ndmin=2).T[:2]
+    if len(gt) != nbins:
+        raise ValueError(
+            f"The distribution is computed on {nbins} bins while the "
+            f"reference {gt_file} has {len(gt)}. Check the cutoff and the "
+            "bin width against the ones the reference was made with."
+        )
+    return x, gt
+
+
 def _score_distribution(pred, block):
     """
     Distance between a computed distribution and its reference, with the two
@@ -288,13 +322,7 @@ def _score_distribution(pred, block):
     the one the targets use, ``x`` in the first column and the distribution in
     the second.
     """
-    x, gt = np.loadtxt(block["gt"]).T[:2]
-    if len(pred) != len(gt):
-        raise ValueError(
-            f"The computed distribution has {len(pred)} bins while the "
-            f"reference {block['gt']} has {len(gt)}. Check the cutoff and the "
-            "bin width against the ones the reference was made with."
-        )
+    x, gt = _read_reference(block["gt"], len(pred))
     metric = _DISTRIBUTION_LOSSES[block.get("metric", DEFAULT_DISTRIBUTION_METRIC)]
     return float(metric(jnp.array(pred), jnp.array(gt))), np.column_stack([x, pred, gt])
 
@@ -397,7 +425,7 @@ def get_validation_pred(xtcfile, pdbfile, validation_params: dict):
                 block["elem1"],
                 block["elem2"],
                 rmax=block["rcut12_A"],
-                dr=block.get("dr_A", 0.01),
+                dr=block.get("dr_A", DEFAULT_RDF_DR_A),
                 only_intermolecular=block.get("intermolecular", False),
             ).mean(axis=0)
             validation_dev[name], validation_curves[name] = _score_distribution(
@@ -518,6 +546,123 @@ def plot_validation_curves(curves: dict, validation_params: dict,
     plt.tight_layout()
     fig.savefig(f"{label}.png", bbox_inches="tight")
     plt.close(fig)
+
+
+def check_property_blocks(pdbfile, target_params: dict, validation_params: dict):
+    """
+    Refuse the target and validation blocks of one replica that cannot be
+    compared with its trajectory, before the MD has written one.
+
+    Nothing looked at needs the trajectory: that the structure holds the
+    atoms a block names, that a reference file can be read and has as many
+    bins as the distribution it is compared with, and that the settings of
+    a diffusion coefficient are valid. Left unchecked, each of them shows
+    only after the first MD, as an error of the analysis or as a loss that
+    is NaN from the first epoch on.
+
+    Parameters
+    ----------
+    pdbfile : str
+        Structure of the replica, with the virtual sites of its trajectory.
+    target_params : dict
+        Targets of the replica, as :func:`parser_dmffyaml` returns them.
+    validation_params : dict
+        Validation blocks of the replica. They are passed through
+        :func:`_check_validation` first, which a section that did not come
+        out of the parser has not seen yet.
+
+    Raises
+    ------
+    ValueError, KeyError, FileNotFoundError
+        Naming the block at fault.
+    """
+    validation_params = _check_validation(validation_params)
+    blocks = [
+        (f"target {prop}: {kind}", prop, block)
+        for prop in DISTRIBUTION_TARGETS
+        for kind, block in target_params.get(prop, {}).items()
+    ]
+    blocks += [
+        (f"validation target {name}", block["property"], block)
+        for name, block in validation_params.items()
+    ]
+    if not blocks:
+        return
+
+    # each property is asked through the library that computes it, so that
+    # the answer here is the one its analysis will get
+    universe = MDAnalysis.Universe(pdbfile)
+    adf_topology = None
+    if any(prop == "adf" for _, prop, _ in blocks):
+        adf_topology = md.load_topology(pdbfile)
+
+    for where, prop, block in blocks:
+        try:
+            for key in PROPERTY_KEYS[prop]:
+                if not key.startswith("elem"):
+                    continue
+                selection = f"element {block[key]}"
+                if prop == "adf":
+                    matched = adf_topology.select(selection)
+                else:
+                    matched = universe.select_atoms(selection)
+                if len(matched) == 0:
+                    # a virtual site has no element
+                    present = set(getattr(universe.atoms, "elements", ())) - {""}
+                    raise ValueError(
+                        f"{key} = {block[key]!r} matches no atom of {pdbfile}, "
+                        f"whose elements are {', '.join(sorted(present))}."
+                    )
+
+            if PROPERTY_KINDS[prop] == "distribution":
+                if prop == "rdf":
+                    nbins = _rdf_nbins(
+                        block["rcut12_A"], block.get("dr_A", DEFAULT_RDF_DR_A)
+                    )
+                else:
+                    nbins = len(_ADF_BINS) - 1
+                _read_reference(block["gt"], nbins)
+
+            if prop == "dself_cm2s":
+                # a setting left out takes a default, which is valid
+                if "msd_type" in block:
+                    _check_msd_type(block["msd_type"])
+                if "fit_range" in block:
+                    _check_fit_range(block["fit_range"])
+                _check_selection(universe, block["select"], pdbfile, where)
+        except KeyError as error:
+            raise KeyError(f"Missing {error.args[0]} for {where}.") from error
+        except FileNotFoundError as error:
+            raise FileNotFoundError(f"{where}: {error}") from error
+        except (ValueError, TypeError, ZeroDivisionError) as error:
+            raise ValueError(f"{where}: {error}") from error
+
+
+def _check_selection(universe, select, pdbfile, where):
+    """
+    Refuse a ``select`` MDAnalysis cannot read, or one that matches no atom
+    of the starting structure.
+
+    A selection reading the coordinates may match nothing now and something
+    in the trajectory, so an empty one of that kind is only reported, under
+    the name ``where`` of its block.
+    """
+    try:
+        matched = universe.select_atoms(select)
+    except MDAnalysis.exceptions.SelectionError as error:
+        raise ValueError(
+            f"select = {select!r} is not a selection MDAnalysis can read: {error}"
+        ) from error
+    if len(matched) > 0:
+        return
+    message = f"select = {select!r} matches no atom of {pdbfile}."
+    if _COORDINATE_SELECTION_WORDS.isdisjoint(re.findall(r"[A-Za-z]+", select)):
+        raise ValueError(message)
+    warnings.warn(
+        f"{where}: {message} It depends on the coordinates, so the MD is "
+        "started anyway; the analysis fails unless the trajectory holds such "
+        "atoms."
+    )
 
 
 def get_target_gt(target_params: dict):
@@ -948,7 +1093,9 @@ def get_target_pred_frame(xtcfile, pdbfile, target_params: dict):
                 elem1 = target_params[target_name][key]["elem1"]
                 elem2 = target_params[target_name][key]["elem2"]
                 rcut12_A = target_params[target_name][key]["rcut12_A"]
-                dr_A = target_params[target_name][key].get("dr_A", 0.01)
+                dr_A = target_params[target_name][key].get(
+                    "dr_A", DEFAULT_RDF_DR_A
+                )
                 inter_molecular_flag = target_params[target_name][key].get(
                     "intermolecular", False
                 )

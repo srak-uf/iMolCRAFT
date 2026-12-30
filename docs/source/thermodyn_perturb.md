@@ -661,6 +661,33 @@ them from the file. A sampling block handed to the trainer as a Python dict
 is not checked.
 ```
 
+#### Checks before the first MD
+
+`setup()` checks what it can judge without a trajectory before it starts the
+first MD, so that a mistake costs seconds instead of one sampling. The error
+names the block at fault, e.g. `target rdf: Li-O: elem2 = 'Ox' matches no
+atom of vs_supercell.pdb, whose elements are B, F, Li, O, S.`
+
+| Checked | Raises |
+| --- | --- |
+| `device` is an OpenMM platform of the installation. The energies the reweighting starts from are computed with OpenMM on it whichever software samples, so `software: gromacs` on a GPU needs `CUDA` or `OpenCL` as well, not `GPU`. | `ValueError` |
+| The `gt` file of every `rdf` / `adf` target and validation block can be read and has as many bins as the analysis gives: `int(rcut12_A / dr_A)` for an RDF, 180 for an ADF. | `FileNotFoundError`, `ValueError` |
+| `elem1`, `elem2` and `elem3` each match an atom of the structure. | `ValueError` |
+| `select` of a `dself_cm2s` block is a selection MDAnalysis can read and matches an atom; `msd_type` and `fit_range` are valid. A selection that reads the coordinates (`around`, `prop z`, ...) and matches nothing in the starting structure is only reported with a warning, since it may match in the trajectory. | `ValueError` |
+| `gt` and `weight` of a scalar target are numbers. | `TypeError`, `ValueError` |
+| `losstype_distribfn`, preset with `functools.partial`, is `"wrightfactor"` or `"jsdivergence"` when the replica has an `rdf` or `adf` target. | `ValueError` |
+
+A loss function wrapped in a lambda cannot be read beforehand; an unknown
+`losstype_distribfn` then raises when the loss is first evaluated, after the
+first MD. Validation blocks handed to the trainer as dicts are checked here
+the way `parser_dmffyaml` checks the ones of a file.
+
+Two things are reported with a `UserWarning` when the trainer is built and do
+not stop it: an entry of `opt_fftypes` that is not the name of a parameter,
+under which nothing is optimized, and a key of `param_floors` that is not
+one. The names are those of the parameter tree, `Force/parameter`
+(`NonbondedForce/sigma`); a force alone (`NonbondedForce`) names no parameter.
+
 #### Choosing the MD Software
 
 `software` names the program that samples the replica, with the same
@@ -827,7 +854,8 @@ The bounds are the `param_floors` argument, keyed like `opt_fftypes`:
 trainer = ThermodynamicTrainer(..., param_floors={"NonbondedForce/sigma": 0.05})
 ```
 
-A bound naming a force the field does not carry is ignored; charges and
+A bound naming a force the field does not carry is ignored, with a warning
+when it is one you wrote rather than a default; charges and
 torsion force constants are deliberately not bounded. The correction runs
 *before* the `"after_update"` hook below, which keeps the last word, and every
 checkpoint records the bounds it was given.

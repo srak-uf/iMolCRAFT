@@ -33,6 +33,39 @@ fixes and backwards-compatible additions moves the patch number.
 - `load_g16scan` no longer rewrites the log it reads. The version banner some
   builds of Gaussian print is adjusted for cclib in memory, and the file stays
   as Gaussian wrote it, which `reuse=True` (below) depends on.
+- **Wrong trainer settings are found before the first MD.**
+  `ThermodynamicTrainer.setup()` checks, before it samples anything, what
+  used to stop the run only after the first MD, and names the block at fault
+  (`target rdf: Li-O: elem2 = 'Ox' matches no atom of vs_supercell.pdb, whose
+  elements are B, F, Li, O, S.`): the `gt` file of every `rdf` / `adf` target
+  and validation block has to be readable and to hold as many bins as the
+  analysis gives; `elem1` to `elem3` have to match an atom of the structure;
+  `select`, `msd_type` and `fit_range` of a `dself_cm2s` block have to be
+  valid; `gt` and `weight` of a scalar target have to be numbers; and
+  `device` has to be an OpenMM platform of the installation, which a run
+  with `software: gromacs` found out only when the reweighting asked OpenMM
+  for it. `SumTrainer.setup()` checks both of its trainers before it sets up
+  either. Validation blocks handed to the trainer as dicts are checked there
+  the way `parser_dmffyaml` checks the ones of a file, so a scalar block
+  with a `metric` and no `gt`, whose metric was ignored, is refused.
+  Two mistakes that did not stop a run now do. A `losstype_distribfn` that
+  `loss_thermodynamicperturbation` does not know raises a `ValueError` where
+  every `rdf` and `adf` target used to count as zero; `setup()` raises it
+  already when the name is preset with `functools.partial`, any other
+  callable raises at its first call, and a run without `rdf` / `adf` targets
+  is unaffected. An `rdf` target naming an element the structure lacks used
+  to be NaN in every frame, so that the loss was NaN and every step a random
+  one.
+  Two more are reported with a `UserWarning` when a trainer is built, since
+  a run may list them on purpose: an entry of `opt_fftypes` that is not the
+  name of a parameter, under which nothing is optimized (`NonbondedForce`
+  instead of `NonbondedForce/sigma`, or a misspelled name), and a key of
+  `param_floors` that is not one, which bounds nothing.
+  `OpenMMCalculator` (and `MDCalculator` with `software: openmm`) refuses an
+  unknown `nonbondedmethod` or `md_log` when it is built, as `GMXCalculator`
+  does, instead of when it is run. `mse_energy` raises a
+  `NotImplementedError` for `weight_scheme="nonboltzmann"` in place of the
+  `UnboundLocalError` it ran into.
 
 ### Added
 

@@ -2,6 +2,7 @@ from dmff.common.nblist import NoCutoffNeighborList
 from typing import List, Union, Optional, Callable, Any, Tuple
 from dmff.mbar import MBAREstimator, Sample, OpenMMSampleState
 import pickle
+import openmm
 from openmm import app
 from openmm.app import ForceField, Modeller
 import jax.numpy as jnp
@@ -11,6 +12,7 @@ from jax import value_and_grad, jit
 from jax.tree_util import tree_leaves, tree_map, tree_structure
 from ..calculator.md import MDCalculator, resolve_nonbondedmethod
 from ..trainer.dmff_utils import (
+    check_property_blocks,
     update_rescharges_from_params,
     update_ffinfo_from_rescharges,
     update_ffinfo_from_params,
@@ -23,7 +25,8 @@ from ..trainer.dmff_utils import (
     plot_validation_curves,
     get_chgparams_from_rescharges,
 )
-from .loss import _NPT_ENSEMBLES
+from .loss import _NPT_ENSEMBLES, check_distribution_loss
+from .properties import DISTRIBUTION_TARGETS
 from .base import (
     BaseTrainer,
     _loss_is_invalid,
@@ -1047,10 +1050,50 @@ class ThermodynamicTrainer(BaseTrainer):
                 )
         self.target_history.append(record)
 
+    def _check_inputs(self) -> None:
+        """
+        Refuse, before any MD has run, what would stop the run after it or
+        spoil its result: a ``device`` OpenMM does not know, a distribution
+        loss that does not exist, and the targets and validation blocks
+        :func:`~imolcraft.trainer.dmff_utils.check_property_blocks` refuses.
+
+        Here rather than in the constructor because the answers depend on
+        the machine and on the files around, and a trainer rebuilt with
+        ``from_checkpoint(setup=False)`` to be looked at needs neither.
+        """
+        try:
+            openmm.Platform.getPlatformByName(self.device)
+        except openmm.OpenMMException as error:
+            platforms = [
+                openmm.Platform.getPlatform(i).getName()
+                for i in range(openmm.Platform.getNumPlatforms())
+            ]
+            raise ValueError(
+                f"device {self.device!r} is not an OpenMM platform of this "
+                f"installation, which has {', '.join(platforms)}. The "
+                "energies the reweighting starts from are computed with "
+                "OpenMM on that platform, whichever software runs the MD."
+            ) from error
+
+        for idx in range(len(self.sampling_params)):
+            # the name is only read where there is a distribution to compare
+            if any(t in DISTRIBUTION_TARGETS for t in self.target_params[idx]):
+                check_distribution_loss(self.loss_fn[idx])
+            check_property_blocks(
+                self.pdbfile_vsite[idx],
+                self.target_params[idx],
+                self.validation_params[idx],
+            )
+
     def setup(self) -> None:
         """
         Set up the trainer by running MD simulations and preparing MBAR estimator.
+
+        The inputs are checked first (:meth:`_check_inputs`) and the
+        references of the targets read, so that a mistake in them stops the
+        run here and not after the first MD.
         """
+        self._check_inputs()
         if self.num_vsites > 0 and any(
             t.startswith("VirtualSite") for t in self.opt_fftypes
         ):
@@ -1062,6 +1105,8 @@ class ThermodynamicTrainer(BaseTrainer):
         self.estimator = MBAREstimator()
         if len(self.target_gt) == 0:
             has_target_gt = False
+            # read before the first MD, kept once the MD it goes with has run
+            target_gt = [get_target_gt(params) for params in self.target_params]
         else:
             has_target_gt = True
 
@@ -1072,7 +1117,7 @@ class ThermodynamicTrainer(BaseTrainer):
             self._update_validation(i, xtcfile)
 
             if has_target_gt is False:
-                self.target_gt.append(get_target_gt(self.target_params[i]))
+                self.target_gt.append(target_gt[i])
                 self.target_pred_frame.append(
                     get_target_pred_frame(
                         xtcfile, self.pdbfile_vsite[i], self.target_params[i]
