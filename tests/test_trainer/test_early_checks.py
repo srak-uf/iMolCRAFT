@@ -116,12 +116,76 @@ def test_an_element_the_structure_lacks_is_refused(tmp_path, kind, block, nbins,
     assert "elements are C, H, N." in str(error.value)
 
 
-def test_a_target_block_without_a_required_key_is_named():
-    """A block handed to the trainer as a dict has not been through the parser"""
-    block = _rdf("unused.txt")
-    del block["rcut12_A"]
-    with pytest.raises(KeyError, match="Missing rcut12_A for target rdf: C-N"):
-        dmff_utils.check_property_blocks(VS_PDB, {"rdf": {"C-N": block}}, {})
+@pytest.mark.parametrize(
+    "targets, validation, message",
+    [
+        ({"rdf": {"C-N": _rdf("unused.txt")}}, {}, "Missing {key} for target rdf: C-N"),
+        ({"adf": {"x": _adf("unused.txt")}}, {}, "Missing {key} for target adf: x"),
+        ({"density_gcm3": {"gt": 1.0, "weight": 1.0}}, {},
+         "Missing {key} for target density_gcm3"),
+        ({}, {"g": {"property": "adf", **_adf("unused.txt")}},
+         "Missing {key} for validation target g"),
+        ({}, {"d": {"property": "dself_cm2s", "select": "element C"}},
+         "Missing {key} for validation target d"),
+    ],
+)
+def test_a_block_without_a_key_its_property_takes_is_refused(
+    targets, validation, message
+):
+    """
+    A block handed to the trainer as a dict has not been through the parser,
+    and every key of the tables the parser checks by is one the analysis
+    reads after the MD.
+    """
+    from imolcraft.trainer.properties import (
+        REQUIRED_TARGET_KEYS,
+        REQUIRED_VALIDATION_KEYS,
+    )
+
+    (section,) = [s for s in (targets, validation) if s]
+    (name, value), = section.items()
+    if section is validation:
+        block, required = value, REQUIRED_VALIDATION_KEYS[value["property"]]
+    else:
+        block = value if "gt" in value else next(iter(value.values()))
+        required = REQUIRED_TARGET_KEYS[name]
+    for key in required:
+        kept = block.pop(key)
+        with pytest.raises(KeyError, match=message.format(key=key)):
+            dmff_utils.check_property_blocks(VS_PDB, targets, validation)
+        block[key] = kept
+
+
+@pytest.mark.parametrize(
+    "targets, validation, message",
+    [
+        ({"density_gcm3": {"gt": 1.0, "weight": "BAD"}}, {},
+         "target density_gcm3: weight = 'BAD' is not a number"),
+        ({"density_gcm3": {"gt": None, "weight": 1.0}}, {},
+         "target density_gcm3: gt = None is not a number"),
+        ({"rdf": {"C-N": _rdf("unused.txt", weight="BAD")}}, {},
+         "target rdf: C-N: weight = 'BAD' is not a number"),
+        ({}, {"rho": {"property": "density_gcm3", "gt": "bad"}},
+         "validation target rho: gt = 'bad' is not a number"),
+    ],
+)
+def test_what_is_read_as_a_number_has_to_be_one(targets, validation, message):
+    with pytest.raises(ValueError, match=message):
+        dmff_utils.check_property_blocks(VS_PDB, targets, validation)
+
+
+def test_a_number_written_as_a_string_is_one():
+    """float() takes it, and that is how a reference and a weight are read"""
+    dmff_utils.check_property_blocks(
+        "unused.pdb",
+        {"density_gcm3": {"gt": "0.4", "weight": "1.0"}},
+        {"rho": {"property": "density_gcm3", "gt": "0.4"}},
+    )
+
+
+def test_a_name_the_loss_does_not_know_is_left_alone():
+    """The loss skips it, so a run carrying one went through"""
+    dmff_utils.check_property_blocks("unused.pdb", {"note": {}, "rdf": {}}, {})
 
 
 @pytest.mark.parametrize(
@@ -133,6 +197,16 @@ def test_a_target_block_without_a_required_key_is_named():
         ({"select": "elment C"}, "validation target d: select = 'elment C' is not"),
         ({"select": "element Li"},
          "validation target d: select = 'element Li' matches no atom"),
+        # residues and masses do not move, whatever the keyword
+        ({"select": "same residue as element Li"},
+         "validation target d: select = 'same residue as element Li' matches"),
+        ({"select": "element Li and prop mass > 1"},
+         "validation target d: select = 'element Li and prop mass > 1' matches"),
+        # nothing is around, or at the height of, atoms that are not there
+        ({"select": "around 3.0 element Li"},
+         "validation target d: select = 'around 3.0 element Li' matches"),
+        ({"select": "same x as element Li"},
+         "validation target d: select = 'same x as element Li' matches"),
     ],
 )
 def test_a_diffusion_block_that_cannot_be_evaluated_is_refused(setting, message):
@@ -141,28 +215,60 @@ def test_a_diffusion_block_that_cannot_be_evaluated_is_refused(setting, message)
         dmff_utils.check_property_blocks(VS_PDB, {}, {"d": block})
 
 
-def test_an_empty_selection_reading_the_coordinates_is_only_reported():
+@pytest.mark.parametrize(
+    "select",
+    [
+        "element C and prop z > 1e6",
+        "around 0.001 element N",
+        "point 1e6 1e6 1e6 1.0",
+    ],
+)
+def test_an_empty_selection_reading_the_coordinates_is_only_reported(select):
     """What it matches in the starting structure says nothing about a frame"""
-    block = {"property": "dself_cm2s", "select": "element C and prop z > 1e6"}
+    block = {"property": "dself_cm2s", "select": select}
     with pytest.warns(
         UserWarning,
-        match="validation target d: .*matches no atom .* depends on the coordinates",
+        match="validation target d: .*matches no atom .* reads the coordinates",
     ):
         dmff_utils.check_property_blocks(VS_PDB, {}, {"d": block})
 
 
-def test_validation_blocks_are_passed_through_the_check_of_the_parser():
+def test_the_rdf_of_a_validation_block_without_its_element_is_only_reported(tmp_path):
+    """
+    It is NaN in every frame rather than an error, so the run went on with a
+    correct fit and one NaN record; under an ADF the analysis fails.
+    """
+    rdf = {"property": "rdf", "elem1": "C", "elem2": "Li", "rcut12_A": 8.0,
+           "gt": _reference(tmp_path / "rdf.txt", 800)}
+    with pytest.warns(
+        UserWarning, match="validation target g: elem2 = 'Li' matches no atom"
+    ):
+        dmff_utils.check_property_blocks(VS_PDB, {}, {"g": rdf})
+
+    adf = {"property": "adf", **_adf(_reference(tmp_path / "adf.txt", 180)),
+           "elem3": "Li"}
+    with pytest.raises(ValueError, match="validation target g: elem3 = 'Li'"):
+        dmff_utils.check_property_blocks(VS_PDB, {}, {"g": adf})
+
+
+def test_a_metric_is_checked_where_it_is_read():
     """A block handed to the trainer as a dict has not been through the parser"""
     with pytest.raises(ValueError, match="Invalid metric nope for validation target"):
         dmff_utils.check_property_blocks(
             VS_PDB, {}, {"rho": {"property": "density_gcm3", "gt": 1.0,
                                  "metric": "nope"}}
         )
-    # a metric without the reference it measures the distance to was ignored
-    with pytest.raises(KeyError, match="Missing gt for validation target rho"):
+    # a scalar without a reference is not scored: its metric is never read,
+    # and a run handing one over went through
+    for metric in ("diff", "nope"):
         dmff_utils.check_property_blocks(
-            VS_PDB, {}, {"rho": {"property": "density_gcm3", "metric": "diff"}}
+            VS_PDB, {}, {"rho": {"property": "density_gcm3", "metric": metric}}
         )
+        # the parser goes on reading a file strictly
+        with pytest.raises((KeyError, ValueError)):
+            dmff_utils._check_validation(
+                {"rho": {"property": "density_gcm3", "metric": metric}}
+            )
 
 
 # -- loss ------------------------------------------------------------------------
@@ -371,11 +477,14 @@ def make_trainer(monkeypatch):
         trainer = ThermodynamicTrainer(**settings)
 
         def run_md(idx, state_name):
+            make.started.append(trainer.label)
             raise _MDStarted
 
         monkeypatch.setattr(trainer, "_run_md", run_md)
         return trainer
 
+    #: labels of the trainers whose MD was asked for
+    make.started = []
     return make
 
 
@@ -409,7 +518,7 @@ def test_a_missing_reference_is_refused_before_the_md(make_trainer):
 
 def test_a_scalar_reference_that_is_no_number_is_refused_before_the_md(make_trainer):
     trainer = make_trainer(target_params={"density_gcm3": {"weight": 1.0, "gt": None}})
-    with pytest.raises(TypeError):
+    with pytest.raises(ValueError, match="target density_gcm3: gt = None is not"):
         trainer.setup()
 
 
@@ -433,6 +542,88 @@ def test_an_unknown_distribution_loss_is_refused_before_the_md(make_trainer, tmp
     trainer = make_trainer(loss_fn=typo, label="early_scalar")
     with pytest.raises(_MDStarted):
         trainer.setup()
+
+
+def test_a_section_without_a_block_holds_no_distribution(make_trainer):
+    """With nothing to compare the name is never read, and such a run worked"""
+    typo = partial(
+        loss.loss_thermodynamicperturbation, losstype_distribfn="wrigthfactor"
+    )
+    targets = {"density_gcm3": {"weight": 1.0, "gt": 0.4}, "rdf": {}, "adf": {}}
+    trainer = make_trainer(loss_fn=typo, target_params=targets)
+    with pytest.raises(_MDStarted):
+        trainer.setup()
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        # a scalar without a reference is not scored, so its metric is not read
+        {"validation_params": {"rho": {"property": "density_gcm3", "metric": "diff"}}},
+        {"validation_params": {"rho": {"property": "density_gcm3", "metric": "nope"}}},
+        # the loss skips a name it does not know
+        {"target_params": {"density_gcm3": {"weight": 1.0, "gt": 0.4}, "note": {}}},
+        # float() takes a number written as a string
+        {"target_params": {"density_gcm3": {"weight": "1.0", "gt": "0.4"}},
+         "validation_params": {"rho": {"property": "density_gcm3", "gt": "0.4"}}},
+    ],
+)
+def test_what_ran_before_the_checks_still_reaches_the_md(make_trainer, options):
+    trainer = make_trainer(**options)
+    with pytest.raises(_MDStarted):
+        trainer.setup()
+
+
+def test_a_validated_rdf_without_its_element_still_reaches_the_md(
+    make_trainer, tmp_path
+):
+    """Its record is NaN, but the fit never read it"""
+    rdf = {"property": "rdf", "elem1": "C", "elem2": "Li", "rcut12_A": 8.0,
+           "gt": _reference(tmp_path / "rdf.txt", 800)}
+    trainer = make_trainer(validation_params={"g": rdf})
+    with pytest.warns(UserWarning, match="validation target g: elem2 = 'Li'"):
+        with pytest.raises(_MDStarted):
+            trainer.setup()
+
+
+@pytest.mark.parametrize(
+    "targets, error",
+    [
+        ({"density_gcm3": {"weight": "BAD", "gt": 0.4}}, ValueError),
+        ({"adf": {"x": {"elem1": "C", "elem2": "N", "elem3": "C", "rcut12_A": 2.0,
+                        "weight": 1.0, "gt": "unused.txt"}}}, KeyError),
+        # not a target of the loss, yet setup() reads its reference like one
+        ({"note": {"a": {"gt": "no_such.txt", "weight": 1.0}}}, FileNotFoundError),
+    ],
+)
+def test_whatever_setup_refuses_is_refused_by_the_check_alone(
+    make_trainer, targets, error
+):
+    """A SumTrainer checks its second half with nothing but this, before any MD"""
+    trainer = make_trainer(target_params=targets)
+    with pytest.raises(error):
+        trainer._check_inputs()
+    with pytest.raises(error):
+        trainer.setup()
+    assert make_trainer.started == []
+
+
+def test_a_sum_trainer_finds_a_mistake_in_its_second_half_before_any_md(make_trainer):
+    """It used to surface when the second half was set up, after the MD of the first"""
+    first = make_trainer(label="half1")
+    second = make_trainer(
+        label="half2", target_params={"density_gcm3": {"weight": "BAD", "gt": 0.4}}
+    )
+    joint = SumTrainer(first, second, opt_fftypes=["NonbondedForce/charge"])
+    with pytest.raises(ValueError, match="target density_gcm3: weight = 'BAD'"):
+        joint.setup()
+    assert make_trainer.started == []
+
+    # with both halves right, the first one samples
+    second.target_params = [{"density_gcm3": {"weight": 1.0, "gt": 0.4}}]
+    with pytest.raises(_MDStarted):
+        joint.setup()
+    assert make_trainer.started == ["half1"]
 
 
 def test_a_rebuilt_trainer_is_not_checked_until_it_is_set_up(make_trainer):

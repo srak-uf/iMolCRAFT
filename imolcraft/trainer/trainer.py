@@ -1053,9 +1053,15 @@ class ThermodynamicTrainer(BaseTrainer):
     def _check_inputs(self) -> None:
         """
         Refuse, before any MD has run, what would stop the run after it or
-        spoil its result: a ``device`` OpenMM does not know, a distribution
+        spoil its loss: a ``device`` OpenMM does not know, a distribution
         loss that does not exist, and the targets and validation blocks
         :func:`~imolcraft.trainer.dmff_utils.check_property_blocks` refuses.
+
+        Once this has passed, :meth:`setup` raises nothing of its own before
+        its first MD starts: whatever it refuses there is refused here, which
+        is what lets a :class:`~imolcraft.trainer.base.SumTrainer` check both
+        of its trainers before either samples. A run that went through with
+        a correct fit before these checks existed still does.
 
         Here rather than in the constructor because the answers depend on
         the machine and on the files around, and a trainer rebuilt with
@@ -1075,15 +1081,17 @@ class ThermodynamicTrainer(BaseTrainer):
                 "OpenMM on that platform, whichever software runs the MD."
             ) from error
 
-        for idx in range(len(self.sampling_params)):
-            # the name is only read where there is a distribution to compare
-            if any(t in DISTRIBUTION_TARGETS for t in self.target_params[idx]):
+        for idx, targets in enumerate(self.target_params):
+            # the name is only read where there is a distribution to compare,
+            # and an rdf / adf section without a block holds none
+            if any(targets.get(name) for name in DISTRIBUTION_TARGETS):
                 check_distribution_loss(self.loss_fn[idx])
             check_property_blocks(
-                self.pdbfile_vsite[idx],
-                self.target_params[idx],
-                self.validation_params[idx],
+                self.pdbfile_vsite[idx], targets, self.validation_params[idx]
             )
+            # setup() reads the references this way next; a target the loss
+            # does not know is read too, and was not looked at above
+            get_target_gt(targets)
 
     def setup(self) -> None:
         """

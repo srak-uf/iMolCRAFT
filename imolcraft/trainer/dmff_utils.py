@@ -1,6 +1,5 @@
 #!/usr/bin/env python
 import os
-import re
 import yaml
 import numpy as np
 import openmm
@@ -13,6 +12,7 @@ from dmff.operators.templatetype import TemplateATypeOperator
 from dmff.operators.templatevsite import TemplateVSiteOperator
 
 import MDAnalysis
+from MDAnalysis.topology.PDBParser import PDBParser
 import mdtraj as md
 
 import matplotlib.pyplot as plt
@@ -34,7 +34,6 @@ from ..analyzer.analyzer import (
 )
 from .loss import _DISTRIBUTION_LOSSES, _SCALAR_DEVIATIONS
 from .properties import (
-    DISTRIBUTION_TARGETS,
     PROPERTY_KEYS,
     PROPERTY_KINDS,
     REQUIRED_TARGET_KEYS,
@@ -55,14 +54,6 @@ DEFAULT_SCALAR_METRIC = "relerr"
 
 #: Bin width of an RDF, in angstrom, for a block that gives no ``dr_A``.
 DEFAULT_RDF_DR_A = 0.01
-
-#: Words of an MDAnalysis selection that read the coordinates. What such a
-#: selection matches in the starting structure says nothing about the frame
-#: of the trajectory it will be evaluated on.
-_COORDINATE_SELECTION_WORDS = frozenset((
-    "around", "sphlayer", "isolayer", "sphzone", "cyzone", "cylayer",
-    "point", "prop", "same",
-))
 
 #: Sections of the YAML file.
 YAML_SECTIONS = ("sampling", "targets", "validation")
@@ -189,16 +180,7 @@ def parser_dmffyaml(yaml_file):
                 f"Invalid target type {target_name}. Must be one of "
                 f"{list(REQUIRED_TARGET_KEYS)}."
             )
-        # a scalar target is one block, rdf / adf hold one per pair or triplet
-        target = data["targets"][target_name]
-        if target_name in SCALAR_TARGETS:
-            blocks = [(target_name, target)]
-        else:
-            blocks = [(f"{target_name}: {key}", block) for key, block in target.items()]
-        for name, block in blocks:
-            for key in REQUIRED_TARGET_KEYS[target_name]:
-                if key not in block:
-                    raise KeyError(f"Missing {key} for target {name}.")
+        for name, block in _target_blocks(target_name, data["targets"][target_name]):
             warn_unknown_keys(block, TARGET_KEYS[target_name], f"target {name}")
 
     # validation targets are optional, an empty section keeps the callers from
@@ -211,6 +193,25 @@ def parser_dmffyaml(yaml_file):
         yaml.dump(data, file)
 
     return data
+
+
+def _target_blocks(target_name, target):
+    """
+    The blocks of one target, each with the name it is reported under: a
+    scalar target is one block, rdf / adf hold one per pair or triplet.
+
+    A block is refused, when its turn comes, unless it carries every key of
+    :data:`~imolcraft.trainer.properties.REQUIRED_TARGET_KEYS`.
+    """
+    if target_name in SCALAR_TARGETS:
+        blocks = [(target_name, target)]
+    else:
+        blocks = [(f"{target_name}: {key}", block) for key, block in target.items()]
+    for name, block in blocks:
+        for key in REQUIRED_TARGET_KEYS[target_name]:
+            if key not in block:
+                raise KeyError(f"Missing {key} for target {name}.")
+        yield name, block
 
 
 def _check_validation(validation_params):
@@ -238,38 +239,62 @@ def _check_validation(validation_params):
         return {}
 
     for name, block in validation_params.items():
-        if "property" not in block:
-            raise KeyError(f"Missing property for validation target {name}.")
-        prop = block["property"]
-        if prop not in REQUIRED_VALIDATION_KEYS:
-            raise ValueError(
-                f"Invalid validation property {prop} for {name}. Must be one of "
-                f"{list(REQUIRED_VALIDATION_KEYS)}."
-            )
-        for key in REQUIRED_VALIDATION_KEYS[prop]:
-            if key not in block:
-                raise KeyError(f"Missing {key} for validation target {name}.")
-        warn_unknown_keys(block, VALIDATION_KEYS[prop], f"validation target {name}")
-        is_distribution = PROPERTY_KINDS[prop] == "distribution"
-        metrics = _DISTRIBUTION_LOSSES if is_distribution else _SCALAR_DEVIATIONS
-        default = (
-            DEFAULT_DISTRIBUTION_METRIC if is_distribution else DEFAULT_SCALAR_METRIC
-        )
-        metric = block.get("metric", default)
-        if metric not in metrics:
-            raise ValueError(
-                f"Invalid metric {metric} for validation target {name}. Must be "
-                f"one of {list(metrics)}."
-            )
-        # a metric is a distance to a reference, so asking for one without
-        # giving the reference is a mistake rather than something to ignore
-        if not is_distribution and "metric" in block and block.get("gt") is None:
-            raise KeyError(
-                f"Missing gt for validation target {name}: metric {metric} "
-                "measures the deviation from a reference value."
-            )
+        _check_validation_block(name, block)
 
     return validation_params
+
+
+def _check_validation_block(name, block, strict=True):
+    """
+    Check one block of the ``validation`` section and return the property it
+    measures.
+
+    Parameters
+    ----------
+    name : str
+        Name the user gave the block.
+    block : dict
+        The block.
+    strict : bool, optional
+        True (default) is how the parser reads a file: the metric of a scalar
+        without a reference is a mistake there, whatever its name. Such a
+        metric is never read, and a block handed to the trainer as a dict
+        ran with it, so the trainer passes False and refuses only what could
+        not be evaluated.
+    """
+    if "property" not in block:
+        raise KeyError(f"Missing property for validation target {name}.")
+    prop = block["property"]
+    if prop not in REQUIRED_VALIDATION_KEYS:
+        raise ValueError(
+            f"Invalid validation property {prop} for {name}. Must be one of "
+            f"{list(REQUIRED_VALIDATION_KEYS)}."
+        )
+    for key in REQUIRED_VALIDATION_KEYS[prop]:
+        if key not in block:
+            raise KeyError(f"Missing {key} for validation target {name}.")
+    warn_unknown_keys(block, VALIDATION_KEYS[prop], f"validation target {name}")
+    is_distribution = PROPERTY_KINDS[prop] == "distribution"
+    metrics = _DISTRIBUTION_LOSSES if is_distribution else _SCALAR_DEVIATIONS
+    default = (
+        DEFAULT_DISTRIBUTION_METRIC if is_distribution else DEFAULT_SCALAR_METRIC
+    )
+    metric = block.get("metric", default)
+    # a distribution is always scored, a scalar only against a reference
+    scored = is_distribution or block.get("gt") is not None
+    if (strict or scored) and metric not in metrics:
+        raise ValueError(
+            f"Invalid metric {metric} for validation target {name}. Must be "
+            f"one of {list(metrics)}."
+        )
+    # a metric is a distance to a reference, so asking for one without
+    # giving the reference is a mistake rather than something to ignore
+    if strict and not scored and "metric" in block:
+        raise KeyError(
+            f"Missing gt for validation target {name}: metric {metric} "
+            "measures the deviation from a reference value."
+        )
+    return prop
 
 
 def _score_scalar(value, block):
@@ -553,51 +578,66 @@ def check_property_blocks(pdbfile, target_params: dict, validation_params: dict)
     Refuse the target and validation blocks of one replica that cannot be
     compared with its trajectory, before the MD has written one.
 
-    Nothing looked at needs the trajectory: that the structure holds the
-    atoms a block names, that a reference file can be read and has as many
-    bins as the distribution it is compared with, and that the settings of
-    a diffusion coefficient are valid. Left unchecked, each of them shows
-    only after the first MD, as an error of the analysis or as a loss that
-    is NaN from the first epoch on.
+    Nothing looked at needs the trajectory: that a block carries the keys
+    its property takes, that what is read as a number is one, that a
+    reference file can be read and has as many bins as the distribution it
+    is compared with, that the settings of a diffusion coefficient are valid
+    and that the structure holds the atoms a block names. Left unchecked,
+    each of them shows only after the first MD, as an error of the analysis
+    or as a loss that is NaN from the first epoch on.
+
+    Only what stopped the run after its MD, or spoiled the loss, is refused.
+    The two things a run got through with a correct fit are reported with a
+    ``UserWarning`` instead: the RDF of a validation block naming an element
+    the structure lacks, whose record is NaN, and a ``select`` that reads
+    the coordinates and matches nothing yet.
 
     Parameters
     ----------
     pdbfile : str
         Structure of the replica, with the virtual sites of its trajectory.
     target_params : dict
-        Targets of the replica, as :func:`parser_dmffyaml` returns them.
+        Targets of the replica, as :func:`parser_dmffyaml` returns them. A
+        name that is not a target of the loss is left alone, as the loss
+        leaves it.
     validation_params : dict
-        Validation blocks of the replica. They are passed through
-        :func:`_check_validation` first, which a section that did not come
-        out of the parser has not seen yet.
+        Validation blocks of the replica, as :func:`parser_dmffyaml` returns
+        them or as they were handed to the trainer.
 
     Raises
     ------
     ValueError, KeyError, FileNotFoundError
         Naming the block at fault.
     """
-    validation_params = _check_validation(validation_params)
-    blocks = [
-        (f"target {prop}: {kind}", prop, block)
-        for prop in DISTRIBUTION_TARGETS
-        for kind, block in target_params.get(prop, {}).items()
-    ]
-    blocks += [
-        (f"validation target {name}", block["property"], block)
-        for name, block in validation_params.items()
-    ]
-    if not blocks:
-        return
+    blocks = []
+    for prop, target in target_params.items():
+        if prop in REQUIRED_TARGET_KEYS:
+            blocks += [
+                (f"target {name}", prop, block, True)
+                for name, block in _target_blocks(prop, target)
+            ]
+    for name, block in validation_params.items():
+        prop = _check_validation_block(name, block, strict=False)
+        blocks.append((f"validation target {name}", prop, block, False))
 
     # each property is asked through the library that computes it, so that
     # the answer here is the one its analysis will get
-    universe = MDAnalysis.Universe(pdbfile)
-    adf_topology = None
-    if any(prop == "adf" for _, prop, _ in blocks):
+    universe = adf_topology = None
+    if any(PROPERTY_KEYS[prop] for _, prop, _, _ in blocks):
+        universe = MDAnalysis.Universe(pdbfile)
+    if any(prop == "adf" for _, prop, _, _ in blocks):
         adf_topology = md.load_topology(pdbfile)
 
-    for where, prop, block in blocks:
+    for where, prop, block, is_target in blocks:
         try:
+            # what the loss and the scores convert with float()
+            if is_target:
+                _number(block, "weight")
+            if PROPERTY_KINDS[prop] == "scalar" and (
+                is_target or block.get("gt") is not None
+            ):
+                _number(block, "gt")
+
             for key in PROPERTY_KEYS[prop]:
                 if not key.startswith("elem"):
                     continue
@@ -606,13 +646,24 @@ def check_property_blocks(pdbfile, target_params: dict, validation_params: dict)
                     matched = adf_topology.select(selection)
                 else:
                     matched = universe.select_atoms(selection)
-                if len(matched) == 0:
-                    # a virtual site has no element
-                    present = set(getattr(universe.atoms, "elements", ())) - {""}
-                    raise ValueError(
-                        f"{key} = {block[key]!r} matches no atom of {pdbfile}, "
-                        f"whose elements are {', '.join(sorted(present))}."
+                if len(matched) > 0:
+                    continue
+                # a virtual site has no element
+                present = set(getattr(universe.atoms, "elements", ())) - {""}
+                message = (
+                    f"{key} = {block[key]!r} matches no atom of {pdbfile}, "
+                    f"whose elements are {', '.join(sorted(present))}."
+                )
+                if prop == "rdf" and not is_target:
+                    # the RDF of nothing is NaN in every frame rather than an
+                    # error; that spoils a loss, but of a validation only its
+                    # own record, and the run went on
+                    warnings.warn(
+                        f"{where}: {message} Its distance to the reference "
+                        "will be recorded as NaN."
                     )
+                else:
+                    raise ValueError(message)
 
             if PROPERTY_KINDS[prop] == "distribution":
                 if prop == "rdf":
@@ -630,12 +681,18 @@ def check_property_blocks(pdbfile, target_params: dict, validation_params: dict)
                 if "fit_range" in block:
                     _check_fit_range(block["fit_range"])
                 _check_selection(universe, block["select"], pdbfile, where)
-        except KeyError as error:
-            raise KeyError(f"Missing {error.args[0]} for {where}.") from error
         except FileNotFoundError as error:
             raise FileNotFoundError(f"{where}: {error}") from error
         except (ValueError, TypeError, ZeroDivisionError) as error:
             raise ValueError(f"{where}: {error}") from error
+
+
+def _number(block, key):
+    """Refuse ``block[key]`` unless ``float()`` takes it, which is how it is read."""
+    try:
+        float(block[key])
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"{key} = {block[key]!r} is not a number.") from error
 
 
 def _check_selection(universe, select, pdbfile, where):
@@ -645,7 +702,9 @@ def _check_selection(universe, select, pdbfile, where):
 
     A selection reading the coordinates may match nothing now and something
     in the trajectory, so an empty one of that kind is only reported, under
-    the name ``where`` of its block.
+    the name ``where`` of its block. Whether it reads them is found out by
+    evaluating it on the same atoms without any: MDAnalysis then fails on
+    exactly the selections that ask for a position.
     """
     try:
         matched = universe.select_atoms(select)
@@ -656,13 +715,17 @@ def _check_selection(universe, select, pdbfile, where):
     if len(matched) > 0:
         return
     message = f"select = {select!r} matches no atom of {pdbfile}."
-    if _COORDINATE_SELECTION_WORDS.isdisjoint(re.findall(r"[A-Za-z]+", select)):
+    try:
+        MDAnalysis.Universe(PDBParser(pdbfile).parse()).select_atoms(select)
+    except Exception:
+        # it was read a moment ago, so what it misses is the coordinates
+        warnings.warn(
+            f"{where}: {message} It reads the coordinates, so the MD is "
+            "started anyway; the analysis fails unless the trajectory holds "
+            "such atoms."
+        )
+    else:
         raise ValueError(message)
-    warnings.warn(
-        f"{where}: {message} It depends on the coordinates, so the MD is "
-        "started anyway; the analysis fails unless the trajectory holds such "
-        "atoms."
-    )
 
 
 def get_target_gt(target_params: dict):

@@ -663,30 +663,40 @@ is not checked.
 
 #### Checks before the first MD
 
-`setup()` checks what it can judge without a trajectory before it starts the
-first MD, so that a mistake costs seconds instead of one sampling. The error
-names the block at fault, e.g. `target rdf: Li-O: elem2 = 'Ox' matches no
-atom of vs_supercell.pdb, whose elements are B, F, Li, O, S.`
+`setup()` checks its inputs before it starts the first MD, so that a mistake
+costs seconds instead of one sampling. The error names the block at fault,
+e.g. `target rdf: Li-O: elem2 = 'Ox' matches no atom of vs_supercell.pdb,
+whose elements are B, F, Li, O, S.` What is refused is what would stop the run
+after the MD or make its loss wrong:
 
 | Checked | Raises |
 | --- | --- |
 | `device` is an OpenMM platform of the installation. The energies the reweighting starts from are computed with OpenMM on it whichever software samples, so `software: gromacs` on a GPU needs `CUDA` or `OpenCL` as well, not `GPU`. | `ValueError` |
+| Every target and validation block has the keys its property takes, also when it was handed to the trainer as a dict and not read by `parser_dmffyaml`. | `KeyError` |
+| `weight` of every target, and `gt` of a scalar target or validation block, are numbers. | `ValueError` |
 | The `gt` file of every `rdf` / `adf` target and validation block can be read and has as many bins as the analysis gives: `int(rcut12_A / dr_A)` for an RDF, 180 for an ADF. | `FileNotFoundError`, `ValueError` |
 | `elem1`, `elem2` and `elem3` each match an atom of the structure. | `ValueError` |
-| `select` of a `dself_cm2s` block is a selection MDAnalysis can read and matches an atom; `msd_type` and `fit_range` are valid. A selection that reads the coordinates (`around`, `prop z`, ...) and matches nothing in the starting structure is only reported with a warning, since it may match in the trajectory. | `ValueError` |
-| `gt` and `weight` of a scalar target are numbers. | `TypeError`, `ValueError` |
-| `losstype_distribfn`, preset with `functools.partial`, is `"wrightfactor"` or `"jsdivergence"` when the replica has an `rdf` or `adf` target. | `ValueError` |
+| `select` of a `dself_cm2s` block is a selection MDAnalysis can read and matches an atom; `msd_type`, `fit_range` and, where a block is scored, `metric` are valid. | `ValueError` |
+| `losstype_distribfn`, preset with `functools.partial`, is `"wrightfactor"` or `"jsdivergence"` when the replica has a block under `rdf` or `adf`. | `ValueError` |
 
-A loss function wrapped in a lambda cannot be read beforehand; an unknown
-`losstype_distribfn` then raises when the loss is first evaluated, after the
-first MD. Validation blocks handed to the trainer as dicts are checked here
-the way `parser_dmffyaml` checks the ones of a file.
+Once these have passed, `setup()` raises nothing of its own before the MD
+starts; a `SumTrainer` runs them for both of its trainers before either
+samples. A loss function wrapped in a lambda cannot be read beforehand: an
+unknown `losstype_distribfn` then raises when the loss is first evaluated,
+after the first MD.
 
-Two things are reported with a `UserWarning` when the trainer is built and do
-not stop it: an entry of `opt_fftypes` that is not the name of a parameter,
-under which nothing is optimized, and a key of `param_floors` that is not
-one. The names are those of the parameter tree, `Force/parameter`
-(`NonbondedForce/sigma`); a force alone (`NonbondedForce`) names no parameter.
+Nothing a run goes through with is refused. Two such cases are reported with
+a `UserWarning` instead: an `rdf` validation block naming an element the
+structure lacks, whose record is NaN while the fit is untouched, and a
+`select` that matches nothing in the starting structure but asks MDAnalysis
+for a position (`prop z > 20`, `around 3 element O`), since it may match in
+the trajectory.
+
+Two more things are reported with a `UserWarning` when the trainer is built:
+an entry of `opt_fftypes` that is not the name of a parameter, under which
+nothing is optimized, and a key of `param_floors` that is not one. The names
+are those of the parameter tree, `Force/parameter` (`NonbondedForce/sigma`);
+a force alone (`NonbondedForce`) names no parameter.
 
 #### Choosing the MD Software
 
