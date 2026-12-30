@@ -2213,3 +2213,161 @@ def test_a_checkpoint_written_before_the_choice_restores_as_openmm(
     assert restored.md_calculators[0].software == "openmm"
     assert type(restored.md_calculators[0].backend) is OpenMMCalculator
     assert restored.md_calculators[0].backend.pressure_bar == 1.0
+
+
+# --------------------------------------------------------- nested SumTrainer
+def _nested(make, **leaf_options):
+    """SumTrainer(SumTrainer(a, b), c), the options going to every trainer"""
+    from imolcraft.trainer.base import SumTrainer
+
+    options = {"opt_fftypes": ["NonbondedForce/charge"], "lr": 0.01, "clip": 0.1}
+    leaves = [make(label, **leaf_options) for label in "abc"]
+    inner = SumTrainer(*leaves[:2], **options)
+    return SumTrainer(inner, leaves[2], **options), inner, leaves
+
+
+def _charge(trainer):
+    return np.asarray(trainer.ffparams["NonbondedForce"]["charge"])
+
+
+def test_nested_leaves_get_the_updated_parameters(sum_trainer_env):
+    outer, inner, leaves = _nested(sum_trainer_env)
+    start = _charge(outer)
+    outer.setup()
+    outer.fit(steps=2, checkpoint_frequency=1000)
+
+    assert np.all(np.abs(_charge(outer) - start) > 1e-3)
+    np.testing.assert_array_equal(
+        np.concatenate([_charge(leaf) for leaf in leaves]), _charge(outer)
+    )
+    np.testing.assert_array_equal(_charge(inner), _charge(outer)[: len(_charge(inner))])
+
+
+def test_every_nested_trainer_finishes_each_step_once(sum_trainer_env):
+    """after_step resamples and writes the XML: neither skipped nor repeated"""
+    outer, inner, leaves = _nested(sum_trainer_env)
+    calls = []
+    for leaf in leaves:
+        leaf.after_step = lambda leaf=leaf: calls.append((leaf.label, leaf._epoch))
+        leaf.add_modifyfn(
+            "after_update", lambda p, leaf=leaf: calls.append(leaf.label) or p
+        )
+    outer.setup()
+    outer.fit(steps=2, checkpoint_frequency=1000)
+
+    assert calls == [
+        entry for epoch in range(2)
+        for entry in ["a", "b", "c", ("a", epoch), ("b", epoch), ("c", epoch)]
+    ]
+    for trainer in (outer, inner, *leaves):
+        assert trainer.epochs == [0, 1]
+        assert len(trainer.losses) == 2
+
+
+def test_the_outermost_opt_fftypes_decide_on_nested_nan_gradients(
+    sum_trainer_env, monkeypatch
+):
+    """The inner trainer names sigma, but only the charges are stepped"""
+    import jax
+    import imolcraft.trainer.base as base
+
+    outer, inner, leaves = _nested(sum_trainer_env)
+    inner.opt_fftypes = ["NonbondedForce/sigma"]
+    perturbed = []
+    monkeypatch.setattr(
+        base, "_nan_recovery_gradients", lambda p: perturbed.append(1) or p
+    )
+
+    def nan_in(name):
+        def get_loss_gradients():
+            grads = jax.tree_util.tree_map(
+                lambda x: jnp.ones_like(x) * 0.1, leaves[0].ffparams
+            )
+            nonbonded = grads["NonbondedForce"]
+            nonbonded[name] = nonbonded[name].at[0].set(jnp.nan)
+            return jnp.float32(1.0), grads
+        return get_loss_gradients
+
+    outer.setup()
+    leaves[0].get_loss_gradients = nan_in("sigma")
+    outer.training_step()
+    assert not perturbed
+    leaves[0].get_loss_gradients = nan_in("charge")
+    outer.training_step()
+    assert perturbed
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_a_nan_out_of_after_grad_does_not_reach_the_optimizer(sum_trainer_env, nested):
+    import jax
+    from imolcraft.trainer.base import tree_is_finite
+
+    trainer = _nested(sum_trainer_env)[0] if nested else sum_trainer_env("solo")
+    trainer.setup()
+    trainer.add_modifyfn(
+        "after_grad", lambda g: jax.tree_util.tree_map(lambda x: x * jnp.nan, g)
+    )
+    trainer.training_step()
+    assert tree_is_finite(trainer.opt_state)
+    trainer.add_modifyfn("after_grad", lambda g: g)
+    before = _charge(trainer)
+    trainer.training_step()
+    assert np.all(_charge(trainer) != before)
+
+
+def test_a_sum_starts_from_the_current_values_of_its_trainers(sum_trainer_env):
+    from imolcraft.trainer.base import SumTrainer
+
+    first, second = sum_trainer_env("t1"), sum_trainer_env("t2")
+    first.setup()
+    first.fit(steps=2, checkpoint_frequency=1000)
+    joint = SumTrainer(first, second, opt_fftypes=["NonbondedForce/charge"])
+    np.testing.assert_array_equal(
+        _charge(joint), np.concatenate([_charge(first), _charge(second)])
+    )
+
+    # a force field to restart from overrides them, in the sub-trainers as well
+    restarted = SumTrainer(
+        first, second, opt_fftypes=["NonbondedForce/charge"], restart_xml=joint.ffxml
+    )
+    np.testing.assert_allclose(_charge(first), _charge(second))
+    np.testing.assert_array_equal(
+        _charge(restarted), np.concatenate([_charge(first), _charge(second)])
+    )
+
+
+@pytest.mark.parametrize("order", ["vsite first", "vsite last"])
+def test_sum_of_a_trainer_with_and_one_without_virtual_sites(
+    thermo_trainer_env, order
+):
+    """E.g. BF4- with virtual sites in one box, plain solvent in the other"""
+    import jax
+    from imolcraft.trainer.base import SumTrainer
+
+    with_sites = thermo_trainer_env([_sampling_block()], ffxml=VSITE_FFXML, label="v")
+    without = thermo_trainer_env([_sampling_block()], label="n")
+    assert "VirtualSite" not in without.ffparams
+    halves = [with_sites, without][:: 1 if order == "vsite first" else -1]
+    keys = [jax.tree_util.tree_structure(half.ffparams) for half in halves]
+    sites = np.asarray(with_sites.ffparams["VirtualSite"]["vsite_w2_type_2"])
+
+    joint = SumTrainer(*halves, opt_fftypes=["NonbondedForce/charge"], lr=0.01)
+    for half in halves:
+        half.setup = lambda: None
+        half.after_step = lambda: None
+        half.write_checkpoint = lambda frequency: None
+        half.get_loss_gradients = lambda half=half: (
+            jnp.float32(1.0), jax.tree_util.tree_map(jnp.ones_like, half.ffparams)
+        )
+    joint.setup()
+    before = _charge(joint)
+    joint.fit(steps=1, checkpoint_frequency=1000)
+
+    assert np.all(_charge(joint) != before)
+    assert [jax.tree_util.tree_structure(half.ffparams) for half in halves] == keys
+    np.testing.assert_array_equal(
+        _charge(joint), np.concatenate([_charge(half) for half in halves])
+    )
+    np.testing.assert_array_equal(
+        joint.ffparams["VirtualSite"]["vsite_w2_type_2"], sites
+    )
