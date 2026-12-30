@@ -1,17 +1,17 @@
 # Template of the YAML file read by imolcraft.trainer.dmff_utils.parser_dmffyaml,
 # printed by `python -m imolcraft.config trainer`.
 #
-# The keys marked "required" and `ensemble` carry example values. Every other
-# key of `sampling` is written with the value it takes when left out, so a line
-# that is not changed can be deleted. A key that is not listed here is
-# reported with a warning when the file is parsed.
+# The keys marked "required", `ensemble` and `pressure_bar` carry example
+# values. Every other key of `sampling` is written with the value it takes
+# when left out, so a line that is not changed can be deleted. A key that is
+# not listed here is reported with a warning when the file is parsed.
 #
 # `device`, `md_log` and `md_logfile` are arguments of ThermodynamicTrainer and
 # are not read from this file.
 
 sampling:
     # --- required -----------------------------------------------------------
-    init_structure: supercell_bonds.pdb  # PDB or CIF the MD starts from; also looked for next to this file
+    init_structure: supercell_bonds.pdb  # PDB file the MD starts from; also looked for next to this file
     relax_steps: 20000                   # MD steps of the relaxation, discarded
     prod_steps: 100000                   # MD steps of the production run, which is what gets reweighted
     neff: 50                             # effective sample count below which the MD is run again
@@ -19,7 +19,7 @@ sampling:
     # --- thermodynamic state ------------------------------------------------
     ensemble: anisonpt        # nve | nvt | isonpt | anisonpt | trinpt; nvt when left out
     temperature_K: 300        # K
-    pressure_bar: 1.0         # bar; required for the NPT ensembles
+    pressure_bar: 1.0         # bar; required for the NPT ensembles, may be left out for the others
     rcut_nm: 1.2              # nonbonded cutoff, nm
     nonbondedmethod: PME      # PME | LJPME
     dispcorr: false           # long-range dispersion correction; must stay false with LJPME

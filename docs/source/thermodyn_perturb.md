@@ -168,14 +168,16 @@ iMolCRAFT provides the parser from the [yml file](https://github.com/srak-uf/iMo
 params = parser_dmffyaml("dmff.yml")
 ```
 
-A commented template of that file, holding every key with the value it takes
-when left out, is printed by
+A commented template of that file is printed by
 
 ```bash
 python -m imolcraft.config trainer > dmff.yml
 ```
 
-or returned as a string by `imolcraft.config.template("trainer")`.
+or returned as a string by `imolcraft.config.template("trainer")`. It lists
+every key of the `sampling` section: the required ones, `ensemble` and
+`pressure_bar` with example values, the others with the value they take when
+left out.
 
 File format for RDF/ADF data (space or tab-separated, 2 columns):
 ```
@@ -614,7 +616,7 @@ something else:
 
 | Key | Meaning |
 | --- | --- |
-| `init_structure` | PDB or CIF the replica starts from. |
+| `init_structure` | PDB file the replica starts from. |
 | `temperature_K` | Temperature of the state. |
 | `rcut_nm` | Nonbonded cutoff. |
 | `nonbondedmethod` | `"PME"` or `"LJPME"`. |

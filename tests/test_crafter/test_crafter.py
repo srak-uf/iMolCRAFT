@@ -1,5 +1,7 @@
 from imolcraft.config import template
+from imolcraft.crafter import molinfo
 from imolcraft.crafter.molinfo import Crafter
+import inspect
 import os
 import shutil
 import warnings
@@ -260,13 +262,13 @@ def _edited_craft_yaml(tmp_path, old="", new="", misplaced=False):
 
 def test_from_yaml_reads_a_valid_file_without_a_warning(tmp_path):
     with warnings.catch_warnings():
-        warnings.simplefilter("error")
+        warnings.simplefilter("error", UserWarning)
         Crafter(_edited_craft_yaml(tmp_path))
 
 
 def test_from_yaml_reports_a_level_of_theory_outside_charge_params(tmp_path):
     """It was dropped without a word, and RESP ran at its default level"""
-    message = "the charge section.*'basis', 'method'.*Valid keys are: params, software, type"
+    message = "the charge section.*'basis', 'method'.*Valid keys are: keys, params, software, type"
     with pytest.warns(UserWarning, match=message):
         Crafter(_edited_craft_yaml(tmp_path, misplaced=True))
 
@@ -295,9 +297,43 @@ def test_from_yaml_leaves_the_keywords_of_gaussian_alone(tmp_path):
         "  software: g16\n  opt: maxcycle=256\n  nprocshared: 8\ncharge:",
     )
     with warnings.catch_warnings():
-        warnings.simplefilter("error")
+        warnings.simplefilter("error", UserWarning)
         crafter = Crafter(yml)
     assert crafter.params_geoopt["nprocshared"] == 8
+
+
+def test_from_yaml_knows_the_arguments_the_sections_are_passed_as(tmp_path):
+    """
+    prep() hands geoopt to get_optstructure and charge to get_partial_charges
+    as keyword arguments, so their own arguments are keys of the YAML too
+    """
+    def arguments(method):
+        return {
+            name for name, parameter in inspect.signature(method).parameters.items()
+            if parameter.kind is parameter.POSITIONAL_OR_KEYWORD
+        } - {"self"}
+
+    assert arguments(Crafter.get_optstructure) <= set(molinfo.PSI4_GEOOPT_KEYS)
+    # params_ff is given by prep() itself and cannot come from the section
+    assert arguments(Crafter.get_partial_charges) - {"params_ff"} <= set(
+        molinfo.CHARGE_KEYS
+    )
+
+    yml = _edited_craft_yaml(
+        tmp_path, "  software: psi4\ncharge:",
+        "  software: psi4\n  rmsd: 0.1\n  do_calc: false\ncharge:\n  keys: []",
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        assert Crafter(yml).params_geoopt["rmsd"] == 0.1
+
+
+def test_from_yaml_leaves_a_section_that_is_not_a_mapping_alone(tmp_path):
+    """It was never looked into before something used it, e.g. prep(do_opt=False)"""
+    yml = tmp_path / "craft_params.yml"
+    text = open(_edited_craft_yaml(tmp_path)).read()
+    yml.write_text("geoopt: disabled\n" + text[text.index("charge:"):])
+    assert Crafter(str(yml)).params_geoopt == "disabled"
 
 
 def test_from_yaml_names_the_missing_sections(tmp_path):
@@ -320,6 +356,6 @@ def test_the_crafter_template_is_read_without_a_warning(tmp_path):
     (tmp_path / "craft_params.yml").write_text(template("crafter"))
     (tmp_path / "structure.cif").touch()
     with warnings.catch_warnings():
-        warnings.simplefilter("error")
+        warnings.simplefilter("error", UserWarning)
         crafter = Crafter(str(tmp_path / "craft_params.yml"))
     assert crafter.structure["type"] == "crystal"

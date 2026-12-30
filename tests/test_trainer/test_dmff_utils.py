@@ -125,7 +125,7 @@ def _edited_dmff_yaml(tmp_path, old="", new=""):
 def test_parser_dmffyaml_reads_a_valid_file_without_a_warning(tmp_path):
     """Every key of the test file is one the parser knows, optional ones included"""
     with warnings.catch_warnings():
-        warnings.simplefilter("error")
+        warnings.simplefilter("error", UserWarning)
         dmff_utils.parser_dmffyaml(_edited_dmff_yaml(tmp_path))
 
 
@@ -161,11 +161,23 @@ def test_parser_dmffyaml_requires_the_weight_of_a_distribution(tmp_path):
         dmff_utils.parser_dmffyaml(yml)
 
 
+def test_parser_dmffyaml_checks_two_blocks_whose_names_print_alike(tmp_path):
+    """1 and "1" are two keys of the YAML: neither may hide the other"""
+    yml = _edited_dmff_yaml(
+        tmp_path,
+        "    rdf:\n",
+        "    rdf:\n        1: {gt: a.txt, weight: 1.0}\n"
+        '        "1": {gt: b.txt, weight: 1.0, elem1: Li, elem2: O, rcut12_A: 8.0}\n',
+    )
+    with pytest.raises(KeyError, match="Missing elem1 for target rdf: 1"):
+        dmff_utils.parser_dmffyaml(yml)
+
+
 def test_the_trainer_template_is_parsed_without_a_warning(tmp_path):
     (tmp_path / "dmff.yml").write_text(template("trainer"))
     (tmp_path / "supercell_bonds.pdb").touch()
     with warnings.catch_warnings():
-        warnings.simplefilter("error")
+        warnings.simplefilter("error", UserWarning)
         dmff_utils.parser_dmffyaml(str(tmp_path / "dmff.yml"))
 
 

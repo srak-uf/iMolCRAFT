@@ -1,7 +1,7 @@
 # Template of the YAML file read by imolcraft.crafter.Crafter, printed by
 # `python -m imolcraft.config crafter`.
 #
-# All four sections are required. A key that is not listed here is reported
+# All four sections are required. A key the Crafter has no use for is reported
 # with a warning when the file is read.
 
 geoopt:
@@ -29,8 +29,8 @@ forcefield:
     # Scale factor of the charges of neutral molecules. Ignored when
     # charge_scale_ion is given as well.
     # charge_scale_neutral: 1.0
-    # GAFF atom types forced on the FSA anion; the default is
-    # {FSA: {S: s6, N: n, O: o, F: f}}.
+    # GAFF atom types forced on the S, N and O atoms of the FSA anion (F keeps
+    # the type antechamber gives it); the default is the one below.
     # fsa_assign:
     #     FSA: {S: s6, N: n, O: o, F: f}
 

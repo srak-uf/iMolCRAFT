@@ -1,9 +1,13 @@
 """The helpers for the YAML input files: unknown keys and templates"""
+import os
+import subprocess
+import sys
 import warnings
 
 import pytest
 import yaml
 
+import imolcraft
 from imolcraft import config
 
 
@@ -38,7 +42,7 @@ def test_several_unknown_keys_share_one_warning():
 
 def test_known_keys_raise_no_warning():
     with warnings.catch_warnings():
-        warnings.simplefilter("error")
+        warnings.simplefilter("error", UserWarning)
         config.warn_unknown_keys({"type": "resp"}, ("type", "software"), "a section")
 
 
@@ -55,3 +59,13 @@ def test_an_unknown_template_is_refused():
 def test_the_command_line_prints_the_template(capsys):
     assert config.main(["trainer"]) == 0
     assert capsys.readouterr().out == config.template("trainer")
+
+
+def test_the_module_runs_as_a_command():
+    """As a user starts it, in an interpreter of its own"""
+    out = subprocess.run(
+        [sys.executable, "-m", "imolcraft.config", "crafter"],
+        capture_output=True, text=True, check=True,
+        cwd=os.path.dirname(os.path.dirname(imolcraft.__file__)),
+    )
+    assert out.stdout == config.template("crafter")

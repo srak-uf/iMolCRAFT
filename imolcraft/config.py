@@ -7,8 +7,8 @@ with the default, so a misspelled setting changes a run without a word.
 :func:`warn_unknown_keys` reports such keys together with the name that was
 probably meant; :class:`~imolcraft.crafter.molinfo.Crafter` and
 :func:`~imolcraft.trainer.dmff_utils.parser_dmffyaml` call it on every section
-they read. :func:`template` returns a commented file holding every key, to
-start a new one from, and is available from the shell as well::
+they read. :func:`template` returns a commented file to start a new one
+from, and is available from the shell as well::
 
     python -m imolcraft.config trainer > dmff.yml
     python -m imolcraft.config crafter > craft_params.yml
@@ -62,7 +62,7 @@ def warn_unknown_keys(given, known, where):
 
 def template(kind):
     """
-    A commented YAML file holding every key of one of the inputs.
+    A commented YAML file to start one of the inputs from.
 
     Parameters
     ----------

@@ -64,13 +64,16 @@ MOLINFO_KEYS = {
 #: Top-level sections accepted in the input YAML file.
 YAML_SECTIONS = ["geoopt", "charge", "forcefield", "structure"]
 
-#: Keys the ``geoopt`` section may carry with ``software: psi4``. With ``g16``
+#: Keys the ``geoopt`` section may carry with ``software: psi4``. ``prep``
+#: hands the section to ``get_optstructure`` as keyword arguments, so the
+#: arguments of that method are keys of the section as well. With ``g16``
 #: every further key is a keyword of the ASE Gaussian calculator, so there is
 #: nothing to check that section against.
-PSI4_GEOOPT_KEYS = ("software", "method", "basis")
+PSI4_GEOOPT_KEYS = ("software", "method", "basis", "keys", "do_calc", "rmsd")
 
-#: Keys the ``charge`` section may carry.
-CHARGE_KEYS = ("type", "software", "params")
+#: Keys the ``charge`` section may carry, the ``keys`` argument of
+#: ``get_partial_charges`` included for the same reason.
+CHARGE_KEYS = ("type", "software", "params", "keys")
 
 #: Keys the ``forcefield`` section may carry.
 FORCEFIELD_KEYS = (
@@ -225,8 +228,8 @@ class Crafter:
 
         All four are required. A key inside one of them that nothing reads is
         reported with a ``UserWarning`` naming the key that was probably
-        meant; :func:`imolcraft.config.template` returns a file holding every
-        key.
+        meant; :func:`imolcraft.config.template` returns a commented file to
+        start from.
 
         Parameters
         ----------
@@ -269,10 +272,12 @@ class Crafter:
             )
 
         # a key nothing reads is most often a misspelled one, whose default
-        # would otherwise be used without a word. A section left empty reads
-        # as None and has no key to check.
+        # would otherwise be used without a word. A section that is not a
+        # mapping (left empty, it reads as None) has no key to check and is
+        # left to whoever uses it, as it always was.
         geoopt, charge, forcefield, structure = (
-            data[section] or {} for section in YAML_SECTIONS
+            data[section] if isinstance(data[section], dict) else {}
+            for section in YAML_SECTIONS
         )
         if geoopt.get("software") == "psi4":
             warn_unknown_keys(

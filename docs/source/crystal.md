@@ -76,9 +76,9 @@ A key inside a section that nothing reads is reported with a warning when the fi
 UserWarning: Unknown in the forcefield section and ignored: 'charge_scale_ions' (did you mean 'charge_scale_ion'?).
 ```
 
-The `geoopt` section is exempt with `software: g16`, where every further key is a keyword of Gaussian. A `structure.type` other than `crystal` or `liquid` is reported the same way.
+The `geoopt` section is exempt with `software: g16`, where any other key is handed to Gaussian. A `structure.type` other than `crystal` or `liquid` is reported the same way.
 
-A commented template holding every key is printed by
+A commented template of the file is printed by
 
 ```bash
 python -m imolcraft.config crafter > craft_params.yml

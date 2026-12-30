@@ -63,8 +63,8 @@ def parser_dmffyaml(yaml_file):
 
     A key the file carries and nothing reads is reported with a
     ``UserWarning`` naming the key that was probably meant, since its default
-    is used in its place. :func:`imolcraft.config.template` returns a file
-    holding every key.
+    is used in its place. :func:`imolcraft.config.template` returns a
+    commented file to start from.
 
     Parameters
     ----------
@@ -167,10 +167,10 @@ def parser_dmffyaml(yaml_file):
         # a scalar target is one block, rdf / adf hold one per pair or triplet
         target = data["targets"][target_name]
         if target_name in SCALAR_TARGETS:
-            blocks = {target_name: target}
+            blocks = [(target_name, target)]
         else:
-            blocks = {f"{target_name}: {key}": block for key, block in target.items()}
-        for name, block in blocks.items():
+            blocks = [(f"{target_name}: {key}", block) for key, block in target.items()]
+        for name, block in blocks:
             for key in REQUIRED_TARGET_KEYS[target_name]:
                 if key not in block:
                     raise KeyError(f"Missing {key} for target {name}.")
