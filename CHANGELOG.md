@@ -64,6 +64,9 @@ file changes, so it moves the minor number.
 
 ### Fixed
 
+- `Psi4GeoOptimizer` starts as many threads as the process may use cores
+  (its CPU affinity) instead of as many as the machine has. A Slurm job on 8
+  cores of a 64-core node used to run 64 threads on them.
 - Examples that no longer ran or silently optimized nothing:
   `examples/crafter/pf6` (import typo, no density for the default packing
   mode), `examples/trainer/distance` (`NonbondedForce/charges` and a missing
