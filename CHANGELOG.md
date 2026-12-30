@@ -143,10 +143,11 @@ moves the minor number.
   step uses the real gradient.
 - A step whose loss or gradients stay NaN or Inf perturbs the parameters at
   random, as documented. The values of the parameters themselves were used as
-  gradients, so every such step moved each optimized parameter by about `lr`
-  towards zero. The perturbation is now drawn anew every epoch; it was the same
-  each time, which alone would add up to a steady drift. Runs without the
-  "Skipping this step" warning are not affected.
+  gradients, so repeated steps of this kind pushed each optimized parameter
+  towards zero, by up to `lr` per step. `fit` now draws a new perturbation every
+  epoch; it was the same each time, which alone would add up to a steady drift.
+  The momentum of earlier real gradients still fades out over the first of
+  these steps. Runs without the "Skipping this step" warning are not affected.
 - `zeropoint="auto"`, the default of `loss_energy` and `mse_energy`, removes the
   mean deviation between the force field and the QM energies as documented. It
   left the offset in place and only scaled the residuals by `1 - 1/N`, so
