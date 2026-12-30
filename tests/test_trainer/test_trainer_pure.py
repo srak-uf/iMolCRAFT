@@ -2056,6 +2056,7 @@ def test_a_history_of_nothing_but_nan_leaves_the_best_unset():
 SUPERCELL_PDB = os.path.join(TESTS, "data", "supercell_bonds.pdb")
 NOVSITE_FFXML = os.path.join(TESTS, "data", "supercell_bonds_novsite.xml")
 VSITE_FFXML = os.path.join(TESTS, "data", "vsite_average2.xml")
+CHARGED_VSITE_FFXML = os.path.join(TESTS, "data", "vsite_average2_charged.xml")
 
 
 def _sampling_block(**overrides):
@@ -2213,6 +2214,98 @@ def test_a_checkpoint_written_before_the_choice_restores_as_openmm(
     assert restored.md_calculators[0].software == "openmm"
     assert type(restored.md_calculators[0].backend) is OpenMMCalculator
     assert restored.md_calculators[0].backend.pressure_bar == 1.0
+
+
+# ---------------------------------- GROMACS trajectories before the reweighting
+def _two_molecule_pdb(path, cell):
+    """Two copies of the test molecule, 0.6 nm apart, in the given cell (nm)"""
+    from openmm import Vec3, app, unit
+
+    pdb = app.PDBFile(SUPERCELL_PDB)
+    modeller = app.Modeller(pdb.topology, pdb.positions)
+    shift = Vec3(0.0, 0.6, 0.0) * unit.nanometer
+    modeller.add(pdb.topology, [position + shift for position in pdb.positions])
+    modeller.topology.setPeriodicBoxVectors(
+        [Vec3(*vector) for vector in cell] * unit.nanometer
+    )
+    with open(path, "w") as handle:
+        app.PDBFile.writeFile(modeller.topology, modeller.positions, handle)
+    return str(path)
+
+
+@pytest.mark.parametrize("ffxml", [NOVSITE_FFXML, CHARGED_VSITE_FFXML],
+                         ids=["novsite", "vsite"])
+@pytest.mark.parametrize(
+    "cell",
+    [[(4, 0, 0), (0, 4, 0), (0, 0, 4)], [(4, 0, 0), (1, 4, 0), (1, -1, 4)]],
+    ids=["cubic", "triclinic"],
+)
+def test_reference_energy_does_not_depend_on_how_gromacs_wraps_the_atoms(
+    thermo_trainer_env, tmp_path, ffxml, cell
+):
+    """
+    Frames that differ only by a translation of everything, each atom wrapped
+    into the box on its own, are one configuration with one energy.
+    """
+    import mdtraj as md
+    from dmff.mbar import MBAREstimator
+    from openmm import unit
+
+    pdb = _two_molecule_pdb(tmp_path / "two.pdb", cell)
+    trainer = thermo_trainer_env(
+        [_sampling_block(init_structure=pdb, software="gromacs")],
+        ffxml=ffxml, pdbfile=pdb, nums_ffxml=[2], device="CPU",
+    )
+    _, positions, system = trainer.md_calculators[0].backend._build_system(
+        trainer.ffxml
+    )
+    # on the 0.001 nm grid of an xtc, so that all frames are rounded alike
+    whole = np.round(np.asarray(positions.value_in_unit(unit.nanometer)), 3)
+    cell = np.array(cell, dtype=float)
+    frames = []
+    for step in range(8):
+        fractional = (whole + step / 8 * cell.sum(axis=0)) @ np.linalg.inv(cell)
+        frames.append((fractional - np.floor(fractional)) @ cell)
+    traj = md.Trajectory(np.array(frames), md.load(trainer.pdbfile_vsite[0]).topology)
+    traj.unitcell_vectors = np.array([cell] * len(frames))
+    traj.save_xtc("wrapped.xtc")
+
+    trainer.estimator = MBAREstimator()
+    trainer._add_sample(0, "sample_0", "wrapped.xtc")
+
+    # each molecule is back in one piece, its virtual sites with it
+    xyz = trainer.estimator.samples[0].trajectory.xyz
+    per_molecule = len(whole) // 2
+    for start in (0, per_molecule):
+        molecule = slice(start, start + per_molecule)
+        np.testing.assert_allclose(
+            xyz[:, molecule] - xyz[:, [start]],
+            np.broadcast_to(whole[molecule] - whole[start], xyz[:, molecule].shape),
+            atol=2e-3,
+        )
+    # and the reference energy, in kT, is that of the first frame
+    energies = np.ravel(trainer.estimator.states[0].calc_energy(
+        trainer.estimator.samples[0].trajectory
+    ))
+    np.testing.assert_allclose(energies, energies[0], atol=0.05)
+
+
+def test_monatomic_ions_have_nothing_to_rejoin():
+    import mdtraj as md
+    import openmm
+    from imolcraft.trainer.trainer import _make_molecules_whole
+
+    topology = md.Topology()
+    chain = topology.add_chain()
+    system = openmm.System()
+    for _ in range(2):
+        topology.add_atom("Li", md.element.lithium, topology.add_residue("LI", chain))
+        system.addParticle(6.94)
+    xyz = np.array([[[0.1, 0.1, 0.1], [3.9, 3.9, 3.9]]])
+    traj = md.Trajectory(xyz, topology)
+    traj.unitcell_vectors = 4.0 * np.eye(3)[None]
+    _make_molecules_whole(traj, system)
+    np.testing.assert_allclose(traj.xyz, xyz, atol=1e-6)
 
 
 # --------------------------------------------------------- nested SumTrainer

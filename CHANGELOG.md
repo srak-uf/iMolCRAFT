@@ -61,9 +61,23 @@ file changes, so it moves the minor number.
   (`outOfPlane`) interleaved in one box.
 - `imolcraft.io.exporter_lmp.write_lammps(topology, system, positions,
   filename)` writes a data file from in-memory OpenMM objects.
+- `GMXCalculator` takes `relax_pcoupl`, the barostat of the relax stage only
+  (None, the default, keeps `pcoupl` there). With the default
+  `pcoupl: Parrinello-Rahman`, an NPT run without annealing stopped in the
+  relax grompp: the stage starts from generated velocities, grompp warns that
+  Parrinello-Rahman can be unstable from there, and `maxwarn: 0` makes that
+  warning fatal. `relax_pcoupl: C-rescale` relaxes with a first-order
+  barostat and keeps Parrinello-Rahman for production.
 
 ### Fixed
 
+- `ThermodynamicTrainer` rejoins the molecules of a GROMACS trajectory, virtual
+  sites included, before it enters MBAR. GROMACS wraps every atom into the box
+  on its own, while the OpenMM reference energy takes the 1-4 pairs and
+  exclusions without periodic images, so a molecule across the boundary got a
+  wrong reference energy and the weights collapsed onto a few frames. Every
+  fit with `software: gromacs` is affected; fits with OpenMM are not. Training
+  results of earlier GROMACS runs should be checked again.
 - Nested `SumTrainer`s train their innermost trainers. The parameters went down
   one level only and the inner `SumTrainer` did not call `after_step` of its
   own trainers, so those kept the initial force field: no resampling, no XML,
