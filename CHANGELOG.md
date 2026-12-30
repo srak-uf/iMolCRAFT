@@ -73,6 +73,8 @@ file changes, so it moves the minor number.
   conda environment has to be updated. Runs with several molecules carrying
   virtual sites of one type should be checked: the weights in the XML of the
   last epoch must agree with the initial ones where they were not optimized.
+  Do not resume a checkpoint of an affected run: the optimizer state has the
+  old order. Checkpoints of runs with the same order in box and XML are fine.
 - `SumTrainer` keeps `VirtualSite` in its joint parameters (same DMFF version).
 - Examples that no longer ran or silently optimized nothing:
   `examples/crafter/pf6` (import typo, no density for the default packing
