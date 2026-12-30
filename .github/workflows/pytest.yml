@@ -28,6 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       key: ${{ steps.key.outputs.key }}
+      sha: ${{ steps.key.outputs.sha }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -43,11 +44,12 @@ jobs:
           set -euo pipefail
           tips=""
           for repo in jax-md/jax-md srak-uf/DMFF srak-uf/openff-recharge; do
-            tip=$(git ls-remote "https://github.com/$repo.git" HEAD)
+            tip=$(git ls-remote --exit-code "https://github.com/$repo.git" HEAD)
             tips="$tips $tip"
           done
           hash=$( { cat env.yml; echo "$tips"; date -u +%G-%V; } | sha256sum | cut -c1-24)
           echo "key=imc-cpu-${{ runner.os }}-$hash" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Look for the environment
         id: cache
@@ -87,7 +89,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
         with:
-          ref: ${{ github.event_name == 'schedule' && 'dev' || '' }}
+          ref: ${{ needs.env.outputs.sha }}
 
       - name: Install conda
         uses: conda-incubator/setup-miniconda@v3
@@ -96,11 +98,17 @@ jobs:
           auto-activate-base: false
 
       - name: Restore the environment
+        id: cache
         uses: actions/cache/restore@v4
         with:
           path: /home/runner/miniconda3/envs/imc_cpu
           key: ${{ needs.env.outputs.key }}
-          fail-on-cache-miss: true
+
+      # Saving a cache only warns when it fails, and a cache can be evicted
+      - name: Build the environment without a cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: bash -el {0}
+        run: conda env update -n imc_cpu -f env.yml
 
       - name: Install iMolCRAFT
         shell: bash -el {0}
