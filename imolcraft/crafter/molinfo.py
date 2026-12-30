@@ -896,10 +896,7 @@ class Crafter:
             else:
                 atoms = info["aseatoms_list"][0]
             unset = info["netcharge"] is None
-            # the guess reads the bond graph of a molecule with an odd number
-            # of electrons, which one put in by hand may not have
-            closed_shell = atoms.get_atomic_numbers().sum() % 2 == 0
-            if unset and (closed_shell or info["networkX"]):
+            if unset and self._can_guess_charge(key):
                 self._assign_molecule_charge(key)
             netcharge = 0 if info["netcharge"] is None else info["netcharge"]
             try:
@@ -1026,10 +1023,34 @@ class Crafter:
             self._assign_molecule_charge(key)
         self._distribute_unassigned_charge()
 
+    def _can_guess_charge(self, key):
+        """
+        True if ``_assign_molecule_charge`` has all it reads for this molecule.
+
+        It reads the bond graph of a molecule with an odd number of electrons
+        that is not a monatomic ion, and the element of every node of it. A
+        molecule put in by hand may have no graph, or one without elements.
+        """
+        info = self.mol_info[key]
+        atoms = info["aseatoms_list"][0]
+        if str(atoms.symbols) in MONATOMIC_ION_CHARGES:
+            return True
+        if atoms.get_atomic_numbers().sum() % 2 == 0:
+            return True
+        return bool(info["networkX"]) and all(
+            "element" in data for _, data in info["networkX"][0].nodes(data=True)
+        )
+
     def _assign_molecule_charge(self, key):
         """Guess the net charge of a single molecule."""
         info = self.mol_info[key]
         atoms = info["aseatoms_list"][0]
+
+        info["symbol"] = str(atoms.symbols)
+        if info["symbol"] in MONATOMIC_ION_CHARGES:
+            # settled by the element alone: the bond graph is not read
+            info["netcharge"] = MONATOMIC_ION_CHARGES[info["symbol"]]
+            return
 
         # an odd electron count means the neutral molecule is a radical, so it
         # is more likely to be an ion whose charge we still have to identify
@@ -1042,10 +1063,7 @@ class Crafter:
                 info["netcharge"] = chg_cation
                 openshell_flag = False
 
-        info["symbol"] = str(atoms.symbols)
-        if info["symbol"] in MONATOMIC_ION_CHARGES:
-            info["netcharge"] = MONATOMIC_ION_CHARGES[info["symbol"]]
-        elif mim_flag:
+        if mim_flag:
             info["netcharge"] = 1
         elif openshell_flag:
             info["netcharge"] = None

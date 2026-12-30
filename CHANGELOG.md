@@ -102,6 +102,9 @@ fixes and backwards-compatible additions moves the patch number.
   imidazolium ring, a monatomic ion), and kept; no other molecule is
   touched. Failing that the molecule is taken for neutral, as before, and a
   `ValueError` says to set the charge if RDKit cannot read it so. A
+  monatomic ion is known by its element alone now, here and wherever the
+  Crafter guesses the charges: its bond graph is no longer read, so one put
+  in without a graph does not end in an `IndexError`. A
   calculator made before, one restored from a pickle included, keeps the
   charge it was made with: set `mol_info[key]["DihedCalc"] = None` to have it
   made anew. `do_ffscan` names the dihedral that has no QM scan where

@@ -104,15 +104,15 @@ def test_the_scan_of_one_molecule_leaves_the_others_alone(graph):
 
 
 def test_a_net_charge_that_is_set_is_not_guessed_again():
-    """A quaternary nitrogen says +1; the charge that was set says otherwise"""
-    crafter = _add(Crafter(), "M", "CC", netcharge=0)
-    _add(crafter, "N", CHOLINE_LIKE, netcharge=1)
+    """The guess takes a lithium atom for Li+; the charge that was set says 0"""
+    crafter = Crafter()
+    crafter.append_fromAtomsList([Atoms("Li", positions=[[0.0, 0.0, 0.0]])], "Li")
+    crafter.mol_info["Li"]["netcharge"] = 0
 
     crafter.get_dihedral_qm(do_calc=False)
 
-    assert crafter.mol_info["M"]["netcharge"] == 0
-    assert crafter.mol_info["N"]["netcharge"] == 1
-    assert crafter.mol_info["N"]["DihedCalc"].nc == 1
+    assert crafter.mol_info["Li"]["netcharge"] == 0
+    assert crafter.mol_info["Li"]["DihedCalc"].nc == 0
 
 
 def test_a_net_charge_that_is_not_set_is_guessed_for_that_molecule():
@@ -165,17 +165,36 @@ def test_a_wrong_net_charge_that_is_set_is_not_taken_for_unset():
         crafter.get_dihedral_qm(do_calc=False)
 
 
-def test_single_atoms_without_a_net_charge_are_passed_over():
-    """They have no dihedral, and the scan of the others went on"""
+@pytest.mark.parametrize("graphs", [[], [nx.empty_graph(1)]])
+@pytest.mark.parametrize("symbol, netcharge", [("Li", 1), ("Cl", -1), ("Mg", 2)])
+def test_a_monatomic_ion_is_known_by_its_element(symbol, netcharge, graphs):
+    """No bond graph is read for it: there may be none, or one without elements"""
     crafter = Crafter()
-    crafter.append_fromAtomsList([Atoms("Li", positions=[[0.0, 0.0, 0.0]])], "Li")
+    crafter.append_fromAtomsList(
+        [Atoms(symbol, positions=[[0.0, 0.0, 0.0]])], symbol, networkX=graphs
+    )
     _add(crafter, "M", "CC", graph=False)
 
     crafter.get_dihedral_qm(do_calc=False)
 
-    assert crafter.mol_info["Li"]["DihedCalc"].scan_list == []
-    assert crafter.mol_info["Li"]["netcharge"] is None
+    assert crafter.mol_info[symbol]["netcharge"] == netcharge
+    assert crafter.mol_info[symbol]["DihedCalc"].nc == netcharge
+    # it has no dihedral, and the scan of the others goes on
+    assert crafter.mol_info[symbol]["DihedCalc"].scan_list == []
     assert len(crafter.mol_info["M"]["DihedCalc"].scan_list) == 1
+
+
+def test_a_bond_graph_without_elements_is_not_read():
+    """A graph put in by hand need not name them; the guess is left out then"""
+    atoms, bonds = _molecule(ETHYLAMMONIUM)
+    bare = nx.Graph(bonds.edges)
+    crafter = Crafter()
+    crafter.append_fromAtomsList([atoms], "M", networkX=[bare])
+
+    with pytest.raises(ValueError, match="net charge of M is not set"):
+        crafter.get_dihedral_qm(do_calc=False)
+
+    assert crafter.mol_info["M"]["netcharge"] is None
 
 
 # ----------------------------------------------------------------------
