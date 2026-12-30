@@ -91,13 +91,17 @@ def test_without_a_seed_one_is_drawn_as_before(capsys):
 
 @pytest.mark.parametrize("seed", [0, PACKMOL_SEED_MAX, np.int64(3)])
 def test_the_ends_of_the_range_are_seeds_packmol_takes(capsys, seed):
-    assert _pack("box.pdb", seed=seed) == _pack("again.pdb", seed=seed)
-    capsys.readouterr()
+    box = _pack("box.pdb", seed=seed)
+    assert _printed_seed(capsys) == int(seed)
+    assert _pack("again.pdb", seed=seed) == box
+    assert _printed_seed(capsys) == int(seed)
     assert len(ase.io.read("box.pdb")) == 30
 
 
 @pytest.mark.parametrize(
-    "seed", [-1, -2, PACKMOL_SEED_MAX + 1, 1.0, 1.5, "7", True, [1]]
+    "seed",
+    [-1, -2, PACKMOL_SEED_MAX + 1, 1.0, 1.5, "7", True, [1],
+     np.bool_(True), np.timedelta64(3, "D")],
 )
 def test_a_seed_packmol_would_not_repeat_is_refused_before_it_runs(seed):
     """-1 is packmol's seed from the clock; the others stop it or are no number"""
@@ -125,6 +129,26 @@ def test_the_seed_of_the_yaml_file_reaches_packmol(tmp_path, capsys):
     with open("supercell.pdb", "rb") as f:
         assert f.read() == first
     assert first == _pack("direct.pdb", seed=11)
+
+
+def test_a_second_build_starts_from_the_cell_of_the_yaml_file(tmp_path, capsys):
+    """density / cell rescales the cell; the rescaled one must not be the next input"""
+    ase.io.write(str(tmp_path / "CH4.pdb"), METHANE)
+    (tmp_path / "craft_params.yml").write_text(
+        CRAFT_YAML.replace("fixed_property: nmols", "fixed_property: density")
+        + "  density_kgm3: 300\n  seed: 11\n"
+    )
+    crafter = Crafter(str(tmp_path / "craft_params.yml"))
+    crafter._build_liquid_pdb()
+    assert _printed_seed(capsys) == 11
+    assert crafter.structure["cell_A"] == [12, 12, 12]
+    with open("supercell.pdb", "rb") as f:
+        first = f.read()
+    crafter._build_liquid_pdb()
+    with open("supercell.pdb", "rb") as f:
+        assert f.read() == first
+    # the cell really was rescaled, so the case is the one that used to drift
+    assert ase.io.read("supercell.pdb").cell.lengths()[0] != pytest.approx(12)
 
 
 @pytest.mark.parametrize("extra", ["", "  seed:\n"])

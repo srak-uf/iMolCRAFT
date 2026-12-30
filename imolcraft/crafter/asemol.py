@@ -768,7 +768,8 @@ def check_packmol_seed(seed):
     packmol takes any integer that fits a default Fortran integer, but reads
     ``-1`` as "take the seed from the clock" and stops on anything else it
     cannot read. Negative values are refused as a whole, so that no seed
-    stands for an unseeded run.
+    stands for an unseeded run. NumPy integers are taken; booleans and
+    ``numpy.timedelta64``, which only pass for integers, are not.
 
     Parameters
     ----------
@@ -781,7 +782,7 @@ def check_packmol_seed(seed):
         If ``seed`` is not an integer from 0 to :data:`PACKMOL_SEED_MAX`.
     """
     if (
-        isinstance(seed, bool)
+        isinstance(seed, (bool, np.timedelta64))
         or not isinstance(seed, numbers.Integral)
         or not 0 <= seed <= PACKMOL_SEED_MAX
     ):
@@ -867,11 +868,12 @@ def pdb2packmol(
         # derive the counts from the fixed cell
         nmols = _nmols_from_density(pdbfiles, nmols, cell, density)
     elif fixed_property == "density" and priority_property == "cell":
-        # derive the counts from the current cell, then rescale the cell so
-        # that the density is exactly reproduced
+        # derive the counts from the given cell, then rescale the cell so
+        # that the density is exactly reproduced. The caller's list is left
+        # as it is: a second call must start from the same cell
         nmols = _nmols_from_density(pdbfiles, nmols, cell, density)
         length = _cubic_cell_length(_total_mass(pdbfiles, nmols), density)
-        cell[0] = cell[1] = cell[2] = length
+        cell = [length, length, length]
         print(cell[0])
 
     with open("pack_tmp.inp", mode="w") as f:
