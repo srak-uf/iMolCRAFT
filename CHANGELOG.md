@@ -224,6 +224,9 @@ moves the minor number.
   epoch; it was the same each time, which alone would add up to a steady drift.
   The momentum of earlier real gradients still fades out over the first of
   these steps. Runs without the "Skipping this step" warning are not affected.
+- Such a step leaves integer parameters (periodicities and the like) as they
+  are. The optimizer passes the gradient of an integer parameter on as its
+  update, so the perturbation changed these integers along with the rest.
 - `zeropoint="auto"`, the default of `loss_energy` and `mse_energy`, removes the
   mean deviation between the force field and the QM energies as documented. It
   left the offset in place and only scaled the residuals by `1 - 1/N`, so
