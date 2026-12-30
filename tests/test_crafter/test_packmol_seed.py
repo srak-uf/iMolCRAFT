@@ -1,4 +1,5 @@
 """The seed of packmol: a liquid box that can be built a second time"""
+import enum
 import os
 import random
 import re
@@ -89,7 +90,12 @@ def test_without_a_seed_one_is_drawn_as_before(capsys):
     assert random.random() == after
 
 
-@pytest.mark.parametrize("seed", [0, PACKMOL_SEED_MAX, np.int64(3)])
+class _Replay(int, enum.Enum):
+    """An integer that does not print as its number"""
+    SEED = 11
+
+
+@pytest.mark.parametrize("seed", [0, PACKMOL_SEED_MAX, np.int64(3), _Replay.SEED])
 def test_the_ends_of_the_range_are_seeds_packmol_takes(capsys, seed):
     box = _pack("box.pdb", seed=seed)
     assert _printed_seed(capsys) == int(seed)

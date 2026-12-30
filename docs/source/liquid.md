@@ -136,7 +136,7 @@ Only these four combinations are implemented. With the defaults (`cell` / `densi
 
 #### Building the Same Box Again
 
-packmol places the molecules at random, and `build()` draws a new seed for it every time, so two runs of the same YAML file give two different boxes. With `seed` set, the same PDB files, numbers and cell give the same `supercell.pdb` on every run, as long as the packmol version is the same.
+packmol places the molecules at random, and `build()` draws a new seed for it every time (one of 10000), so two runs of the same YAML file as a rule give two different boxes. With `seed` set, the same PDB files, numbers and cell give the same `supercell.pdb` on every run, as long as the packmol version is the same.
 
 `build()` prints the seed it used (`packmol seed: 4821 ...`), also when it drew one itself, so the box of a finished run can be rebuilt by copying that number into `seed`. A value outside the range is refused when the YAML file is loaded. That includes `-1`, which packmol reads as "take the seed from the clock".
 

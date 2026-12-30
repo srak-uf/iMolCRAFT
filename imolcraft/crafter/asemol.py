@@ -856,6 +856,8 @@ def pdb2packmol(
         seed = random.randint(1, 10000)
     else:
         check_packmol_seed(seed)
+        # the plain number, whatever the integer type prints as
+        seed = int(seed)
 
     if fixed_property == "nmols" and priority_property == "cell":
         # both the counts and the cell are given: nothing to derive
