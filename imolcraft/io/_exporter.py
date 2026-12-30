@@ -20,7 +20,8 @@ def exporter(pdb, system, filename, fmt):
     system : str
         The path to the system xml file of openmm.
     filename : str
-        The filename of the output file (***.top, ***.gro or ***.data).
+        The output name without extension: ``filename.top`` and
+        ``filename.gro`` are written for GROMACS, ``filename.data`` for LAMMPS.
     fmt : str
         The format to export to ('gmx' for GROMACS, 'lmp' for LAMMPS).
         Named ``fmt`` rather than ``format`` so that the builtin of that name

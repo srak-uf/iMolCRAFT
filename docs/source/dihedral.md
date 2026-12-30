@@ -75,7 +75,7 @@ The optimization process follows these steps:
 3. **Initial FF PES**: Calculate FF energies using initial GAFF parameters
 4. **Parameter Update**: Use gradient-based optimization to update dihedral parameters
 5. **Relaxed Scan Update** (periodically): Re-optimize FF geometries with updated parameters and re-evaluate energies
-6. **Convergence Check**: Monitor loss decrease and stop when converged
+6. **Convergence Check**: Monitor the loss decrease; `fit()` runs the number of steps it is given and does not stop by itself
 
 ## Usage Example
 
@@ -277,7 +277,7 @@ Gradients and parameters can be modified at every step with
    # See: examples/crafter/crystal/crystal.ipynb
    # for a complete example of how to use crafter
    ```
-2. The crafter module outputs the force field XML file (e.g., `dmc.xml`)
+2. The crafter module writes one force field XML file per species, `gaffxml_{i}.xml` (called `dmc.xml` on this page)
    - This XML file contains GAFF parameters for your molecular structure
 3. Use the generated XML file in all optimization steps (Step 2, Step 3, Step 4)
 
