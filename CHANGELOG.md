@@ -11,7 +11,7 @@ fixes and backwards-compatible additions moves the patch number.
 
 ## [Unreleased]
 
-## [0.5.0] — 2026-12-30
+## [0.5.0] — 2026-12-31
 
 This release breaks compatibility: an import is removed, the LAMMPS data
 file changes and the Crafter assigns GAFF2 atom types for `gaff-2.x`, so it
