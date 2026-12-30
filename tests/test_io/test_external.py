@@ -93,9 +93,13 @@ def test_an_interrupted_run_does_not_go_on_in_the_background(tmp_path):
         tmp_path, "slow", f': > "{tmp_path}/started"; sleep 2; : > "{tmp_path}/result"'
     )
     root = os.path.dirname(os.path.dirname(imolcraft.__file__))
-    # the second command keeps a shell between Python and the program
+    # Python raises KeyboardInterrupt only if it did not inherit an ignored
+    # SIGINT, which is what a test run started with nohup or as a background
+    # job of a batch script hands down: ask for the handler by name.
+    # The second command keeps a shell between Python and the program
     python = subprocess.Popen(
         [sys.executable, "-c",
+         "import signal; signal.signal(signal.SIGINT, signal.default_int_handler); "
          "from imolcraft.external import run_shell; run_shell('slow ; true')"],
         cwd=root, stderr=subprocess.PIPE, text=True,
         env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"},
