@@ -1447,8 +1447,15 @@ class ThermodynamicTrainer(BaseTrainer):
             optimizer_algo = dump_dict["optimizer_algo"]
         if opt_fftypes is None:
             opt_fftypes = dump_dict["opt_fftypes"]
+        # the recorded MD belongs to the recorded sampling parameters; new ones
+        # define their own, which __init__ builds
+        md_params = None
         if sampling_params is None:
             sampling_params = dump_dict["sampling_params"]
+            md_params = dump_dict.get("md_params")
+        elif isinstance(sampling_params, dict) and pdbfile is None:
+            # a single block takes the structure of its potential from pdbfile
+            restart_args["pdbfile"] = sampling_params["init_structure"]
         if target_params is None:
             target_params = dump_dict["target_params"]
         # checkpoints written before the validation section have no such key
@@ -1494,9 +1501,9 @@ class ThermodynamicTrainer(BaseTrainer):
         # the MD is restored from the recorded recipe rather than re-derived
         # from the sampling parameters, so a default that changed since the
         # checkpoint was written cannot change what gets sampled
-        if "md_params" in dump_dict:
+        if md_params is not None:
             trainer.md_calculators = [
-                MDCalculator.from_dict(record) for record in dump_dict["md_params"]
+                MDCalculator.from_dict(record) for record in md_params
             ]
             # these three belong to the run rather than to the state, so an
             # override given here wins over what the record happens to hold

@@ -118,6 +118,15 @@ moves the minor number.
   wrong reference energy and the weights collapsed onto a few frames. Every
   fit with `software: gromacs` is affected; fits with OpenMM are not. Training
   results of earlier GROMACS runs should be checked again.
+- `ThermodynamicTrainer.from_checkpoint(..., sampling_params=...)` runs the MD
+  of the new sampling parameters. The MD of the checkpoint was restored over
+  them, while the reweighting used the new ones, so a run resumed at another
+  temperature sampled the old one and took the frames for the new. **Runs
+  resumed with other MD settings in `sampling_params` are wrong and should be
+  run again**, from a checkpoint written before that restart: later ones record
+  the old MD next to the new sampling parameters, and losses and optimizer state
+  that came from it. Restarts without that argument, or with only `neff`
+  changed, are not affected.
 - Nested `SumTrainer`s train their innermost trainers. The parameters went down
   one level only and the inner `SumTrainer` did not call `after_step` of its
   own trainers, so those kept the initial force field: no resampling, no XML,
