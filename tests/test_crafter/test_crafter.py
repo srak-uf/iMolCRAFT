@@ -208,10 +208,10 @@ def test_get_dihedral_qm_passes_reuse_on_to_the_scan(tmp_path, monkeypatch):
     crafter.mol_info["E"]["netcharge"] = 0
 
     crafter.get_dihedral_qm()
-    crafter.get_dihedral_qm(reuse=False)
+    crafter.get_dihedral_qm(reuse=True)
     assert calls == [
-        {"do_calc": True, "reuse": True},
         {"do_calc": True, "reuse": False},
+        {"do_calc": True, "reuse": True},
     ]
 
 

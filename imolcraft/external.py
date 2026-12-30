@@ -164,26 +164,26 @@ def _g16_record(text, logfile):
     return f"{digest}\n{text}"
 
 
-def run_g16(comfile, logfile, reuse=True):
+def run_g16(comfile, logfile, reuse=False):
     """
-    Run Gaussian on ``comfile`` into ``logfile``, unless that was done before.
+    Run Gaussian on ``comfile`` into ``logfile``, or reuse a finished run.
 
     A job that ends normally leaves a record next to its log, as
-    ``<logfile>.record``: the digest of the log and the input it ran. When the
-    same input is asked for again and the log is still the one that run
-    wrote, the log already holds the result and Gaussian is not started. That
-    is what lets a script killed half way through its scans be started again
-    as it is.
+    ``<logfile>.record``: the digest of the log and the input it ran. With
+    ``reuse=True``, when the same input is asked for again and the log is
+    still the one that run wrote, the log already holds the result and
+    Gaussian is not started. That is what lets a script killed half way
+    through its scans pick up where it stopped.
 
     The record is what ties a log to an input, since a log alone could have
-    come from any. Gaussian is therefore run again for an input that differs
+    come from any. Gaussian is therefore run even then for an input that differs
     in a single character, for a log that did not end normally, for a log
     that was replaced or edited since, and for a log without a record
     (Gaussian run by hand, or by an earlier version).
 
     Two things the record cannot see. An input that reads another file, a
     checkpoint through ``guess=read`` for instance, gives a result the input
-    alone does not determine: pass ``reuse=False`` for such a job. And two
+    alone does not determine: do not reuse such a job. And two
     processes running the same input and log names at once overwrite each
     other, as they always did.
 
@@ -194,7 +194,9 @@ def run_g16(comfile, logfile, reuse=True):
     logfile : str
         Log file Gaussian writes.
     reuse : bool, optional
-        False starts Gaussian whatever is on disk. Default True.
+        Whether a finished run of the same input may stand in for a new one.
+        Default False, which starts Gaussian whatever is on disk. The record is
+        written either way, so a run made without it can be reused later.
 
     Raises
     ------

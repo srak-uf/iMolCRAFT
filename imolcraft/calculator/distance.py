@@ -173,7 +173,7 @@ class DistanceCalculator:
             {"distance_A": [], "energy_kjmol": [], "atoms": []} for _ in range(n_scans)
         ]
 
-    def do_qmscan(self, dist_idx=None, do_calc=True, reuse=True):
+    def do_qmscan(self, dist_idx=None, do_calc=True, reuse=False):
         """
         Calculate the distance using quantum mechanical methods.
 
@@ -185,10 +185,11 @@ class DistanceCalculator:
         do_calc: bool, optional
             Whether to perform the calculation or just return the calculator.
         reuse: bool, optional
-            If True (default), a scan point Gaussian already ran to its end
-            with the very same input is read from its log instead of being
-            run again, so a script killed part way can be started again as it
-            is. See :func:`imolcraft.external.run_g16`. False runs every point.
+            If True, a scan point Gaussian already ran to its end with the
+            very same input is read from its log instead of being run again,
+            so a script killed part way can pick up where it stopped. See
+            :func:`imolcraft.external.run_g16` for what is not covered. False
+            (default) runs every point.
         """
         if dist_idx is None:
             dist_idx = range(len(self.scan_idx))

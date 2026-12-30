@@ -168,27 +168,31 @@ def _runs(runs):
 
 def test_run_g16_does_not_run_a_finished_input_again(g16_job, capsys):
     com, log, runs = g16_job
-    external.run_g16(str(com), str(log))
-    external.run_g16(str(com), str(log))
+    external.run_g16(str(com), str(log), reuse=True)
+    external.run_g16(str(com), str(log), reuse=True)
 
     assert _runs(runs) == 1
     assert log.read_text() == " result of # hf/sto-3g\n" + G16_LOG_END
     assert f"Reusing {log}" in capsys.readouterr().out
 
 
-def test_run_g16_runs_again_when_asked_not_to_reuse(g16_job):
+def test_run_g16_reuses_nothing_unless_asked_to(g16_job):
+    """The default runs every time, and leaves a record a later call can use"""
     com, log, runs = g16_job
     external.run_g16(str(com), str(log))
-    external.run_g16(str(com), str(log), reuse=False)
+    external.run_g16(str(com), str(log))
+    assert _runs(runs) == 2
+
+    external.run_g16(str(com), str(log), reuse=True)
     assert _runs(runs) == 2
 
 
 def test_run_g16_runs_a_changed_input(g16_job):
     """The log of another level of theory is not the result of this one"""
     com, log, runs = g16_job
-    external.run_g16(str(com), str(log))
+    external.run_g16(str(com), str(log), reuse=True)
     com.write_text(com.read_text().replace("sto-3g", "6-31g"))
-    external.run_g16(str(com), str(log))
+    external.run_g16(str(com), str(log), reuse=True)
     assert _runs(runs) == 2
     assert log.read_text().startswith(" result of # hf/6-31g\n")
 
@@ -196,9 +200,9 @@ def test_run_g16_runs_a_changed_input(g16_job):
 def test_run_g16_runs_again_after_an_unfinished_log(g16_job):
     """A job killed by the queue leaves a log without the last line"""
     com, log, runs = g16_job
-    external.run_g16(str(com), str(log))
+    external.run_g16(str(com), str(log), reuse=True)
     log.write_text(" SCF Done:  E(RHF) =  -1.1\n")
-    external.run_g16(str(com), str(log))
+    external.run_g16(str(com), str(log), reuse=True)
     assert _runs(runs) == 2
 
 
@@ -206,7 +210,7 @@ def test_run_g16_does_not_trust_a_log_it_has_no_record_of(g16_job):
     """A finished log alone could have come from any input"""
     com, log, runs = g16_job
     log.write_text(G16_LOG_END)
-    external.run_g16(str(com), str(log))
+    external.run_g16(str(com), str(log), reuse=True)
     assert _runs(runs) == 1
 
 
@@ -216,10 +220,10 @@ def test_run_g16_does_not_trust_a_log_that_was_replaced(g16_job):
     leaves a finished log under the name the record still vouches for
     """
     com, log, runs = g16_job
-    external.run_g16(str(com), str(log))
+    external.run_g16(str(com), str(log), reuse=True)
     log.write_text(" result of # hf/6-31g\n" + G16_LOG_END)
 
-    external.run_g16(str(com), str(log))
+    external.run_g16(str(com), str(log), reuse=True)
     assert _runs(runs) == 2
     assert log.read_text() == " result of # hf/sto-3g\n" + G16_LOG_END
 
@@ -233,8 +237,8 @@ def test_run_g16_does_not_record_a_log_that_does_not_say_it_finished(
     _fake_program(
         bin_dir, "g16", f'echo run >> "{tmp_path}/runs"; echo " SCF Done:  E(RHF) = -1.1"'
     )
-    external.run_g16(str(com), str(tmp_path / "scan.log"))
-    external.run_g16(str(com), str(tmp_path / "scan.log"))
+    external.run_g16(str(com), str(tmp_path / "scan.log"), reuse=True)
+    external.run_g16(str(com), str(tmp_path / "scan.log"), reuse=True)
 
     assert not (tmp_path / "scan.log.record").exists()
     assert _runs(tmp_path / "runs") == 2
@@ -267,16 +271,16 @@ def test_a_changed_input_that_fails_to_start_does_not_adopt_the_old_log(
     and must not be read as its result once Gaussian is back
     """
     com, log, runs = g16_job
-    external.run_g16(str(com), str(log))
+    external.run_g16(str(com), str(log), reuse=True)
     com.write_text(com.read_text().replace("sto-3g", "6-31g"))
     g16 = bin_dir / "g16"
     g16.rename(bin_dir / "g16.hidden")
     with pytest.raises(FileNotFoundError):
-        external.run_g16(str(com), str(log))
+        external.run_g16(str(com), str(log), reuse=True)
     assert log.read_text() == " result of # hf/sto-3g\n" + G16_LOG_END
 
     (bin_dir / "g16.hidden").rename(g16)
-    external.run_g16(str(com), str(log))
+    external.run_g16(str(com), str(log), reuse=True)
     assert _runs(runs) == 2
     assert log.read_text() == " result of # hf/6-31g\n" + G16_LOG_END
 
@@ -286,5 +290,5 @@ def test_a_failed_gaussian_run_leaves_no_record(bin_dir, tmp_path):
     com.write_text("# hf/sto-3g\n")
     _fake_program(bin_dir, "g16", 'echo " Error termination"; exit 1')
     with pytest.raises(RuntimeError, match="g16 failed with exit code 1"):
-        external.run_g16(str(com), str(tmp_path / "scan.log"))
+        external.run_g16(str(com), str(tmp_path / "scan.log"), reuse=True)
     assert not (tmp_path / "scan.log.record").exists()

@@ -543,7 +543,7 @@ def test_a_finished_dihedral_scan_is_not_run_again(tmp_path, monkeypatch):
     first.do_qmscan(dihed_idx=[0])
     # a new calculator, as when the script is started again
     second = _dihedral_calculator(work)
-    second.do_qmscan(dihed_idx=[0])
+    second.do_qmscan(dihed_idx=[0], reuse=True)
 
     assert (tmp_path / "runs").read_text().splitlines() == ["run"]
     assert len(second.qm_scan[0]["angle_deg"]) > 1
@@ -551,7 +551,8 @@ def test_a_finished_dihedral_scan_is_not_run_again(tmp_path, monkeypatch):
         second.qm_scan[0]["energy_kjmol"], first.qm_scan[0]["energy_kjmol"]
     )
 
-    second.do_qmscan(dihed_idx=[0], reuse=False)
+    # nothing is reused unless asked for
+    second.do_qmscan(dihed_idx=[0])
     assert (tmp_path / "runs").read_text().splitlines() == ["run", "run"]
 
 
@@ -588,7 +589,7 @@ def test_a_finished_distance_scan_is_not_run_again(tmp_path, monkeypatch):
     first = _distance_calculator(work)
     first.do_qmscan()
     second = _distance_calculator(work)
-    second.do_qmscan()
+    second.do_qmscan(reuse=True)
 
     # two scan points, each run once
     assert (tmp_path / "runs").read_text().splitlines() == ["run", "run"]
