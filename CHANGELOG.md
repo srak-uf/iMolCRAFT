@@ -45,8 +45,10 @@ moves the minor number.
 - The LAMMPS exporter refuses systems the data file cannot represent with a
   `NotImplementedError`: forces other than NonbondedForce, HarmonicBondForce,
   HarmonicAngleForce, PeriodicTorsionForce and CMMotionRemover, parameter
-  offsets, virtual sites, constraints without a bond term, and nonbonded
-  exceptions between atoms more than three bonds apart.
+  offsets, virtual sites, constraints without a bond term, nonbonded
+  exceptions between atoms more than three bonds apart, and exceptions that
+  one `special_bonds` setting cannot reproduce, such as a pair-specific 1-4
+  scaling.
 - The user manual (`docs/source`) is brought up to date with 0.4.3: the
   exporter is called with `fmt=`, the Crafter pages document `charge.params`,
   the valid `fixed_property` values and the files each step writes, the
