@@ -1,4 +1,6 @@
 """Keep the compiled XLA programs of the trainer tests between pytest runs"""
+import os
+
 import jax
 
 
@@ -9,7 +11,10 @@ def pytest_configure(config):
         return
     try:
         directory = cache.mkdir("jax")
-    except OSError:  # a read-only checkout: compile as usual
+    except OSError:
+        return
+    # read-only checkout: JAX would warn about every program it cannot store
+    if not os.access(directory, os.W_OK):
         return
     # JAX keys an entry by program, jaxlib version, flags and device, so an
     # edited loss or an upgraded jaxlib compiles again. "pytest --cache-clear"
