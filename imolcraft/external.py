@@ -45,7 +45,7 @@ GMX_BIN_ENV = "IMOLCRAFT_GMX_BIN"
 _OUTPUT_TAIL = 20
 
 
-def run_shell(cmd, check=True):
+def run_shell(cmd, check=True, echo=False):
     """
     Run the shell command of an external program to its end.
 
@@ -57,6 +57,9 @@ def run_shell(cmd, check=True):
     check : bool, optional
         Whether a non-zero exit code is an error. Default True. False is for
         the caller that judges the run by what it left behind.
+    echo : bool, optional
+        Whether to print the output while the program runs, for one whose
+        progress is worth watching. Default False.
 
     Returns
     -------
@@ -78,21 +81,26 @@ def run_shell(cmd, check=True):
         raise FileNotFoundError(
             f"{program} not found on PATH{needed}. {source}".rstrip()
         )
-    result = subprocess.run(
+    lines = []
+    with subprocess.Popen(
         cmd,
         shell=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
         errors="replace",
-    )
-    if check and result.returncode != 0:
-        tail = "\n".join(result.stdout.splitlines()[-_OUTPUT_TAIL:])
+    ) as process:
+        for line in process.stdout:
+            if echo:
+                print(line, end="", flush=True)
+            lines.append(line)
+    if check and process.returncode != 0:
+        tail = "".join(lines[-_OUTPUT_TAIL:]).rstrip()
         raise RuntimeError(
-            f"{program} failed with exit code {result.returncode}: {cmd}"
+            f"{program} failed with exit code {process.returncode}: {cmd}"
             + (f"\n{tail}" if tail else "")
         )
-    return result.stdout
+    return "".join(lines)
 
 
 def main(argv=None):

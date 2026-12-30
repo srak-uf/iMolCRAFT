@@ -507,3 +507,21 @@ def test_a_failed_psi4_run_is_reported_with_its_exit_code(tmp_path, bin_dir):
     )
     with pytest.raises(RuntimeError, match="psi4 failed with exit code 2"):
         optimizer.calculate(ETHANE)
+
+
+def test_resp_does_not_take_the_mol2_of_an_earlier_run_for_a_failed_one(
+    tmp_path, bin_dir
+):
+    """
+    The retry loop stops at the first mol2 it finds, so one left by an earlier
+    run of the same label would end it with the charges of that run
+    """
+    _fake_program(bin_dir, "g16", "exit 0")
+    _fake_program(bin_dir, "antechamber", f': > "{tmp_path}/started"; exit 1')
+    stale = tmp_path / "t_resp.mol2"
+    stale.write_text("@<TRIPOS>ATOM\n1 C 0.0 0.0 0.0 C 1 MOL 9.9\n")
+
+    with pytest.raises(ValueError, match="Antechamber failed to generate the mol2"):
+        _resp_calculator(tmp_path).get_partialcharges()
+    assert (tmp_path / "started").exists()
+    assert not stale.exists()

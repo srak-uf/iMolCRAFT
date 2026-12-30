@@ -146,3 +146,14 @@ def test_a_packmol_run_without_a_structure_is_an_error(tmp_path, monkeypatch):
     _fake_packmol(tmp_path, monkeypatch, 'cat > /dev/null; echo "ERROR"; exit 171')
     with pytest.raises(RuntimeError, match="packmol wrote no structure"):
         _pack_methane("box.pdb")
+
+
+def test_the_box_of_an_earlier_packmol_run_is_not_taken_for_a_failed_one(
+    tmp_path, monkeypatch
+):
+    """cleanup=False, or a run that died before cleaning up, leaves one behind"""
+    ase.io.write("packmol_tmp.pdb", ase.Atoms("H2", [(0, 0, 0), (0, 0, 0.74)]))
+    _fake_packmol(tmp_path, monkeypatch, 'cat > /dev/null; echo "ERROR"; exit 171')
+    with pytest.raises(RuntimeError, match="packmol wrote no structure"):
+        _pack_methane("box.pdb")
+    assert not os.path.exists("box.pdb")
