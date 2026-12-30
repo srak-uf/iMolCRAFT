@@ -19,22 +19,27 @@ fixes and backwards-compatible additions moves the patch number.
   201 to 249 out of it. It now also writes at the end of the last epoch of
   every call, for every trainer and for the sub-trainers of a `SumTrainer`.
   A trainer writes its pickle and its `chkpoint_{label}.xml` under temporary
-  names and renames them only when both are complete, so a failure while
-  they are written leaves its previous checkpoint instead of a truncated
-  pickle. The two renames follow one another, the pickle first, and a run
-  that dies between them, or a second rename that fails, still leaves the
-  new pickle next to the earlier force field. That is told at the restart:
-  the pickle of a `ThermodynamicTrainer` gains the key
-  `initial_ffxml_sha256`, a digest of the force field it was written with,
-  and `from_checkpoint` raises a `ValueError` when `chkpoint_{label}.xml` is
-  another file, naming the file under `xmlfiles/` that holds the right one.
-  An edited `chkpoint_{label}.xml` is refused the same way; `initial_ffxml`
-  says which force field to go on with and is not checked. Checkpoints
-  without the key are read as before.
-  A file that is replaced keeps its permissions, and a checkpoint that is a
-  symbolic link is written where the link points. Since the new file takes
-  the place of the old one, the directory now has to allow creating a file,
-  and a hard link to the old file keeps the old file.
+  names and renames them only when both are complete, so that, where these
+  files can be replaced, a failure while they are written leaves its
+  previous checkpoint instead of a truncated pickle. A checkpoint file that
+  is a symbolic link, has a hard link, is not the user's own, may not be
+  written to, or sits in a directory that does not allow creating files is
+  written in place as before, so a failure during that write can still
+  leave it truncated. A file that is replaced keeps its permission bits; it
+  is a new file otherwise, with the group a new file gets, without the
+  access control lists and extended attributes of the old one, and the
+  directory needs room for both while it is written.
+  The two renames follow one another, the pickle first, and a run that dies
+  between them, or a second rename that fails, still leaves the new pickle
+  next to the earlier force field. That is told at the restart: the pickle
+  of a `ThermodynamicTrainer` gains the key `initial_ffxml_sha256`, a digest
+  of the force field it was written with, and `from_checkpoint` raises a
+  `ValueError` when `chkpoint_{label}.xml` is another file, naming the file
+  under `xmlfiles/` that holds the right one. An edited
+  `chkpoint_{label}.xml` is refused the same way; `initial_ffxml` says which
+  force field to go on with and is not checked. A checkpoint without a
+  digest is read as before: one of an earlier version, or one whose force
+  field, written in place, could not be read back (the key is `None` then).
   A `SumTrainer` and its sub-trainers write their checkpoints one trainer
   after another, as before, so a failure in between leaves the three from
   different checkpoints; a restart takes the parameters and the optimizer

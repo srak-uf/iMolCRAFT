@@ -872,23 +872,29 @@ whatever the frequency.
 
 Both files are first written under a temporary name (`*.tmp`) and renamed, the
 pickle first, only when both are complete. Whatever goes wrong while they are
-written, the previous checkpoint is still there, whole. The two renames cannot
-happen at once, though: a run that dies between them, or a second rename that
-fails, leaves the new pickle next to the force field of the checkpoint before.
-The pickle therefore records a digest of the force field it was written with
-(`initial_ffxml_sha256`), and `from_checkpoint` raises a `ValueError` rather
-than read the two together. It does the same when `chkpoint_{label}.xml` was
-edited after the run. The message names the file under `xmlfiles/` that holds
-the force field of the pickle, if there is one. Pass that file, or whichever
-force field you want to go on with, as `initial_ffxml`, which is never
-checked. A checkpoint written before the digest was recorded is read as it
-always was.
+written, the previous checkpoint is still there, whole, where its files can be
+replaced (see below). The two renames cannot happen at once, though: a run that
+dies between them, or a second rename that fails, leaves the new pickle next
+to the force field of the checkpoint before. The pickle therefore records a
+digest of the force field it was written with (`initial_ffxml_sha256`), and
+`from_checkpoint` raises a `ValueError` rather than read the two together. It
+does the same when `chkpoint_{label}.xml` was edited after the run. The message
+names the file under `xmlfiles/` that holds the force field of the pickle, if
+there is one. Pass that file, or whichever force field you want to go on with,
+as `initial_ffxml`, which is never checked. A checkpoint without a digest is
+read as it always was: one written before the digest was recorded, or one
+whose force field could not be read back when it was written.
 
-A file that is replaced keeps its permissions. A checkpoint that is a symbolic
-link is written where the link points, with the temporary file next to the
-file it points at, and the link stays. Since the new file takes the place of
-the old one, the directory has to allow creating files, and a hard link to the
-old file keeps the old file.
+A file is replaced in this way only in the plain case: nothing has its name
+yet, or it is a regular file of your own that you may write to and that has no
+hard link, and the directory allows creating files. A checkpoint file that is
+a symbolic link, has a hard link, is not your own, may not be written to, or
+sits in a directory that does not allow creating files is written in place as
+before, so a failure during that write can still leave it truncated. A file
+that is replaced keeps its permission bits. It is a new file otherwise: it
+gets the group a new file gets in that directory, the access control lists and
+extended attributes of the old file are not carried over, and there has to be
+room for both files while the new one is written.
 
 All of this holds for one trainer. A `SumTrainer` and its two sub-trainers
 each write a checkpoint of their own, one trainer after another, and the three

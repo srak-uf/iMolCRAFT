@@ -19,7 +19,12 @@ from imolcraft.trainer.base import (
     BaseTrainer,
     SumTrainer,
     _epoch_after_checkpoint,
+    _replaceable,
     _replacing,
+)
+
+not_as_root = pytest.mark.skipif(
+    os.geteuid() == 0, reason="root is refused nothing by the permissions"
 )
 
 DATA = os.path.join(os.path.dirname(__file__), "..", "data")
@@ -553,6 +558,54 @@ def _mode(path):
     return os.stat(path).st_mode & 0o777
 
 
+def _inode(path):
+    """Tells a file that was written into from one that took its place"""
+    return os.stat(path).st_ino
+
+
+def test_a_file_is_replaced_only_in_the_plain_case(tmp_path, monkeypatch):
+    """Everything else is written in place, where it behaves as it always did"""
+    _write("own.pkl", "a file of one's own")
+    os.symlink("own.pkl", "link.pkl")
+    os.symlink("nowhere.pkl", "dangling.pkl")
+    os.symlink("missing/../own.pkl", "through_nothing.pkl")
+    _write("twice.pkl", "one file under two names")
+    os.link("twice.pkl", "second_name.pkl")
+    os.mkdir("directory.pkl")
+
+    assert _replaceable("new.pkl")
+    assert _replaceable("own.pkl")
+    assert _replaceable(str(tmp_path / "own.pkl"))
+    assert not _replaceable("link.pkl")
+    assert not _replaceable("dangling.pkl")
+    assert not _replaceable("through_nothing.pkl")
+    assert not _replaceable("twice.pkl")
+    assert not _replaceable("directory.pkl")
+    assert not _replaceable("missing/new.pkl")
+
+    # Somebody else's file cannot be made without being root. The decision
+    # compares the owner with the user, so the user is changed instead.
+    monkeypatch.setattr(os, "geteuid", lambda: os.stat("own.pkl").st_uid + 1)
+    assert not _replaceable("own.pkl")
+    assert _replaceable("new.pkl")
+
+
+@not_as_root
+def test_a_file_the_system_would_refuse_is_not_replaced():
+    _write("read_only.pkl", "may not be written to")
+    os.chmod("read_only.pkl", 0o400)
+    assert not _replaceable("read_only.pkl")
+
+    os.mkdir("closed")
+    _write("closed/own.pkl", "in a directory that takes no new file")
+    os.chmod("closed", 0o555)
+    try:
+        assert not _replaceable("closed/own.pkl")
+        assert not _replaceable("closed/new.pkl")
+    finally:
+        os.chmod("closed", 0o755)
+
+
 @pytest.mark.parametrize("kind", ["dihedral", "thermodynamic"])
 def test_a_link_left_at_the_temporary_name_is_not_written_through(
     kind, make_trainer, monkeypatch
@@ -584,25 +637,56 @@ def test_a_link_left_at_the_temporary_name_is_not_written_through(
     assert _temporary_files() == []
 
 
-def test_a_checkpoint_keeps_the_permissions_it_has(make_trainer):
+@pytest.mark.parametrize("mode", [0o600, 0o644, 0o200])
+def test_a_checkpoint_keeps_the_permissions_it_has(mode, make_trainer):
     """It took those of the temporary file, which opened up a file that had
-    been made private"""
+    been made private. One that may only be written to is replaced as well:
+    the temporary file can be read whatever the mode it ends up with"""
     trainer = make_trainer("thermodynamic")
-    state, ffxml = "train_state_run.pkl", "chkpoint_run.xml"
+    names = ["train_state_run.pkl", "chkpoint_run.xml"]
     umask = os.umask(0o022)
     try:
         trainer.write_checkpoint(1)
         # what any new file gets
-        assert (_mode(state), _mode(ffxml)) == (0o644, 0o644)
-        os.chmod(state, 0o600)
-        os.chmod(ffxml, 0o660)
+        assert [_mode(name) for name in names] == [0o644, 0o644]
+        for name in names:
+            os.chmod(name, mode)
+        before = [_inode(name) for name in names]
         trainer._epoch = 5
         trainer.write_checkpoint(1)
     finally:
         os.umask(umask)
 
-    assert _load(state)["epoch"] == 5
-    assert (_mode(state), _mode(ffxml)) == (0o600, 0o660)
+    assert [_mode(name) for name in names] == [mode, mode]
+    assert all(_inode(name) != old for name, old in zip(names, before))
+    for name in names:
+        os.chmod(name, 0o600)
+    saved = _load(names[0])
+    assert saved["epoch"] == 5
+    assert _digest(names[1]) == saved["initial_ffxml_sha256"]
+
+
+def test_a_checkpoint_is_private_while_it_is_written(make_trainer, monkeypatch):
+    """Under a umask that opens new files up, the one that takes the place
+    of a private checkpoint must not be readable in the meantime"""
+    trainer = make_trainer("dihedral")
+    state = "train_state_run.pkl"
+    seen = []
+    dump = pickle.dump
+    monkeypatch.setattr(
+        pickle, "dump", lambda obj, f: (seen.append(_mode(f.name)), dump(obj, f))
+    )
+    umask = os.umask(0o022)
+    try:
+        trainer.write_checkpoint(1)
+        os.chmod(state, 0o640)
+        trainer.write_checkpoint(1)
+    finally:
+        os.umask(umask)
+
+    # nothing to keep private the first time, a file to stand in for after
+    assert seen == [0o644, 0o600]
+    assert _mode(state) == 0o640
 
 
 def test_permissions_that_agree_already_are_not_set_again(
@@ -611,6 +695,7 @@ def test_permissions_that_agree_already_are_not_set_again(
     """Some file systems refuse to, and a plain write never asked them"""
     trainer = make_trainer("dihedral")
     trainer.write_checkpoint(1)
+    os.chmod("train_state_run.pkl", 0o600)
 
     def refused(fd, mode):
         raise PermissionError("no modes here")
@@ -621,24 +706,7 @@ def test_permissions_that_agree_already_are_not_set_again(
     assert _load("train_state_run.pkl")["epoch"] == 5
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root may write to any file")
-def test_a_checkpoint_that_may_not_be_written_to_is_not_replaced(make_trainer):
-    """A rename asks the directory only; the file is asked as a write would"""
-    trainer = make_trainer("thermodynamic")
-    state, ffxml = "train_state_run.pkl", "chkpoint_run.xml"
-    trainer.write_checkpoint(1)
-    before = open(ffxml).read()
-    os.chmod(state, 0o400)
-
-    trainer._epoch = 5
-    with pytest.raises(PermissionError):
-        trainer.write_checkpoint(1)
-    assert _load(state)["epoch"] == 0 and _mode(state) == 0o400
-    assert open(ffxml).read() == before
-    assert _temporary_files() == []
-
-
-def test_a_checkpoint_that_is_a_link_is_written_where_it_points(make_trainer):
+def test_a_checkpoint_that_is_a_link_is_written_through_it(make_trainer):
     """Kept on another disk, say. The link was replaced by a file of its own
     and the file it pointed at stayed at the old epoch"""
     trainer = make_trainer("thermodynamic")
@@ -648,11 +716,14 @@ def test_a_checkpoint_that_is_a_link_is_written_where_it_points(make_trainer):
     for name in names:
         os.replace(name, f"elsewhere/{name}")
         os.symlink(f"elsewhere/{name}", name)
+    before = [_inode(f"elsewhere/{name}") for name in names]
 
     trainer._epoch = 5
     trainer.write_checkpoint(1)
 
     assert all(os.path.islink(name) for name in names)
+    # written into, as a plain write does: the same two files
+    assert [_inode(f"elsewhere/{name}") for name in names] == before
     saved = _load("elsewhere/train_state_run.pkl")
     assert saved["epoch"] == 5
     assert _digest("elsewhere/chkpoint_run.xml") == saved["initial_ffxml_sha256"]
@@ -671,6 +742,189 @@ def test_a_link_to_a_file_that_is_not_there_yet_is_written_through(make_trainer)
     assert os.path.islink("train_state_run.pkl")
     assert _load("elsewhere/real.pkl")["epoch"] == 0
     assert os.listdir("elsewhere") == ["real.pkl"]
+    assert _temporary_files() == []
+
+
+def test_a_link_through_a_directory_that_is_not_there_writes_nowhere(make_trainer):
+    """Resolved by name, missing/../state is the file state, which has
+    nothing to do with the checkpoint; the system refuses the path"""
+    trainer = make_trainer("dihedral")
+    _write("state", "not a checkpoint")
+    os.symlink("missing/../state", "train_state_run.pkl")
+
+    with pytest.raises(FileNotFoundError):
+        trainer.write_checkpoint(1)
+    assert open("state").read() == "not a checkpoint"
+    assert os.path.islink("train_state_run.pkl")
+    assert sorted(name for name in os.listdir(".") if "state" in name) == [
+        "state", "train_state_run.pkl"
+    ]
+
+
+def test_a_checkpoint_with_a_second_name_keeps_both(make_trainer):
+    """A hard link, as a snapshot tool or the user may have made: a new file
+    in its place would leave the other name with the old contents"""
+    trainer = make_trainer("dihedral")
+    state = "train_state_run.pkl"
+    trainer.write_checkpoint(1)
+    os.link(state, "second_name.pkl")
+
+    trainer._epoch = 5
+    trainer.write_checkpoint(1)
+    assert os.path.samefile(state, "second_name.pkl")
+    assert _load("second_name.pkl")["epoch"] == 5
+    assert _temporary_files() == []
+
+
+def test_a_file_of_somebody_else_is_written_into(make_trainer, monkeypatch):
+    """What the system then says is the answer: it refuses a file the user
+    may not write to, where a new file in its place would have got past it.
+    Such a file cannot be made without being root, so the user is changed
+    instead and only the choice is seen: no new file, no temporary one"""
+    trainer = make_trainer("dihedral")
+    state = "train_state_run.pkl"
+    trainer.write_checkpoint(1)
+    before = _inode(state)
+    opened = []
+    dump = pickle.dump
+    monkeypatch.setattr(
+        pickle, "dump", lambda obj, f: (opened.append(f.name), dump(obj, f))
+    )
+    monkeypatch.setattr(os, "geteuid", lambda: os.stat(state).st_uid + 1)
+
+    trainer._epoch = 5
+    trainer.write_checkpoint(1)
+    assert opened == [state]
+    assert _inode(state) == before
+    assert _load(state)["epoch"] == 5
+    assert _temporary_files() == []
+
+
+@not_as_root
+def test_a_checkpoint_that_may_not_be_written_to_is_refused(make_trainer):
+    """A rename asks the directory only; the file is asked by writing to it"""
+    trainer = make_trainer("thermodynamic")
+    state, ffxml = "train_state_run.pkl", "chkpoint_run.xml"
+    trainer.write_checkpoint(1)
+    before = open(ffxml).read()
+    os.chmod(ffxml, 0o400)
+
+    trainer._epoch = 5
+    with pytest.raises(PermissionError):
+        trainer.write_checkpoint(1)
+    assert open(ffxml).read() == before and _mode(ffxml) == 0o400
+    # nor was the pickle, which the force field goes ahead of
+    assert _load(state)["epoch"] == 0
+    assert _temporary_files() == []
+
+
+@not_as_root
+def test_a_directory_that_takes_no_new_file_has_its_checkpoint_updated(
+    make_trainer, tmp_path
+):
+    """There is no room for a temporary file, and a plain write needs none"""
+    trainer = make_trainer("dihedral")
+    state = "train_state_run.pkl"
+    trainer.write_checkpoint(1)
+    before = _inode(state)
+
+    os.chmod(tmp_path, 0o555)
+    try:
+        trainer._epoch = 5
+        trainer.write_checkpoint(1)
+    finally:
+        os.chmod(tmp_path, 0o755)
+    assert _inode(state) == before
+    assert _load(state)["epoch"] == 5
+
+
+def test_a_write_in_place_that_fails_leaves_the_file_where_it_is(
+    make_trainer, monkeypatch
+):
+    """No temporary file is made for it, and none is cleared away after:
+    least of all the checkpoint, which is the name that was written under"""
+    trainer = make_trainer("dihedral")
+    state = "train_state_run.pkl"
+    trainer.write_checkpoint(1)
+    os.link(state, "second_name.pkl")
+    seen = []
+
+    def dump_that_dies(obj, f):
+        seen.append((f.name, _temporary_files()))
+        f.write(b"half a pickle")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(pickle, "dump", dump_that_dies)
+    with pytest.raises(OSError, match="disk full"):
+        trainer.write_checkpoint(1)
+
+    assert seen == [(state, [])]
+    # what a plain write leaves: the file, cut short, under both its names
+    assert open(state, "rb").read() == b"half a pickle"
+    assert os.path.samefile(state, "second_name.pkl")
+    assert _temporary_files() == []
+
+
+@not_as_root
+def test_a_pickle_written_in_place_is_not_opened_before_its_force_field(
+    make_trainer,
+):
+    """Opening it cuts it short. The force field goes first, as it always
+    did, so one that cannot be written leaves the pickle as it was"""
+    trainer = make_trainer("thermodynamic")
+    state, ffxml = "train_state_run.pkl", "chkpoint_run.xml"
+    trainer.write_checkpoint(1)
+    os.link(state, "second_name.pkl")
+    os.chmod(ffxml, 0o400)
+
+    trainer._epoch = 5
+    with pytest.raises(PermissionError):
+        trainer.write_checkpoint(1)
+    assert _load(state)["epoch"] == 0
+
+
+def test_a_force_field_written_in_place_ahead_of_its_pickle_is_told(
+    make_trainer, monkeypatch
+):
+    """Nothing protects a file that is written in place: when the pickle
+    then fails, the two are of different checkpoints, and the restart says so"""
+    trainer = _move_the_charges(make_trainer("thermodynamic"))
+    trainer.fit(steps=1)
+    os.link("chkpoint_run.xml", "second_name.xml")
+
+    def dump_that_dies(obj, f):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pickle, "dump", dump_that_dies)
+        with pytest.raises(OSError, match="disk full"):
+            trainer.fit(steps=1)
+    assert _load("train_state_run.pkl")["epochs"] == [0]
+    assert _digest("chkpoint_run.xml") == _digest("xmlfiles/epoch_run-2.xml")
+
+    with pytest.raises(ValueError, match="xmlfiles/epoch_run-1.xml holds"):
+        _restore("train_state_run.pkl")
+
+
+@not_as_root
+def test_a_force_field_that_cannot_be_read_back_is_recorded_without_digest(
+    make_trainer,
+):
+    """Written in place into a file that may only be written to, which a
+    plain write does without a word. The restart has nothing to check then"""
+    trainer = make_trainer("thermodynamic")
+    state, ffxml = "train_state_run.pkl", "chkpoint_run.xml"
+    trainer.write_checkpoint(1)
+    assert _load(state)["initial_ffxml_sha256"] is not None
+    os.link(ffxml, "second_name.xml")
+    os.chmod(ffxml, 0o200)
+
+    trainer._epoch = 5
+    trainer.write_checkpoint(1)
+    saved = _load(state)
+    assert saved["epoch"] == 5 and saved["initial_ffxml_sha256"] is None
+    os.chmod(ffxml, 0o600)
+    assert _restore(state)._epoch == 5
 
 
 def test_a_file_that_cannot_be_read_does_not_hide_the_advice(make_trainer):

@@ -40,48 +40,61 @@ DEFAULT_PARAM_FLOORS = {
 }
 
 
-def _create_empty(temp: str, like: str) -> None:
+def _replaceable(path: str) -> bool:
     """
-    Create ``temp`` as a new, empty file with the permissions of ``like``.
+    Whether a new file may take the place of ``path`` without that showing:
+    the plain case, in which writing a temporary file and renaming it gives
+    what writing into ``path`` gives.
 
-    Whatever has the name already is removed and the file created anew, so
-    that nothing is written through a link somebody left there, into the
-    file it points at. It takes the mode of ``like``, the file it is to
-    replace, when that exists and before anything is written to it: a
-    checkpoint keeps the permissions it has, and one that may not be written
-    to is not replaced, as a write into it would fail as well. A mode that
-    agrees already is not set again, for the file systems that refuse to.
+    That is when the directory allows creating a file and nothing has the
+    name yet, or what has it is a regular file of the user's own, without a
+    second name, that may be written to. A symbolic link, a file with a hard
+    link, somebody else's file, one that may not be written to and any file
+    in a directory that does not allow creating one are not: a new file in
+    their place would cut the link, change the owner or succeed where the
+    write is refused.
     """
-    with contextlib.suppress(FileNotFoundError):
-        os.remove(temp)
-    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+    if not os.access(os.path.dirname(path) or ".", os.W_OK | os.X_OK):
+        return False
     try:
-        with contextlib.suppress(FileNotFoundError):
-            mode = stat.S_IMODE(os.stat(like).st_mode)
-            if mode != stat.S_IMODE(os.fstat(fd).st_mode):
-                os.fchmod(fd, mode)
-    finally:
-        os.close(fd)
+        found = os.lstat(path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return (
+        stat.S_ISREG(found.st_mode)
+        and found.st_nlink == 1
+        and found.st_uid == os.geteuid()
+        and os.access(path, os.W_OK)
+    )
 
 
 @contextlib.contextmanager
 def _replacing(*paths: str):
     """
-    Temporary names to write the files ``paths`` of a checkpoint under.
+    The names to write the files ``paths`` of a checkpoint under.
 
-    The temporary files take the place of ``paths`` only after the block has
-    written all of them, and a block that is left by an exception, a
-    KeyboardInterrupt included, leaves ``paths`` as they were and no
-    temporary file behind. So whatever fails while a trainer writes its
-    checkpoint, its previous one is still whole.
+    For a path that can be replaced (see :func:`_replaceable`) it is a
+    temporary file next to it. The temporary files take the place of their
+    paths only after the block has written all of them, and a block that is
+    left by an exception, a KeyboardInterrupt included, leaves those paths
+    as they were and no temporary file behind. So whatever fails while a
+    trainer writes its checkpoint, the previous one is still whole, where
+    its files can be replaced.
 
-    A path that is a symbolic link stands for the file it points at, as it
-    does for a plain write: that file is replaced and the link stays. The
-    temporary file sits next to the file it replaces, which is what lets the
-    rename be atomic, and is created by :func:`_create_empty`. What takes
-    the place of a file is a new file with its permissions: its owner is
-    whoever runs the trainer, and a hard link to the old one keeps the old
-    one. The directory has to allow creating a file.
+    Any other path is handed back as it is and written in place, as a plain
+    write does: a symbolic link is written through, a hard link keeps its
+    file, and what the system refuses is refused. Nothing protects such a
+    file, and a write that fails can leave it truncated.
+
+    A temporary file is created anew, never written through a link somebody
+    left under its name, and for its owner alone while it is written when it
+    replaces a file. It takes the mode of that file just before the renames,
+    so a checkpoint keeps its permission bits. It is a new file all the
+    same: its group is the one a new file gets there, the access control
+    lists and extended attributes of the old file are not carried over, and
+    the directory holds both files until the rename.
 
     The renames follow one another, in the order of ``paths``, and cannot be
     taken back: a run that dies between two of them, or a rename that fails,
@@ -92,20 +105,35 @@ def _replacing(*paths: str):
     Every block stands for itself: the files of two trainers, such as a
     SumTrainer and its sub-trainers, are not renamed together.
     """
-    targets = [os.path.realpath(path) for path in paths]
-    temps = [f"{target}.tmp" for target in targets]
+    names = []
+    temps = []  # (temporary file, the path it replaces)
     try:
-        for temp, target in zip(temps, targets):
-            _create_empty(temp, target)
-        yield temps
-        for temp in temps:
-            # on disk before it replaces the only good copy
+        for path in paths:
+            if not _replaceable(path):
+                names.append(path)
+                continue
+            temp = f"{path}.tmp"
+            temps.append((temp, path))
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(temp)
+            mode = 0o600 if os.path.lexists(path) else 0o666
+            os.close(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode))
+            names.append(temp)
+        yield names
+        for temp, path in temps:
             with open(temp, "rb") as f:
+                with contextlib.suppress(FileNotFoundError):
+                    mode = stat.S_IMODE(os.stat(path).st_mode)
+                    # not set again when it agrees, for the file systems
+                    # that refuse to
+                    if mode != stat.S_IMODE(os.fstat(f.fileno()).st_mode):
+                        os.fchmod(f.fileno(), mode)
+                # on disk before it replaces the only good copy
                 os.fsync(f.fileno())
-        for temp, target in zip(temps, targets):
-            os.replace(temp, target)
+        for temp, path in temps:
+            os.replace(temp, path)
     finally:
-        for temp in temps:
+        for temp, _ in temps:
             # must not hide what went wrong; the next write removes what
             # is left under this name before it starts
             with contextlib.suppress(OSError):
@@ -1149,8 +1177,9 @@ class SumTrainer(BaseTrainer):
 
         The pickle and the force field of this trainer are written first and
         renamed only when both are complete, so a write that fails leaves
-        its previous ones. Each sub-trainer then writes its own checkpoint in
-        the same way, one after the other: the three are not replaced
+        its previous ones, where they can be replaced (see
+        :func:`_replacing`). Each sub-trainer then writes its own checkpoint
+        in the same way, one after the other: the three are not replaced
         together, and a failure in between leaves them from different
         checkpoints. The plot of this trainer comes last, so that it cannot
         cost any of the three.
@@ -1161,13 +1190,12 @@ class SumTrainer(BaseTrainer):
             Frequency (in epochs) to write checkpoints.
         """
         if self._epoch % checkpoint_frequency == 0:
-            with (
-                _replacing(
-                    f"train_state_{self.label}.pkl", f"chkpoint_{self.label}.xml"
-                ) as (pkl_tmp, xml_tmp),
-                open(pkl_tmp, "wb") as f,
-            ):
-                self.ff.renderXML(xml_tmp)
+            with _replacing(
+                f"train_state_{self.label}.pkl", f"chkpoint_{self.label}.xml"
+            ) as (pkl_out, xml_out):
+                # the force field before the pickle is opened, as a plain
+                # write goes: that is what a file that cannot be replaced gets
+                self.ff.renderXML(xml_out)
                 dump_dict = {
                     "ffparams": self.ffparams,
                     "opt_state": self.opt_state,
@@ -1186,7 +1214,8 @@ class SumTrainer(BaseTrainer):
                     **self._best_checkpoint_fields(),
                     **provenance_fields(),
                 }
-                pickle.dump(dump_dict, f)
+                with open(pkl_out, "wb") as f:
+                    pickle.dump(dump_dict, f)
 
             self.trainer1.write_checkpoint(checkpoint_frequency)
             self.trainer2.write_checkpoint(checkpoint_frequency)

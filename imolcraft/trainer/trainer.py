@@ -336,8 +336,8 @@ class DistanceTrainer(_ScanTrainerMixin, BaseTrainer):
         """
         if self._epoch % checkpoint_frequency == 0:
             with (
-                _replacing(f"train_state_{self.label}.pkl") as (pkl_tmp,),
-                open(pkl_tmp, "wb") as f,
+                _replacing(f"train_state_{self.label}.pkl") as (pkl_out,),
+                open(pkl_out, "wb") as f,
             ):
                 dump_dict = {
                     "ffparams": self.ffparams,
@@ -515,8 +515,8 @@ class DihedralTrainer(_ScanTrainerMixin, BaseTrainer):
         """
         if self._epoch % checkpoint_frequency == 0:
             with (
-                _replacing(f"train_state_{self.label}.pkl") as (pkl_tmp,),
-                open(pkl_tmp, "wb") as f,
+                _replacing(f"train_state_{self.label}.pkl") as (pkl_out,),
+                open(pkl_out, "wb") as f,
             ):
                 pickle.dump(
                     {
@@ -634,7 +634,9 @@ def _refuse_another_ffxml(trainer_checkpoint: str, dump_dict: dict) -> None:
     since reads the same and is refused the same: which force field to go on
     with is then for the caller to say, with ``initial_ffxml``.
 
-    A checkpoint written before the digest was recorded is not checked.
+    A checkpoint without a digest is not checked: one written before it was
+    recorded, or one whose force field could not be read back when it was
+    written.
     """
     recorded = dump_dict.get("initial_ffxml_sha256")
     ffxml = dump_dict["initial_ffxml"]
@@ -1338,9 +1340,12 @@ class ThermodynamicTrainer(BaseTrainer):
 
         The pickle and the force field are written first and renamed only
         when both are complete, so a write that fails leaves the previous
-        checkpoint. The plots are drawn after that. The two renames cannot
-        happen at once; the digest the pickle records of its force field is
-        what lets :meth:`from_checkpoint` tell files of two checkpoints.
+        checkpoint, where its files can be replaced (see
+        :func:`~imolcraft.trainer.base._replacing`; a file that cannot is
+        written in place and has no such protection). The plots are drawn
+        after that. The two renames cannot happen at once; the digest the
+        pickle records of its force field is what lets
+        :meth:`from_checkpoint` tell files of two checkpoints.
 
         Parameters
         ----------
@@ -1351,13 +1356,18 @@ class ThermodynamicTrainer(BaseTrainer):
             # the pickle first: should the run die between the two renames,
             # the newer state is the one that is kept, and its force field is
             # still among the files of the epochs
-            with (
-                _replacing(
-                    f"train_state_{self.label}.pkl", f"chkpoint_{self.label}.xml"
-                ) as (pkl_tmp, xml_tmp),
-                open(pkl_tmp, "wb") as f,
-            ):
-                self.ff.renderXML(xml_tmp)
+            with _replacing(
+                f"train_state_{self.label}.pkl", f"chkpoint_{self.label}.xml"
+            ) as (pkl_out, xml_out):
+                # the force field before the pickle is opened, as a plain
+                # write goes: that is what a file that cannot be replaced gets
+                self.ff.renderXML(xml_out)
+                try:
+                    ffxml_sha256 = _sha256(xml_out)
+                except OSError:
+                    # written in place into a file that may not be read;
+                    # the restart checks nothing without a digest
+                    ffxml_sha256 = None
                 dump_dict = {
                     # the recipe of every MD, defaults filled in, so a restart
                     # samples exactly what this run sampled
@@ -1365,7 +1375,7 @@ class ThermodynamicTrainer(BaseTrainer):
                     "restart_args": self._restart_args,
                     "initial_ffxml": f"chkpoint_{self.label}.xml",
                     # tells from_checkpoint a force field of another checkpoint
-                    "initial_ffxml_sha256": _sha256(xml_tmp),
+                    "initial_ffxml_sha256": ffxml_sha256,
                     "resample_counter": self.resample_counter,
                     "loss_fn": _picklable(self.loss_fn),
                     "ffparams": self.ffparams,
@@ -1397,7 +1407,8 @@ class ThermodynamicTrainer(BaseTrainer):
                     **self._best_checkpoint_fields(),
                     **provenance_fields(),
                 }
-                pickle.dump(dump_dict, f)
+                with open(pkl_out, "wb") as f:
+                    pickle.dump(dump_dict, f)
 
             # plotter
             for i in range(len(self.target_gt)):
