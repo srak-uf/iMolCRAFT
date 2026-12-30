@@ -3,6 +3,7 @@ import os
 import numpy as np
 from ase import Atoms
 from ase.io import write
+from ase.units import Hartree
 import pytest
 
 
@@ -177,3 +178,52 @@ class TestCrafter_function():
         }
         self.crafter.get_partial_charges(software="psi4")
         self.crafter.get_ffxml()
+
+
+#: Two steps of a Gaussian optimization of water, reduced to what ASE reads.
+G16_OPT_LOG = """
+ Input orientation:
+ ---------------------------------------------------------------------
+ Center     Atomic      Atomic             Coordinates (Angstroms)
+ Number     Number       Type             X           Y           Z
+ ---------------------------------------------------------------------
+      1          8           0        0.000000    0.000000    0.000000
+      2          1           0        1.100000    0.000000    0.000000
+      3          1           0        0.000000    1.100000    0.000000
+ ---------------------------------------------------------------------
+ SCF Done:  E(RHF) =  -74.9000000000     A.U. after    9 cycles
+ Input orientation:
+ ---------------------------------------------------------------------
+ Center     Atomic      Atomic             Coordinates (Angstroms)
+ Number     Number       Type             X           Y           Z
+ ---------------------------------------------------------------------
+      1          8           0        0.010000    0.010000    0.000000
+      2          1           0        0.980000    0.000000    0.000000
+      3          1           0        0.000000    0.980000    0.000000
+ ---------------------------------------------------------------------
+ SCF Done:  E(RHF) =  -74.9600000000     A.U. after    9 cycles
+"""
+
+
+def test_g16_optstructure_is_the_optimized_geometry(tmp_path, monkeypatch):
+    """Gaussian is replaced by a script that prints the log above"""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "opt.log").write_text(G16_OPT_LOG)
+    g16 = tmp_path / "g16"
+    g16.write_text(
+        f'#!/bin/sh\necho run >> "{tmp_path}/runs"\ncat "{tmp_path}/opt.log"\n'
+    )
+    g16.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+
+    water = Atoms("OH2", positions=[[0, 0, 0], [1.1, 0, 0], [0, 1.1, 0]])
+    crafter = Crafter()
+    crafter.append_fromAtomsList([water], "W")
+    crafter.mol_info["W"]["netcharge"] = 0
+    crafter.get_optstructure(software="g16")
+
+    stable = crafter.mol_info["W"]["aseatoms_stable"]
+    assert stable.positions[1] == pytest.approx([0.98, 0.0, 0.0])
+    assert stable.get_potential_energy() == pytest.approx(-74.96 * Hartree)
+    # reading the energy of the moved atoms must not start Gaussian again
+    assert (tmp_path / "runs").read_text().splitlines() == ["run"]
