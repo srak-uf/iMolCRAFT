@@ -128,9 +128,12 @@ class GAFFilTemplateGenerator(GAFFTemplateGenerator):
         if len(molecule.atoms) == 1:
             return f"{mol2file}"
 
+        # antechamber takes the name of the type set; for anything it does not
+        # know, a bare "2" included, it falls back to GAFF1 types silently
+        atom_type = "gaff2" if self._gaff_major_version == "2" else "gaff"
         cmd = (
             f"antechamber -i {mol2file} -fi mol2 -o {mol2file}.gaff "
-            f"-fo mol2 -at {self._gaff_major_version} -c dc -dr no"
+            f"-fo mol2 -at {atom_type} -c dc -dr no"
         )
         _ = subprocess.getoutput(cmd)
 
