@@ -50,7 +50,7 @@ def _squared_error(e_ff, e_qm, zeropoint):
         Per-point squared error.
     """
     if zeropoint == "auto":
-        delta_e = (e_ff - e_qm) / len(e_qm)
+        delta_e = jnp.mean(e_ff - e_qm)
         return jnp.square(e_ff - e_qm - delta_e)
     if zeropoint == "qmmin":
         qm_argmin = jnp.argmin(e_qm)
@@ -84,7 +84,7 @@ def mse_energy(
     zeropoint : str
         Optional zero-point energy correction.
         Options are "auto", "qmmin", and None.
-        If "auto", the zero-point energy is determined automatically.
+        If "auto", the mean deviation between the two curves is removed.
         If "qmmin", the zero-point energy is set to the minimum QM energy.
         if None, the zero-point energy is not corrected.
         Default is "auto".
