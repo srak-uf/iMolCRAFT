@@ -192,13 +192,15 @@ def test_broadcast_lr_clip_rejects_mismatched_lengths(lr, clip, opt_fftypes):
         _broadcast_lr_clip(lr, clip, opt_fftypes)
 
 
-def test_nan_recovery_gradients_is_small_and_deterministic():
+def test_nan_recovery_gradients_are_small_and_drawn_per_epoch():
     params = {"NonbondedForce": {"charge": jnp.array([0.5, -0.5, 1.0])}}
-    a = _nan_recovery_gradients(params)
-    b = _nan_recovery_gradients(params)
-    assert jnp.array_equal(a["NonbondedForce"]["charge"], b["NonbondedForce"]["charge"])
-    delta = a["NonbondedForce"]["charge"] - params["NonbondedForce"]["charge"]
-    assert float(jnp.max(jnp.abs(delta))) < 0.01
+    first, again, later = (
+        _nan_recovery_gradients(params, epoch)["NonbondedForce"]["charge"]
+        for epoch in (3, 3, 4)
+    )
+    assert float(jnp.max(jnp.abs(first))) < 0.01
+    assert jnp.array_equal(first, again)
+    assert not jnp.allclose(first, later)
 
 
 # -------------------------------------------------------------- trainer.py
@@ -1263,7 +1265,7 @@ def test_each_trainer_retries_its_own_loss_before_giving_up(sum_trainer_env,
     monkeypatch.setattr(BaseTrainer, "_retry_invalid_loss", retry)
     monkeypatch.setattr(
         base, "_nan_recovery_gradients",
-        lambda ffparams: events.append(("perturb",)) or ffparams,
+        lambda ffparams, epoch: events.append(("perturb",)) or ffparams,
     )
 
     # the retry fails: the perturbation follows it, once
@@ -1707,7 +1709,7 @@ def test_a_finite_loss_with_bad_gradients_still_perturbs(bad, sum_trainer_env,
     real = base._nan_recovery_gradients
     monkeypatch.setattr(
         base, "_nan_recovery_gradients",
-        lambda ffparams: (calls.append(1), real(ffparams))[1],
+        lambda *args: (calls.append(1), real(*args))[1],
     )
     trainer.training_step()
 
@@ -1771,9 +1773,25 @@ def _count_recovery_calls(monkeypatch):
     real = base._nan_recovery_gradients
     monkeypatch.setattr(
         base, "_nan_recovery_gradients",
-        lambda ffparams: (calls.append(1), real(ffparams))[1],
+        lambda *args: (calls.append(1), real(*args))[1],
     )
     return calls
+
+
+def test_repeated_nan_losses_do_not_push_the_parameters_away(sum_trainer_env):
+    """A row of NaN epochs wanders around the start instead of leaving it"""
+    lr, steps = 1e-4, 100
+    trainer = sum_trainer_env("nan", opt_fftypes=["NonbondedForce/sigma"], lr=lr)
+    trainer.setup()
+    before = trainer.ffparams["NonbondedForce"]["sigma"]
+    grads = trainer.ffparams
+    trainer.get_loss_gradients = lambda: (jnp.float32(jnp.nan), grads)
+    for trainer._epoch in range(steps):
+        trainer.training_step()
+
+    shift = jnp.abs(trainer.ffparams["NonbondedForce"]["sigma"] - before)
+    # the same gradients every time would add up to steps * lr
+    assert 0 < float(jnp.max(shift)) < 0.5 * steps * lr
 
 
 @pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
@@ -1818,7 +1836,7 @@ def test_a_nan_loss_perturbs_even_with_finite_optimized_gradients(monkeypatch):
 
     calls = _count_recovery_calls(monkeypatch)
     grads = {"A": {"x": jnp.array([1.0]), "y": jnp.array([jnp.nan])}}
-    _guard_gradients(jnp.float32(jnp.nan), grads, grads, ["A/x"])
+    _guard_gradients(jnp.float32(jnp.nan), grads, grads, ["A/x"], 0)
 
     assert len(calls) == 1
 
@@ -1932,7 +1950,7 @@ def test_guard_zeroes_only_the_bad_entries_of_unoptimized_leaves(capsys):
         },
         "C": {"fine": jnp.array([4.0, 5.0])},
     }
-    out = _guard_gradients(jnp.float32(1.0), grads, grads, ["A/B/opt"])
+    out = _guard_gradients(jnp.float32(1.0), grads, grads, ["A/B/opt"], 0)
 
     assert out["A"]["B"]["opt"] is optimized
     assert out["A"]["n"] is integers
@@ -1950,7 +1968,7 @@ def test_guard_treats_every_leaf_below_a_subtree_entry_as_optimized(monkeypatch)
 
     calls = _count_recovery_calls(monkeypatch)
     grads = {"A": {"B": {"x": jnp.array([jnp.nan]), "y": jnp.array([1.0])}}}
-    _guard_gradients(jnp.float32(1.0), grads, grads, ["A/B"])
+    _guard_gradients(jnp.float32(1.0), grads, grads, ["A/B"], 0)
 
     assert len(calls) == 1
 
@@ -1959,7 +1977,7 @@ def test_guard_hands_finite_gradients_back_untouched(capsys):
     from imolcraft.trainer.base import _guard_gradients
 
     grads = {"A": {"x": jnp.array([1.0]), "n": jnp.array([1], dtype=jnp.int32)}}
-    assert _guard_gradients(jnp.float32(1.0), grads, grads, ["A/x"]) is grads
+    assert _guard_gradients(jnp.float32(1.0), grads, grads, ["A/x"], 0) is grads
     assert "Warning" not in capsys.readouterr().out
 
 
@@ -2437,7 +2455,7 @@ def test_the_outermost_opt_fftypes_decide_on_nested_nan_gradients(
     inner.opt_fftypes = ["NonbondedForce/sigma"]
     perturbed = []
     monkeypatch.setattr(
-        base, "_nan_recovery_gradients", lambda p: perturbed.append(1) or p
+        base, "_nan_recovery_gradients", lambda p, epoch: perturbed.append(1) or p
     )
 
     def nan_in(name):
