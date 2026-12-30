@@ -31,6 +31,10 @@ fixes and backwards-compatible additions moves the patch number.
   An edited `chkpoint_{label}.xml` is refused the same way; `initial_ffxml`
   says which force field to go on with and is not checked. Checkpoints
   without the key are read as before.
+  A file that is replaced keeps its permissions, and a checkpoint that is a
+  symbolic link is written where the link points. Since the new file takes
+  the place of the old one, the directory now has to allow creating a file,
+  and a hard link to the old file keeps the old file.
   A `SumTrainer` and its sub-trainers write their checkpoints one trainer
   after another, as before, so a failure in between leaves the three from
   different checkpoints; a restart takes the parameters and the optimizer
