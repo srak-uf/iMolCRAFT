@@ -183,6 +183,38 @@ class TestCrafter_function():
 
 
 #: Two steps of a Gaussian optimization of water, reduced to what ASE reads.
+def test_get_dihedral_qm_passes_reuse_on_to_the_scan(tmp_path, monkeypatch):
+    from imolcraft.calculator import DihedralCalculator
+
+    calls = []
+    monkeypatch.setattr(
+        DihedralCalculator, "do_qmscan", lambda self, **kwargs: calls.append(kwargs)
+    )
+    ethane = Atoms(
+        "CH3CH3",
+        positions=[
+            [-2.79452060, 1.06849313, 0.0],
+            [-2.43786617, 0.05968313, 0.0],
+            [-2.43784776, 1.57289132, -0.87365150],
+            [-3.86452060, 1.06850632, 0.0],
+            [-2.28117838, 1.79444941, 1.25740497],
+            [-2.63623472, 2.80382250, 1.25642745],
+            [-2.63944749, 1.29118098, 2.13105486],
+            [-1.21118019, 1.79274272, 1.25838372],
+        ],
+    )
+    crafter = Crafter()
+    crafter.append_fromAtomsList([ethane], "E")
+    crafter.mol_info["E"]["netcharge"] = 0
+
+    crafter.get_dihedral_qm()
+    crafter.get_dihedral_qm(reuse=False)
+    assert calls == [
+        {"do_calc": True, "reuse": True},
+        {"do_calc": True, "reuse": False},
+    ]
+
+
 G16_OPT_LOG = """
  Input orientation:
  ---------------------------------------------------------------------

@@ -12,7 +12,9 @@ found, which answers whether an environment is complete before a long run
 finds out.
 """
 import argparse
+import hashlib
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -44,9 +46,10 @@ GMX_BIN_ENV = "IMOLCRAFT_GMX_BIN"
 #: Lines of a failed program's output quoted in the error.
 _OUTPUT_TAIL = 20
 
-#: What the last line of a Gaussian log says when the job ran to its end, and
-#: how much of the end of the log is read to find it.
-_G16_NORMAL_END = "Normal termination of Gaussian"
+#: The last line of the log of a Gaussian job that ran to its end, whole, so
+#: that a log cut off inside it does not pass, and how much of the end of the
+#: log is read to find it.
+_G16_NORMAL_END = re.compile(r"\s*Normal termination of Gaussian \d+ at .+\.")
 _G16_TAIL_BYTES = 1024
 
 
@@ -151,22 +154,38 @@ def _g16_finished(logfile):
             lines = f.read().decode(errors="replace").strip().splitlines()
     except OSError:
         return False
-    return bool(lines) and _G16_NORMAL_END in lines[-1]
+    return bool(lines) and _G16_NORMAL_END.fullmatch(lines[-1]) is not None
+
+
+def _g16_record(text, logfile):
+    """What ties a log to its input: the digest of the log, then the input."""
+    with open(logfile, "rb") as f:
+        digest = hashlib.file_digest(f, "sha256").hexdigest()
+    return f"{digest}\n{text}"
 
 
 def run_g16(comfile, logfile, reuse=True):
     """
     Run Gaussian on ``comfile`` into ``logfile``, unless that was done before.
 
-    A job that ends normally leaves the input it ran next to its log, as
-    ``<logfile>.input``. When the same input is asked for again the log
-    already holds its result and Gaussian is not started, which is what lets
-    a script killed half way through its scans be started again as it is.
+    A job that ends normally leaves a record next to its log, as
+    ``<logfile>.record``: the digest of the log and the input it ran. When the
+    same input is asked for again and the log is still the one that run
+    wrote, the log already holds the result and Gaussian is not started. That
+    is what lets a script killed half way through its scans be started again
+    as it is.
 
-    The record is what ties a log to an input. A log alone could have come
-    from any input, so an input that differs in a single character, a log
-    that did not end normally and a log without a record (Gaussian run by
-    hand, or by an earlier version) are all run again.
+    The record is what ties a log to an input, since a log alone could have
+    come from any. Gaussian is therefore run again for an input that differs
+    in a single character, for a log that did not end normally, for a log
+    that was replaced or edited since, and for a log without a record
+    (Gaussian run by hand, or by an earlier version).
+
+    Two things the record cannot see. An input that reads another file, a
+    checkpoint through ``guess=read`` for instance, gives a result the input
+    alone does not determine: pass ``reuse=False`` for such a job. And two
+    processes running the same input and log names at once overwrite each
+    other, as they always did.
 
     Parameters
     ----------
@@ -175,14 +194,14 @@ def run_g16(comfile, logfile, reuse=True):
     logfile : str
         Log file Gaussian writes.
     reuse : bool, optional
-        False runs Gaussian whatever is on disk. Default True.
+        False starts Gaussian whatever is on disk. Default True.
 
     Raises
     ------
     FileNotFoundError, RuntimeError
         As :func:`run_shell`. A failed run leaves no record behind.
     """
-    record = f"{logfile}.input"
+    record = f"{logfile}.record"
     with open(comfile) as f:
         text = f.read()
     try:
@@ -191,7 +210,12 @@ def run_g16(comfile, logfile, reuse=True):
     except OSError:
         recorded = None
 
-    if reuse and recorded == text and _g16_finished(logfile):
+    if (
+        reuse
+        and recorded is not None
+        and _g16_finished(logfile)
+        and recorded == _g16_record(text, logfile)
+    ):
         print(f"Reusing {logfile}: Gaussian already ran this input")
         return
 
@@ -200,9 +224,13 @@ def run_g16(comfile, logfile, reuse=True):
         os.remove(record)
     cmd = f"g16 < {comfile}  > {logfile}"
     print(cmd)
-    run_shell(cmd)
-    with open(record, "w") as f:
-        f.write(text)
+    output = run_shell(cmd)
+    if output:
+        print(output, end="")
+    # an exit code of zero is not taken on trust: the log has to say so too
+    if _g16_finished(logfile):
+        with open(record, "w") as f:
+            f.write(_g16_record(text, logfile))
 
 
 def main(argv=None):

@@ -1,4 +1,5 @@
 import copy
+import io
 import os
 import tempfile
 
@@ -298,13 +299,16 @@ class DihedralCalculator:
         )
 
 
-def _fix_g16_version_line(g16logfile):
+def _g16_log_for_cclib(g16logfile):
     """
-    Join the date of the Gaussian version banner to the revision.
+    The text of a Gaussian log, with the date of its version banner joined to
+    the revision.
 
     cclib expects five whitespace separated fields there, so
     "Gaussian 16: Apple_M1-G16RevC.02 7-Dec-2021" has to become
-    "Gaussian 16: Apple_M1-G16RevC.02_7-Dec-2021". The file is rewritten.
+    "Gaussian 16: Apple_M1-G16RevC.02_7-Dec-2021". The file itself is left as
+    Gaussian wrote it: it is the record of the run, and
+    :func:`imolcraft.external.run_g16` reuses it only as long as it is.
     """
     with open(g16logfile) as f:
         lines = f.readlines()
@@ -320,8 +324,7 @@ def _fix_g16_version_line(g16logfile):
             lines[i + 1] = " ".join(parts) + "\n"
             break
 
-    with open(g16logfile, mode="w") as f:
-        f.writelines(lines)
+    return "".join(lines)
 
 
 def load_g16scan(g16logfile):
@@ -347,9 +350,7 @@ def load_g16scan(g16logfile):
     import cclib
 
     try:
-        _fix_g16_version_line(g16logfile)
-
-        dihed_cclib = cclib.io.ccread(g16logfile)
+        dihed_cclib = cclib.io.ccread(io.StringIO(_g16_log_for_cclib(g16logfile)))
         energy = dihed_cclib.scanenergies
         angle = dihed_cclib.scanparm[0]
 
