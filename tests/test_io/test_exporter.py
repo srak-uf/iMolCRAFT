@@ -389,6 +389,48 @@ def test_write_lammps_refuses_pair_specific_exception(
         write_lammps(topology, system, positions, tmp_path / "refused")
 
 
+@pytest.mark.parametrize(
+    "edit, message",
+    [
+        (
+            lambda qq, sigma, eps: (-qq, sigma, eps),
+            r"Coulomb interaction of the 1-4 pair of atoms 0 and 3 is scaled by "
+            r"-0\.8333\d*; special_bonds takes factors from 0 to 1",
+        ),
+        (
+            lambda qq, sigma, eps: (1.25 * qq, sigma, eps),
+            r"Coulomb interaction of the 1-4 pair of atoms 0 and 3 is scaled by "
+            r"1\.0416\d*; special_bonds takes factors from 0 to 1",
+        ),
+        (
+            lambda qq, sigma, eps: (qq, sigma, 2.5 * eps),
+            r"Lennard-Jones interaction of the 1-4 pair of atoms 0 and 3 is "
+            r"scaled by 1\.25; special_bonds takes factors from 0 to 1",
+        ),
+    ],
+    ids=["negative-coulomb", "coulomb-above-one", "lj-above-one"],
+)
+def test_write_lammps_refuses_scaling_outside_special_bonds(edit, message, tmp_path):
+    """A scaling all pairs share is refused when special_bonds cannot take it"""
+    topology, system, positions = _build_nonbonded()
+    for pair in ((0, 3), (4, 7)):
+        _edit_exception(system, pair, edit)
+    with pytest.raises(NotImplementedError, match=message):
+        write_lammps(topology, system, positions, tmp_path / "refused")
+
+
+def test_write_lammps_accepts_full_1_4_exceptions(tmp_path):
+    """Exceptions scaled back to the full interaction have a factor of 1"""
+    topology, system, positions = _build_nonbonded()
+    for pair in ((0, 3), (4, 7)):
+        # 1.2 / 1.2 and 2 * 0.5 as floating-point arithmetic leaves them
+        _edit_exception(
+            system, pair, lambda qq, sigma, eps: (1.2 * qq, sigma, 2.0 * eps)
+        )
+    path = write_lammps(topology, system, positions, tmp_path / "full")
+    assert _count(path, "atoms") == 8
+
+
 def test_write_lammps_refuses_missing_exception(tmp_path):
     """A 1-4 pair without an exception interacts in full; the other is scaled"""
     topology, system, positions = _build_nonbonded(without=[(4, 7)])

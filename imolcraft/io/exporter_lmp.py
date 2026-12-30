@@ -281,8 +281,8 @@ def _check_exceptions(nonbonded, bonded):
     Refuse exceptions that one ``special_bonds`` setting cannot reproduce.
 
     ``special_bonds`` scales the Coulomb and the LJ interaction of all 1-2
-    pairs by one factor each, likewise of all 1-3 and of all 1-4 pairs, with
-    the LJ parameters of a pair mixed from those of its atoms
+    pairs by one factor from 0 to 1 each, likewise of all 1-3 and of all 1-4
+    pairs, with the LJ parameters of a pair mixed from those of its atoms
     (Lorentz-Berthelot). A pair counts by its shortest path along the bonds,
     e.g. as 1-3 when a ring also makes it 1-4. OpenMM stores the scaled
     interaction of each such pair as an exception and computes a pair without
@@ -347,6 +347,14 @@ def _check_exceptions(nonbonded, bonded):
                 continue
             # 0.0 rather than the -0.0 an exclusion of unlike charges gives
             factor = value / unscaled if value else 0.0
+            # LAMMPS takes no other weights (a factor of 1 may come out a
+            # round-off above it); NaN fails the comparison as well
+            if not 0.0 <= factor <= 1.0 + _RTOL:
+                raise NotImplementedError(
+                    f"The {interaction} interaction of the 1-{n_bonds + 1} pair "
+                    f"of atoms {p1} and {p2} is scaled by {factor:.12g}; "
+                    "special_bonds takes factors from 0 to 1 only."
+                )
             first = factors.setdefault((n_bonds, interaction), (factor, p1, p2))
             if not math.isclose(factor, first[0], rel_tol=_RTOL):
                 raise NotImplementedError(
