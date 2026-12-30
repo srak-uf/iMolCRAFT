@@ -870,7 +870,8 @@ and of the last epoch of each `fit()` call, the trainer writes
 current force field). So the state a `fit()` call ends with is always saved,
 whatever the frequency.
 
-Both files are first written under a temporary name (`*.tmp`) and renamed, the
+From the second checkpoint on, both files are first written under a temporary
+name of their own (`<name>.<random>.tmp`, next to the file) and renamed, the
 pickle first, only when both are complete. Whatever goes wrong while they are
 written, the previous checkpoint is still there, whole, where its files can be
 replaced (see below). The two renames cannot happen at once, though: a run that
@@ -885,18 +886,31 @@ as `initial_ffxml`, which is never checked. A checkpoint without a digest is
 read as it always was: one written before the digest was recorded, or one
 whose force field could not be read back when it was written.
 
-A file is replaced in this way only in the plain case: nothing has its name
-yet, or it is a regular file of your own that you may write to, with no hard
-link, no access control list and the group a new file gets there, and the
-directory allows creating files. A checkpoint file that is a symbolic link,
-has a hard link, is not your own, belongs to another group than a new file
-would, carries an access control list, may not be written to, sits in a
-directory that does not allow creating files, or has no temporary file to be
-had next to it (its name would be too long, say) is written in place as
-before, so a failure during that write can still leave it truncated. A file that is
-replaced keeps its permission bits. It is a new file otherwise: other extended
-attributes of the old file are not carried over, and there has to be room for
-both files while the new one is written.
+A file is replaced in this way only in the plain case: it is an existing
+regular file of your own that you may write to, with no hard link, no access
+control list and no setuid, setgid or sticky bit, in a directory that allows
+creating files and gives a new file the same group and no access control list.
+Anything else is written in place as before, so a failure during that write
+can still leave it truncated:
+
+- the first checkpoint of a run, when there is no file yet;
+- a checkpoint file that is a symbolic link, has a hard link, is not your own,
+  carries an access control list or one of those bits, or may not be written
+  to;
+- one in a directory that does not allow creating files, or in which a new
+  file comes out in another group or with an access control list (a default
+  one set on the directory);
+- one for which no temporary file can be made (its name would be too long,
+  say).
+
+A file that is replaced keeps its permission bits. It is a new file otherwise:
+other extended attributes of the old file are not carried over, and there has
+to be room for both files while the new one is written. The temporary file has
+a name no other file has, so nothing that is already there is touched. A run
+that is killed outright while it writes (SIGKILL, a SIGTERM that nothing
+handles, such as a batch system sends at the time limit, or a power cut) can
+therefore leave its `<name>.<random>.tmp` behind: no later write removes it,
+and it is safe to delete.
 
 All of this holds for one trainer. A `SumTrainer` and its two sub-trainers
 each write a checkpoint of their own, one trainer after another, and the three

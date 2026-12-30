@@ -7,6 +7,8 @@ import hashlib
 import os
 import pickle
 import shutil
+import subprocess
+import tempfile
 import types
 import warnings
 
@@ -21,6 +23,7 @@ from imolcraft.trainer.base import (
     _epoch_after_checkpoint,
     _replaceable,
     _replacing,
+    _temporary_for,
 )
 
 not_as_root = pytest.mark.skipif(
@@ -179,10 +182,18 @@ def test_replacing_keeps_the_files_of_a_write_that_fails(tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir()) == ["state.pkl", "state.xml"]
 
 
-def test_replacing_writes_a_file_that_was_not_there(tmp_path):
+def test_replacing_writes_a_file_that_was_not_there_in_place(
+    tmp_path, monkeypatch
+):
+    """No earlier file to keep, and a plain write gives the new one its mode"""
+    def no_temporary_file(*args, **kwargs):
+        raise AssertionError("no temporary file for a file that is not there")
+
+    monkeypatch.setattr(tempfile, "mkstemp", no_temporary_file)
     path = tmp_path / "state.pkl"
-    with _replacing(str(path)) as (temp,):
-        with open(temp, "w") as f:
+    with _replacing(str(path)) as (name,):
+        assert name == str(path)
+        with open(name, "w") as f:
             f.write("first")
     assert path.read_text() == "first"
     assert [p.name for p in tmp_path.iterdir()] == ["state.pkl"]
@@ -194,26 +205,23 @@ def _write(path, text):
 
 
 def test_replacing_writes_in_place_where_no_temporary_file_is_to_be_had(tmp_path):
-    """A plain write needs none, so it must not fail for the lack of one"""
-    path = tmp_path / "state.pkl"
+    """A plain write needs none, so it must not fail for the lack of one.
+    Here the name leaves no room for what a temporary file adds to it"""
+    path = tmp_path / ("s" * 251 + ".pkl")
     path.write_text("old")
-    in_the_way = tmp_path / "state.pkl.tmp"
-    in_the_way.mkdir()
-    (in_the_way / "kept").write_text("not ours")
 
     with _replacing(str(path)) as (name,):
         assert name == str(path)
         _write(name, "new")
 
     assert path.read_text() == "new"
-    assert (in_the_way / "kept").read_text() == "not ours"
+    assert [p.name for p in tmp_path.iterdir()] == [path.name]
 
 
 def test_replacing_does_not_remove_a_file_it_wrote_in_place(tmp_path):
     """The cleanup is for temporary files; this one is the checkpoint itself"""
-    path = tmp_path / "state.pkl"
+    path = tmp_path / ("s" * 251 + ".pkl")
     path.write_text("old")
-    (tmp_path / "state.pkl.tmp").mkdir()
 
     with pytest.raises(OSError, match="disk full"):
         with _replacing(str(path)) as (name,):
@@ -221,6 +229,51 @@ def test_replacing_does_not_remove_a_file_it_wrote_in_place(tmp_path):
             raise OSError("disk full")
 
     assert path.read_text() == "half"
+
+
+def test_a_temporary_file_has_a_name_of_its_own_next_to_the_file(tmp_path):
+    path = tmp_path / "state.pkl"
+    path.write_text("old")
+    (tmp_path / "state.pkl.tmp").write_text("somebody else's")
+
+    with _replacing(str(path)) as (one,), _replacing(str(path)) as (other,):
+        assert one != other
+        for temp in (one, other):
+            assert os.path.dirname(temp) == str(tmp_path)
+            name = os.path.basename(temp)
+            assert name.startswith("state.pkl.") and name.endswith(".tmp")
+            assert name != "state.pkl.tmp"
+            # for its owner alone, and nothing in it yet
+            assert os.stat(temp).st_mode & 0o777 == 0o600
+            assert os.path.getsize(temp) == 0
+            _write(temp, "new")
+
+    assert path.read_text() == "new"
+    assert (tmp_path / "state.pkl.tmp").read_text() == "somebody else's"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["state.pkl", "state.pkl.tmp"]
+
+
+def test_a_temporary_file_that_cannot_stand_in_is_not_left_behind(
+    tmp_path, monkeypatch
+):
+    """Made, found to be of another group, and removed again"""
+    path = tmp_path / "state.pkl"
+    path.write_text("old")
+    group = os.stat(path).st_gid
+    lstat = os.lstat
+
+    def of_another_group(name, *args, **kwargs):
+        found = lstat(name, *args, **kwargs)
+        if str(name) != str(path):
+            return found
+        return os.stat_result((*found[:5], group + 1, *found[6:]))
+
+    assert _temporary_for(str(path)) is not None
+    for left in tmp_path.glob("*.tmp"):
+        left.unlink()
+    monkeypatch.setattr(os, "lstat", of_another_group)
+    assert _temporary_for(str(path)) is None
+    assert [p.name for p in tmp_path.iterdir()] == ["state.pkl"]
 
 
 def test_replacing_leaves_nothing_behind_when_it_is_interrupted(tmp_path):
@@ -260,6 +313,8 @@ def test_replacing_does_not_hide_the_failure_behind_one_of_its_cleanup(tmp_path)
 def test_replacing_renames_in_the_order_it_was_given(tmp_path, monkeypatch):
     """What goes first is what is left when the second rename does not happen"""
     one, two = tmp_path / "state.pkl", tmp_path / "state.xml"
+    one.write_text("old pkl")
+    two.write_text("old xml")
     renamed = []
     replace = os.replace
     monkeypatch.setattr(
@@ -603,9 +658,10 @@ def test_a_file_is_replaced_only_in_the_plain_case(tmp_path, monkeypatch):
     os.link("twice.pkl", "second_name.pkl")
     os.mkdir("directory.pkl")
 
-    assert _replaceable("new.pkl")
     assert _replaceable("own.pkl")
     assert _replaceable(str(tmp_path / "own.pkl"))
+    # nothing there yet: no earlier checkpoint that a new file would save
+    assert not _replaceable("new.pkl")
     assert not _replaceable("link.pkl")
     assert not _replaceable("dangling.pkl")
     assert not _replaceable("through_nothing.pkl")
@@ -613,11 +669,18 @@ def test_a_file_is_replaced_only_in_the_plain_case(tmp_path, monkeypatch):
     assert not _replaceable("directory.pkl")
     assert not _replaceable("missing/new.pkl")
 
+    # setuid, setgid, sticky: a write decides what becomes of them
+    for bit in (0o4000, 0o2000, 0o1000):
+        _write("marked.pkl", "a file with a special bit")
+        os.chmod("marked.pkl", 0o644 | bit)
+        if os.stat("marked.pkl").st_mode & bit:  # not every system sets it
+            assert not _replaceable("marked.pkl")
+        os.remove("marked.pkl")
+
     # Somebody else's file cannot be made without being root. The decision
     # compares the owner with the user, so the user is changed instead.
     monkeypatch.setattr(os, "geteuid", lambda: os.stat("own.pkl").st_uid + 1)
     assert not _replaceable("own.pkl")
-    assert _replaceable("new.pkl")
 
 
 @not_as_root
@@ -637,34 +700,108 @@ def test_a_file_the_system_would_refuse_is_not_replaced():
 
 
 @pytest.mark.parametrize("kind", ["dihedral", "thermodynamic"])
-def test_a_link_left_at_the_temporary_name_is_not_written_through(
-    kind, make_trainer, monkeypatch
+@pytest.mark.parametrize("what", ["file", "link"])
+def test_what_is_there_under_the_old_temporary_name_is_left_as_it_was(
+    kind, what, make_trainer, monkeypatch
 ):
-    """The write went into the file the link pointed at, which it truncated:
-    the previous checkpoint itself, at the worst"""
+    """<name>.tmp is a name anybody may have used. It was removed, and a
+    link under it written through, as long as the temporary file had it"""
     trainer = make_trainer(kind)
     state = f"train_state_{trainer.label}.pkl"
     trainer.write_checkpoint(1)
-    with open("notes.txt", "w") as f:
-        f.write("not a checkpoint")
+    _write("notes.txt", "not a checkpoint")
+    if what == "file":
+        _write(f"{state}.tmp", "keep")
+    else:
+        os.symlink("notes.txt", f"{state}.tmp")
+
+    def as_it_was():
+        assert os.path.islink(f"{state}.tmp") == (what == "link")
+        assert open(f"{state}.tmp").read() == (
+            "keep" if what == "file" else "not a checkpoint"
+        )
+        assert _temporary_files() == [f"{state}.tmp"]
 
     def dump_that_dies(obj, f):
         f.write(b"half a pickle")
         raise OSError("disk full")
 
-    os.symlink(state, f"{state}.tmp")
     trainer._epoch = 5
     with monkeypatch.context() as patch:
         patch.setattr(pickle, "dump", dump_that_dies)
         with pytest.raises(OSError, match="disk full"):
             trainer.write_checkpoint(1)
     assert _load(state)["epoch"] == 0
+    as_it_was()
 
-    os.symlink("notes.txt", f"{state}.tmp")
     trainer.write_checkpoint(1)
     assert _load(state)["epoch"] == 5
-    assert open("notes.txt").read() == "not a checkpoint"
-    assert _temporary_files() == []
+    as_it_was()
+
+
+def test_a_force_field_linked_to_the_old_temporary_name_of_the_pickle_stays(
+    make_trainer,
+):
+    """The link was written through, into the file that then went on to be
+    the pickle: renamed away, it left the link pointing at nothing"""
+    trainer = make_trainer("thermodynamic")
+    _write("train_state_run.pkl.tmp", "old XML")
+    os.symlink("train_state_run.pkl.tmp", "chkpoint_run.xml")
+
+    for epoch in (0, 5):  # the first checkpoint, and one that replaces it
+        trainer._epoch = epoch
+        trainer.write_checkpoint(1)
+        saved = _load("train_state_run.pkl")
+        assert saved["epoch"] == epoch
+        assert os.path.islink("chkpoint_run.xml")
+        assert _digest("chkpoint_run.xml") == saved["initial_ffxml_sha256"]
+        assert _digest("train_state_run.pkl.tmp") == saved["initial_ffxml_sha256"]
+    assert _restore("train_state_run.pkl")._epoch == 5
+
+
+def test_the_first_checkpoint_is_written_in_place(make_trainer, monkeypatch):
+    """There is nothing yet that a temporary file would keep safe"""
+    trainer = make_trainer("thermodynamic")
+
+    def no_temporary_file(*args, **kwargs):
+        raise AssertionError("no temporary file for the first checkpoint")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(tempfile, "mkstemp", no_temporary_file)
+        trainer.write_checkpoint(1)
+    saved = _load("train_state_run.pkl")
+    assert saved["epoch"] == 0
+    assert _digest("chkpoint_run.xml") == saved["initial_ffxml_sha256"]
+
+    # from the second on there is, and it is used
+    before = _inode("train_state_run.pkl"), _inode("chkpoint_run.xml")
+    trainer.write_checkpoint(1)
+    after = _inode("train_state_run.pkl"), _inode("chkpoint_run.xml")
+    assert after[0] != before[0] and after[1] != before[1]
+
+
+def test_a_killed_run_leaves_a_temporary_file_that_nothing_touches(make_trainer):
+    """Its name is of that run alone, so no later write clears it away, nor
+    trips over it"""
+    trainer = make_trainer("dihedral")
+    state = "train_state_run.pkl"
+    trainer.write_checkpoint(1)
+
+    # A run killed outright is a block that is never left: nothing after the
+    # write runs, the cleanup included. The block is kept alive to the end
+    # of the test for that.
+    killed = _replacing(state)
+    (temp,) = killed.__enter__()
+    _write(temp, "half a pickle")
+    left = _temporary_files()
+    assert left == [os.path.basename(temp)]
+
+    trainer._epoch = 5
+    trainer.write_checkpoint(1)
+    assert _load(state)["epoch"] == 5
+    assert _temporary_files() == left
+    assert open(temp).read() == "half a pickle"
+    del killed
 
 
 @pytest.mark.parametrize("mode", [0o600, 0o644, 0o200])
@@ -719,13 +856,36 @@ def test_a_checkpoint_is_private_while_it_is_written(make_trainer, monkeypatch):
     assert _mode(state) == 0o640
 
 
-def test_permissions_that_agree_already_are_not_set_again(
+@pytest.mark.parametrize("mode, set_to", [(0o600, [0o600]), (0o640, [0o600, 0o640])])
+def test_the_mode_is_set_again_only_where_it_differs(
+    mode, set_to, make_trainer, monkeypatch
+):
+    """Once on the new temporary file, which the umask may have closed to
+    its owner, and once more for a file that is open to others"""
+    trainer = make_trainer("dihedral")
+    state = "train_state_run.pkl"
+    trainer.write_checkpoint(1)
+    os.chmod(state, mode)
+    asked = []
+    fchmod = os.fchmod
+    monkeypatch.setattr(
+        os, "fchmod", lambda fd, to: (asked.append(to), fchmod(fd, to))
+    )
+
+    trainer._epoch = 5
+    trainer.write_checkpoint(1)
+    assert asked == set_to
+    assert _mode(state) == mode and _load(state)["epoch"] == 5
+
+
+def test_a_file_system_that_sets_no_mode_gets_a_plain_write(
     make_trainer, monkeypatch
 ):
-    """Some file systems refuse to, and a plain write never asked them"""
+    """Some refuse to, and a plain write never asked them"""
     trainer = make_trainer("dihedral")
+    state = "train_state_run.pkl"
     trainer.write_checkpoint(1)
-    os.chmod("train_state_run.pkl", 0o600)
+    before = _inode(state)
 
     def refused(fd, mode):
         raise PermissionError("no modes here")
@@ -733,7 +893,82 @@ def test_permissions_that_agree_already_are_not_set_again(
     monkeypatch.setattr(os, "fchmod", refused)
     trainer._epoch = 5
     trainer.write_checkpoint(1)
-    assert _load("train_state_run.pkl")["epoch"] == 5
+    assert _load(state)["epoch"] == 5
+    assert _inode(state) == before
+    assert _temporary_files() == []
+
+
+@not_as_root
+@pytest.mark.parametrize("kind", ["dihedral", "thermodynamic"])
+def test_a_umask_that_closes_new_files_to_their_owner_does_no_harm(
+    kind, make_trainer
+):
+    """The temporary file is a new file, and was opened again by name"""
+    trainer = make_trainer(kind)
+    state = f"train_state_{trainer.label}.pkl"
+    trainer.write_checkpoint(1)
+    before = _inode(state)
+
+    umask = os.umask(0o400)
+    try:
+        trainer._epoch = 5
+        trainer.write_checkpoint(1)
+    finally:
+        os.umask(umask)
+    assert _load(state)["epoch"] == 5
+    assert _mode(state) == 0o644
+    # replaced, not written in place for want of a usable temporary file
+    assert _inode(state) != before
+    assert _temporary_files() == []
+
+
+@not_as_root
+@pytest.mark.parametrize("kind", ["dihedral", "thermodynamic"])
+@pytest.mark.parametrize("umask", [0o200, 0o400])
+def test_a_first_checkpoint_gets_the_mode_a_plain_write_gives_it(
+    kind, umask, make_trainer
+):
+    """Whatever the umask: the file is made by the write itself"""
+    trainer = make_trainer(kind)
+    state = f"train_state_{trainer.label}.pkl"
+    before = os.umask(umask)
+    try:
+        with open("plain.bin", "wb") as f:
+            f.write(b"what a plain write leaves")
+        trainer.write_checkpoint(1)
+    finally:
+        os.umask(before)
+
+    assert _mode(state) == _mode("plain.bin") == 0o666 & ~umask
+    os.chmod(state, 0o600)
+    assert _load(state)["epoch"] == 0
+    assert _temporary_files() == []
+
+
+@pytest.mark.parametrize("mode", [0o6755, 0o2644, 0o1644])
+def test_a_checkpoint_with_a_special_bit_ends_as_a_plain_write_leaves_it(
+    mode, make_trainer
+):
+    """setuid and setgid are cleared by a write, in some cases, and a new
+    file must not bring them back; what this system does is asked of it"""
+    trainer = make_trainer("dihedral")
+    state = "train_state_run.pkl"
+    trainer.write_checkpoint(1)
+    _write("plain.bin", "before")
+    for name in (state, "plain.bin"):
+        os.chmod(name, mode)
+    if os.stat(state).st_mode & 0o7777 != mode:
+        pytest.skip("this system does not set these bits")
+    before = _inode(state)
+    with open("plain.bin", "wb") as f:
+        f.write(b"what a plain write leaves")
+
+    trainer._epoch = 5
+    trainer.write_checkpoint(1)
+    assert os.stat(state).st_mode & 0o7777 == os.stat("plain.bin").st_mode & 0o7777
+    assert _inode(state) == before
+    assert _load(state)["epoch"] == 5
+    assert _temporary_files() == []
 
 
 def test_a_checkpoint_that_is_a_link_is_written_through_it(make_trainer):
@@ -855,9 +1090,6 @@ def test_a_checkpoint_of_another_group_stays_in_that_group(make_trainer):
 def test_a_checkpoint_with_an_access_control_list_keeps_it(make_trainer):
     """A new file has none, and the mode it is given is the mask of the
     list where the group stands: the group got what one user had been given"""
-    import shutil
-    import subprocess
-
     trainer = make_trainer("dihedral")
     state = "train_state_run.pkl"
     trainer.write_checkpoint(1)
@@ -872,6 +1104,33 @@ def test_a_checkpoint_with_an_access_control_list_keeps_it(make_trainer):
     trainer._epoch = 5
     trainer.write_checkpoint(1)
     assert os.getxattr(state, "system.posix_acl_access") == listed
+    assert _load(state)["epoch"] == 5
+    assert _temporary_files() == []
+
+
+def test_a_directory_that_hands_down_an_access_control_list_gets_a_plain_write(
+    make_trainer, tmp_path
+):
+    """A new file there is born with the list of the directory, which the
+    checkpoint has not, and the mode it is given then only sets the mask"""
+    trainer = make_trainer("dihedral")
+    state = "train_state_run.pkl"
+    trainer.write_checkpoint(1)
+    os.chmod(state, 0o640)
+    if not shutil.which("setfacl") or subprocess.run(
+        ["setfacl", "-m", "d:u:65534:rw-,d:g::---", str(tmp_path)],
+        capture_output=True,
+    ).returncode:
+        pytest.skip("no access control lists here")
+    assert _replaceable(state)
+    assert _temporary_for(state) is None
+    before = _inode(state)
+
+    trainer._epoch = 5
+    trainer.write_checkpoint(1)
+    assert "system.posix_acl_access" not in os.listxattr(state)
+    assert _mode(state) == 0o640
+    assert _inode(state) == before
     assert _load(state)["epoch"] == 5
     assert _temporary_files() == []
 

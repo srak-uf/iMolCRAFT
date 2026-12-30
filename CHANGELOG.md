@@ -21,14 +21,19 @@ fixes and backwards-compatible additions moves the patch number.
   A trainer writes its pickle and its `chkpoint_{label}.xml` under temporary
   names and renames them only when both are complete, so that, where these
   files can be replaced, a failure while they are written leaves its
-  previous checkpoint instead of a truncated pickle. A checkpoint file that
-  is a symbolic link, has a hard link, is not the user's own, belongs to
-  another group than a new file would, carries an access control list, may
-  not be written to, sits in a directory that does not allow creating
-  files, or has no temporary file to be had next to it is written in place
-  as before, so a failure during that write can still leave it truncated. A file that is replaced keeps its permission
-  bits; it is a new file otherwise, without the other extended attributes
-  of the old one, and the directory needs room for both while it is written.
+  previous checkpoint instead of a truncated pickle. A file is replaced only
+  in the plain case: an existing regular file of the user's own that may be
+  written to, with no hard link, no access control list and no setuid,
+  setgid or sticky bit, in a directory that allows creating files and gives
+  a new file the same group and no access control list. Everything else is
+  written in place as before, so a failure during that write can still
+  leave it truncated; that includes the first checkpoint of a run, when
+  there is no file yet, and a file for which no temporary file can be made.
+  A file that is replaced keeps its permission bits; it is a new file
+  otherwise, without the other extended attributes of the old one, and the
+  directory needs room for both while it is written. The temporary file is
+  `<name>.<random>.tmp` next to the file; a run that is killed outright
+  while it writes can leave it behind, and it is safe to delete.
   The two renames follow one another, the pickle first, and a run that dies
   between them, or a second rename that fails, still leaves the new pickle
   next to the earlier force field. That is told at the restart: the pickle

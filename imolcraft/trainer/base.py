@@ -12,6 +12,7 @@ import os
 import pickle
 import optax
 import stat
+import tempfile
 import time
 from typing import List, Callable, Optional, Any, Union, Tuple
 from imolcraft.crafter.ffxml import check_vsite
@@ -42,9 +43,10 @@ DEFAULT_PARAM_FLOORS = {
 
 def _has_acl(path: str) -> bool:
     """
-    Whether a file carries a POSIX access control list, which a new file in
-    its place would not have. Linux lists it among the extended attributes;
-    where they cannot be listed, none is taken to be there.
+    Whether a file carries a POSIX access control list: one of its own,
+    which a new file in its place would not have, or one the directory
+    handed down to it. Linux lists it among the extended attributes; where
+    they cannot be listed, none is taken to be there.
     """
     try:
         return "system.posix_acl_access" in os.listxattr(path, follow_symlinks=False)
@@ -58,27 +60,31 @@ def _replaceable(path: str) -> bool:
     the plain case, in which writing a temporary file and renaming it gives
     what writing into ``path`` gives.
 
-    That is when the directory allows creating a file and nothing has the
-    name yet, or what has it is a regular file of the user's own, without a
-    second name and without an access control list, that may be written to.
-    A symbolic link, a file with a hard link, somebody else's file, one with
-    an access control list, one that may not be written to and any file in a
-    directory that does not allow creating one are not: a new file in their
-    place would cut the link, change the owner, drop the list (and hand its
-    mask to the group, which is what the mode shows of it) or succeed where
-    the write is refused. :func:`_replacing` adds the file of a group that
-    a new file would not get.
+    That is an existing regular file of the user's own that may be written
+    to, with no second name, no access control list and no setuid, setgid or
+    sticky bit, in a directory that allows creating a file. A symbolic link,
+    a file with a hard link, somebody else's file, one with an access
+    control list or one of those bits, one that may not be written to and
+    any file in a directory that does not allow creating one are not: a new
+    file in their place would cut the link, change the owner, drop the list
+    (and hand its mask to the group, which is what the mode shows of it),
+    keep the bits a write clears, or succeed where the write is refused.
+
+    Nor is a name nothing has yet. There is no earlier file to keep then,
+    and a plain write decides the mode of the new one by itself.
+
+    :func:`_temporary_for` adds what only shows on the new file: the group
+    and the access control list the directory gives it.
     """
     if not os.access(os.path.dirname(path) or ".", os.W_OK | os.X_OK):
         return False
     try:
         found = os.lstat(path)
-    except FileNotFoundError:
-        return True
     except OSError:
         return False
     return (
         stat.S_ISREG(found.st_mode)
+        and found.st_mode & 0o7000 == 0
         and found.st_nlink == 1
         and found.st_uid == os.geteuid()
         and os.access(path, os.W_OK)
@@ -86,33 +92,71 @@ def _replaceable(path: str) -> bool:
     )
 
 
+def _temporary_for(path: str) -> Optional[str]:
+    """
+    Create the temporary file that is to take the place of ``path`` and
+    return its name, or None when no file made here can stand in for it.
+
+    It is a file of our own under a name nobody else has (``mkstemp``, next
+    to ``path``), so nothing that is there is removed or written through,
+    and it is for its owner alone, whatever the umask would make of it. It
+    cannot stand in when the directory gives it another group than ``path``
+    has or an access control list, which ``path`` has not, or when it
+    cannot be made at all (a name too long, no room). ``path`` is written
+    in place then, and nothing of the attempt is left.
+    """
+    try:
+        fd, temp = tempfile.mkstemp(
+            dir=os.path.dirname(path) or ".",
+            prefix=f"{os.path.basename(path)}.",
+            suffix=".tmp",
+        )
+    except OSError:
+        return None
+    usable = False
+    try:
+        os.fchmod(fd, 0o600)
+        usable = (
+            os.fstat(fd).st_gid == os.lstat(path).st_gid and not _has_acl(temp)
+        )
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+        if not usable:
+            with contextlib.suppress(OSError):
+                os.remove(temp)
+    return temp if usable else None
+
+
 @contextlib.contextmanager
 def _replacing(*paths: str):
     """
     The names to write the files ``paths`` of a checkpoint under.
 
-    For a path that can be replaced (see :func:`_replaceable`) it is a
-    temporary file next to it. The temporary files take the place of their
-    paths only after the block has written all of them, and a block that is
-    left by an exception, a KeyboardInterrupt included, leaves those paths
-    as they were and no temporary file behind. So whatever fails while a
-    trainer writes its checkpoint, the previous one is still whole, where
-    its files can be replaced.
+    For a path that can be replaced (see :func:`_replaceable` and
+    :func:`_temporary_for`) it is a temporary file next to it. The temporary
+    files take the place of their paths only after the block has written all
+    of them, and a block that is left by an exception, a KeyboardInterrupt
+    included, leaves those paths as they were and removes the temporary
+    files it made. So whatever fails while a trainer writes its checkpoint,
+    the previous one is still whole, where its files can be replaced.
 
     Any other path is handed back as it is and written in place, as a plain
     write does: a symbolic link is written through, a hard link keeps its
-    file, and what the system refuses is refused. Nothing protects such a
-    file, and a write that fails can leave it truncated.
+    file, and what the system refuses is refused. That includes the first
+    checkpoint of a run, when there is no file yet. Nothing protects a file
+    that is written in place, and a write that fails can leave it truncated.
 
-    A temporary file is created anew, never written through a link somebody
-    left under its name, and for its owner alone while it is written when it
-    replaces a file. It takes the mode of that file just before the renames,
-    so a checkpoint keeps its permission bits. Should it come out in
-    another group than that file has, or should there be no temporary file
-    to be had (a name too long, a directory under it, no room), the file is
-    written in place after all. It is a new file all the same: other
-    extended attributes of the old file are not carried over, and the
-    directory holds both files until the rename.
+    A temporary file is for its owner alone while it is written and takes
+    the permission bits of the file it replaces just before the renames. It
+    is a new file all the same: other extended attributes of the old file
+    are not carried over, and the directory holds both files until the
+    rename. Its name, ``<name>.<random>.tmp``, is nobody else's, so nothing
+    that is there already is touched. For the same reason nothing clears
+    away the temporary file of a run that was killed outright while it
+    wrote (SIGKILL, a SIGTERM nothing handles, a power cut) and never got
+    to remove it. It is safe to delete.
 
     The renames follow one another, in the order of ``paths``, and cannot be
     taken back: a run that dies between two of them, or a rename that fails,
@@ -124,42 +168,21 @@ def _replacing(*paths: str):
     SumTrainer and its sub-trainers, are not renamed together.
     """
     names = []
-    temps = []  # (temporary file, the path it replaces)
+    temps = []  # (temporary file made here, the path it replaces)
     try:
         for path in paths:
-            if not _replaceable(path):
-                names.append(path)
-                continue
-            temp = f"{path}.tmp"
-            temps.append((temp, path))
-            try:
-                with contextlib.suppress(FileNotFoundError):
-                    os.remove(temp)
-                mode = 0o600 if os.path.lexists(path) else 0o666
-                os.close(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode))
-                # a new file may come out in another group here than the
-                # file has, which would be handed to that group
-                usable = mode == 0o666 or os.stat(temp).st_gid == os.lstat(path).st_gid
-            except OSError:
-                # no temporary file to be had: a name too long, a directory
-                # under it, no room for a second file
-                usable = False
-            if not usable:
-                # in place after all, as a plain write
-                with contextlib.suppress(OSError):
-                    os.remove(temp)
-                temps.pop()
-                names.append(path)
-                continue
-            names.append(temp)
+            temp = _temporary_for(path) if _replaceable(path) else None
+            if temp is not None:
+                temps.append((temp, path))
+            names.append(temp or path)
         yield names
         for temp, path in temps:
             with open(temp, "rb") as f:
                 with contextlib.suppress(FileNotFoundError):
-                    mode = stat.S_IMODE(os.stat(path).st_mode)
+                    mode = os.stat(path).st_mode & 0o777
                     # not set again when it agrees, for the file systems
                     # that refuse to
-                    if mode != stat.S_IMODE(os.fstat(f.fileno()).st_mode):
+                    if mode != os.fstat(f.fileno()).st_mode & 0o777:
                         os.fchmod(f.fileno(), mode)
                 # on disk before it replaces the only good copy
                 os.fsync(f.fileno())
@@ -167,8 +190,7 @@ def _replacing(*paths: str):
             os.replace(temp, path)
     finally:
         for temp, _ in temps:
-            # must not hide what went wrong; the next write removes what
-            # is left under this name before it starts
+            # only what this block made, and never hiding what went wrong
             with contextlib.suppress(OSError):
                 os.remove(temp)
 
