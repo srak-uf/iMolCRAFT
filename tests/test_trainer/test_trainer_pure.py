@@ -2631,3 +2631,56 @@ def test_a_new_sum_of_trained_trainers_can_be_written_at_once(sum_trainer_env):
             _joint_xml(joint)["NonbondedForce"][name],
             joint.ffparams["NonbondedForce"][name], atol=1e-7,
         )
+
+
+def test_restarts_keep_groups_of_atoms_whose_charges_came_close(
+    thermo_trainer_env, tmp_path
+):
+    """C1 and C2 have one type but charges of their own, also when they meet"""
+    from imolcraft.trainer import ThermodynamicTrainer
+    from imolcraft.trainer.base import SumTrainer
+    from imolcraft.trainer.dmff_utils import update_ffinfo_from_params
+
+    with open(os.path.join(TESTS, "data", "ethane.xml")) as handle:
+        text = handle.read()
+    text = text.replace('name="C1" type="c3" charge="0.01699"',
+                        'name="C1" type="c3" charge="0.11699"')
+    (tmp_path / "ethane.xml").write_text(text)
+    pdb = _ethane_pdb(tmp_path / "ethane.pdb")
+    with open(pdb) as handle:
+        atoms = [line for line in handle if not line.startswith("CRYST1")]
+    with open(pdb, "w") as handle:
+        handle.write("CRYST1%9.3f%9.3f%9.3f  90.00  90.00  90.00 P 1           1\n"
+                     % (30, 30, 30) + "".join(atoms))
+    leaves = [
+        thermo_trainer_env([_sampling_block(init_structure=pdb)], label=label,
+                           ffxml="ethane.xml", pdbfile=pdb)
+        for label in ("a", "b")
+    ]
+    joint = SumTrainer(*leaves, opt_fftypes=["NonbondedForce/charge"])
+    # atoms 0 and 4 are the carbons; 5e-4 is below the tolerance of the grouping
+    charge = joint.ffparams["NonbondedForce"]["charge"]
+    joint.ffparams["NonbondedForce"]["charge"] = charge.at[
+        np.array([0, 4, 8, 12])].set(np.array([0.05, 0.0505, 0.05, 0.0505]))
+    joint._scatter_to_subtrainers()
+    for leaf in leaves:
+        leaf.opt_state = None
+    joint.opt_state = None
+    joint._sync_force_field()
+    for leaf in leaves:
+        update_ffinfo_from_params(leaf.ff, leaf.ffparams)
+    joint.write_checkpoint(1)
+
+    again = [
+        ThermodynamicTrainer.from_checkpoint(
+            f"train_state_{label}.pkl", loss_fn=lambda *args: 0.0, setup=False)
+        for label in ("a", "b")
+    ]
+    restored = SumTrainer.from_checkpoint(f"train_state_{joint.label}.pkl", *again)
+    for trainer in (*again, restored):
+        assert [len(residue["c3"]) for residue in trainer.rescharges] == [2] * len(
+            trainer.rescharges)
+    for leaf in again:
+        np.testing.assert_allclose(_charge(leaf)[[0, 4]], [0.05, 0.0505], atol=1e-7)
+    np.testing.assert_allclose(
+        _joint_xml(restored)["NonbondedForce"]["charge"], _charge(joint), atol=1e-7)

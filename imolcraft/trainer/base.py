@@ -16,6 +16,7 @@ from imolcraft.provenance import provenance_fields
 from imolcraft.trainer.dmff_utils import (
     get_chgparams_from_rescharges,
     get_rescharges_from_residues,
+    regroup_charges,
     update_ffinfo_from_params,
     update_ffinfo_from_rescharges,
     update_rescharges_from_params,
@@ -702,8 +703,11 @@ class SumTrainer(BaseTrainer):
             self.ffxml = restart_xml
         self.ff = Hamiltonian(self.ffxml)
 
-        self.rescharges, self.natoms_list = get_rescharges_from_residues(
+        _, self.natoms_list = get_rescharges_from_residues(
             self.ff, ratio=self.nums_ffxml
+        )
+        self.rescharges = regroup_charges(
+            self.ff, self.trainer1.rescharges + self.trainer2.rescharges
         )
         # the sub-trainers may have been trained already, so their values count,
         # not those of the XML files they once started from

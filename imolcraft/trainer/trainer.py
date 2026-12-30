@@ -22,6 +22,7 @@ from ..trainer.dmff_utils import (
     plot_validation,
     plot_validation_curves,
     get_chgparams_from_rescharges,
+    regroup_charges,
 )
 from .loss import _NPT_ENSEMBLES
 from .base import (
@@ -1469,6 +1470,13 @@ class ThermodynamicTrainer(BaseTrainer):
             restart_xml=initial_ffxml,
             **restart_args,
         )
+
+        # the constructor grouped the equivalent atoms by the trained charges
+        if "rescharges" in dump_dict:
+            trainer.rescharges = regroup_charges(trainer.ff, dump_dict["rescharges"])
+            trainer.ffparams = get_chgparams_from_rescharges(
+                trainer.ffparams, trainer.rescharges
+            )
 
         # the MD is restored from the recorded recipe rather than re-derived
         # from the sampling parameters, so a default that changed since the

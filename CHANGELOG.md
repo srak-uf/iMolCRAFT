@@ -72,6 +72,10 @@ moves the minor number.
 
 ### Fixed
 
+- `ThermodynamicTrainer.from_checkpoint` and `SumTrainer.from_checkpoint` keep
+  the groups of equivalent atoms of the run. They were found again from the
+  trained charges, so two groups of one atom type whose charges had come within
+  0.001 e became one and stayed so for the rest of the run.
 - The Crafter gives molecules GAFF2 atom types when `fftype` is `gaff-2.x`.
   `antechamber` was called with `-at 2`, which it silently reads as GAFF1, so
   GAFF1 types were looked up in the GAFF2 parameter file. **Force fields

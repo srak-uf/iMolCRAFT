@@ -1,4 +1,5 @@
 #!/usr/bin/env python
+import copy
 import os
 import yaml
 import numpy as np
@@ -814,6 +815,25 @@ def update_rescharges_from_params(rescharges, params):
                 # res[t][key]["value"] = params["NonbondedForce"]["charge"][idx+ishift]
         ishift += natoms
     return rescharges
+
+
+def regroup_charges(ff, rescharges):
+    """
+    The groups of equivalent atoms in ``rescharges``, with the charges of ``ff``.
+
+    :func:`get_rescharges_from_residues` tells the groups apart by their charges,
+    which is right for the force field a training starts from. During the training
+    two groups of one atom type can come close and would then become one for good,
+    so a restart has to keep the groups it had.
+    """
+    charges = [
+        float(atom["charge"])
+        for residue in ff.ffinfo["Residues"]
+        for atom in residue["particles"]
+    ]
+    return update_rescharges_from_params(
+        copy.deepcopy(rescharges), {"NonbondedForce": {"charge": charges}}
+    )
 
 
 def get_rescharges_from_residues(ff, ratio=None):
