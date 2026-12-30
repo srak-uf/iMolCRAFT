@@ -71,6 +71,13 @@ file changes, so it moves the minor number.
 
 ### Fixed
 
+- `ThermodynamicTrainer` rejoins the molecules of a GROMACS trajectory, virtual
+  sites included, before it enters MBAR. GROMACS wraps every atom into the box
+  on its own, while the OpenMM reference energy takes the 1-4 pairs and
+  exclusions without periodic images, so a molecule across the boundary got a
+  wrong reference energy and the weights collapsed onto a few frames. Every
+  fit with `software: gromacs` is affected; fits with OpenMM are not. Training
+  results of earlier GROMACS runs should be checked again.
 - Examples that no longer ran or silently optimized nothing:
   `examples/crafter/pf6` (import typo, no density for the default packing
   mode), `examples/trainer/distance` (`NonbondedForce/charges` and a missing

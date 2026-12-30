@@ -5,7 +5,6 @@ import pickle
 from openmm import app
 from openmm.app import ForceField, Modeller
 import jax.numpy as jnp
-import numpy as np
 import os
 import mdtraj as md
 from jax import value_and_grad, jit
@@ -53,6 +52,35 @@ def _picklable(value):
 def _state_name(idx: int) -> str:
     """Name of the MBAR state of one replica. Must match everywhere it is used."""
     return f"sample_{idx}"
+
+
+def _make_molecules_whole(traj, system) -> None:
+    """
+    Rejoin, in place, the molecules of a trajectory whose atoms were each
+    wrapped into the box, as GROMACS writes them.
+
+    DMFF takes minimum images, but the OpenMM reference energy computes the
+    nonbonded exceptions (1-4 pairs and exclusions) without periodic images,
+    so split molecules make the two disagree frame by frame and the MBAR
+    weights collapse onto a few frames.
+
+    Atoms only move by lattice vectors, so any cell shape is fine. Molecules
+    are not wrapped back afterwards: which image a whole molecule sits in does
+    not change its energy.
+
+    ``system`` is the OpenMM System of the same particles. It says which atom
+    a virtual site is built from, which the bonds of the PDB do not.
+    """
+    # a copy, as the added pairs are not bonds of the force field
+    traj.topology = traj.topology.copy()
+    atoms = list(traj.topology.atoms)
+    for i in range(system.getNumParticles()):
+        if system.isVirtualSite(i):
+            parent = system.getVirtualSite(i).getParticle(0)
+            traj.topology.add_bond(atoms[parent], atoms[i])
+    # mdtraj fails without any bond, e.g. in a box of monatomic ions
+    if traj.topology.n_bonds > 0:
+        traj.make_molecules_whole(inplace=True)
 
 
 def _validation_record(
@@ -927,21 +955,7 @@ class ThermodynamicTrainer(BaseTrainer):
         )
         traj = md.load(xtcfile, top=self.pdbfile_vsite[idx])
         if self.md_calculators[idx].software == "gromacs":
-            # GROMACS writes every atom wrapped into the box, so molecules are
-            # split across the boundary. DMFF takes minimum images, but the
-            # OpenMM reference energy computes the nonbonded exceptions (1-4
-            # pairs and exclusions) without periodic images, so the two
-            # disagree frame by frame (by ~100 kT here) and the weights
-            # collapse onto one frame. Rejoin the molecules, as the OpenMM
-            # XTC reporter writes them (whole, centroid inside the box).
-            # image_molecules is not used: it needs anchor molecules of more
-            # than 15 atoms, which a small electrolyte may not have.
-            traj.make_molecules_whole(inplace=True)
-            lengths = traj.unitcell_lengths[:, None, :]
-            for residue in traj.topology.residues:
-                atoms = [atom.index for atom in residue.atoms]
-                centroid = traj.xyz[:, atoms].mean(axis=1, keepdims=True)
-                traj.xyz[:, atoms] -= np.floor(centroid / lengths) * lengths
+            _make_molecules_whole(traj, state.ctx.getSystem())
         self.estimator.add_state(state)
         self.estimator.add_sample(Sample(traj, state_name))
         self._fresh_frames[idx] = True
