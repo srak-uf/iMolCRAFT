@@ -3,6 +3,7 @@ from dmff.api.xmlio import XMLIO
 from dmff.optimize import MultiTransform, genOptimizer
 from openmm import app
 from openmm.app import ForceField, Modeller
+import copy
 import jax
 import jax.numpy as jnp
 import os
@@ -705,6 +706,8 @@ class SumTrainer(BaseTrainer):
         self.rescharges, self.natoms_list = get_rescharges_from_residues(
             self.ff, ratio=self.nums_ffxml
         )
+        if restart_xml is None:
+            self.rescharges = copy.deepcopy(trainer1.rescharges + trainer2.rescharges)
         # the sub-trainers may have been trained already, so their values count,
         # not those of the XML files they once started from
         self.ffparams = self._gather_from_subtrainers()
@@ -913,7 +916,8 @@ class SumTrainer(BaseTrainer):
         restart_xml : str, optional
             Force field XML to take everything from that is not a parameter,
             instead of the force field saved in the checkpoint. The parameters
-            are those of the checkpoint.
+            are those of the checkpoint. Which atoms are equivalent is then
+            found from the charges of this file, else taken from the checkpoint.
 
         Returns
         -------
@@ -922,7 +926,8 @@ class SumTrainer(BaseTrainer):
         with open(trainer_checkpoint, "rb") as f:
             dump_dict = pickle.load(f)
 
-        if restart_xml is None:
+        own_xml = restart_xml is None
+        if own_xml:
             # The saved force field, for what is no parameter: periodicities,
             # 1-4 scales and the like. It has to be read in as a file, since the
             # generators only write into the ffinfo they were created with.
@@ -951,6 +956,9 @@ class SumTrainer(BaseTrainer):
             restart_xml=restart_xml,
         )
 
+        if own_xml and "rescharges" in dump_dict:
+            # not found again from the trained charges, which may have come close
+            trainer.rescharges = dump_dict["rescharges"]
         trainer.ffparams = dump_dict["ffparams"]
         trainer.opt_state = dump_dict["opt_state"]
         trainer._sync_force_field()
@@ -982,6 +990,7 @@ class SumTrainer(BaseTrainer):
                     "ffparams": self.ffparams,
                     "opt_state": self.opt_state,
                     "ffinfo": self.ff.ffinfo,
+                    "rescharges": self.rescharges,
                     "epoch": self._epoch,
                     "losses": self.losses,
                     "epochs": self.epochs,

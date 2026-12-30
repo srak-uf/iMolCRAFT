@@ -1399,6 +1399,9 @@ class ThermodynamicTrainer(BaseTrainer):
         which is what to pass when something has to be changed before the MD
         starts. The trainer cannot be fitted until setup has run, since it is
         what fills the MBAR estimator.
+
+        The groups of equivalent atoms are those of the checkpoint, unless
+        ``initial_ffxml`` is given: they are then found from its charges.
         """
         with open(trainer_checkpoint, "rb") as f:
             dump_dict = pickle.load(f)
@@ -1427,7 +1430,8 @@ class ThermodynamicTrainer(BaseTrainer):
                 "arguments"
             )
 
-        if initial_ffxml is None:
+        own_xml = initial_ffxml is None
+        if own_xml:
             initial_ffxml = dump_dict.get("initial_ffxml")
             if initial_ffxml is None:
                 raise KeyError(
@@ -1471,6 +1475,21 @@ class ThermodynamicTrainer(BaseTrainer):
             restart_xml=initial_ffxml,
             **restart_args,
         )
+
+        # The constructor grouped the equivalent atoms by the trained charges, and
+        # groups that came close are one then. A file given by the caller may list
+        # other atoms, so its own charges decide.
+        if own_xml and "rescharges" in dump_dict:
+            charges = [
+                atom["charge"]
+                for residue in trainer.ff.ffinfo["Residues"]
+                for atom in residue["particles"]
+            ]
+            # each atom keeps the charge of the file, which is what the MD reads
+            trainer.ffparams["NonbondedForce"]["charge"] = jnp.array(charges, dtype=float)
+            trainer.rescharges = update_rescharges_from_params(
+                dump_dict["rescharges"], trainer.ffparams
+            )
 
         # the MD is restored from the recorded recipe rather than re-derived
         # from the sampling parameters, so a default that changed since the

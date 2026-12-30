@@ -72,6 +72,10 @@ moves the minor number.
 
 ### Fixed
 
+- `ThermodynamicTrainer.from_checkpoint` and `SumTrainer.from_checkpoint` keep
+  the groups of equivalent atoms of the run. They were found again from the
+  trained charges, so two groups of one atom type whose charges had come within
+  0.001 e became one and stayed so for the rest of the run.
 - `ThermodynamicTrainer` evaluates the energy in the same way after a restart
   and for a list of sampling blocks as for a single block, without `jax.jit`
   around the potential. On a GPU the jitted energies scattered by about
