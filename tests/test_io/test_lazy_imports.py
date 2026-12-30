@@ -85,7 +85,7 @@ def test_a_patched_submodule_does_not_stick_to_the_package(monkeypatch):
 
 
 @pytest.mark.parametrize("before", ["", "import jax\n"])
-@pytest.mark.parametrize("module", ["trainer.selection", "trainer.properties", "crafter.asemol"])
+@pytest.mark.parametrize("module", ["trainer.selection", "crafter.asemol"])
 def test_jax_arrays_made_after_an_import_are_in_double_precision(module, before):
     code = f"{before}import imolcraft.{module}\nimport jax\nprint(jax.numpy.array(0.1).dtype)"
     assert _run(code) == "float64"

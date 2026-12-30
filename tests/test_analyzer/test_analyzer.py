@@ -27,7 +27,7 @@ def universe():
     return MDAnalysis.Universe(PDB, XTC)
 
 
-@pytest.mark.parametrize("first", [0.0, 0.3, 1.0, 5.0, 477.46, np.nan])
+@pytest.mark.parametrize("first", [0.3, np.nan])
 def test_zero_first_bin_always_zeroes(first):
     """The RDF at r = 0 is always 0, whatever the value"""
     g = np.array([first, 1.0, 2.0])

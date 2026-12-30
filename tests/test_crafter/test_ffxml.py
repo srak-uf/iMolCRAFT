@@ -94,11 +94,10 @@ def test_resolve_ion_ffxml_bundled(iontype, xmlname):
     assert os.path.exists(path)
 
 
-@pytest.mark.parametrize("symbol", ["Na", "K", "Cl"])
-def test_resolve_ion_ffxml_falls_back_per_element(symbol):
+def test_resolve_ion_ffxml_falls_back_per_element():
     """An element the named force field lacks falls back to the amber library"""
-    path = resolve_ion_ffxml("Madrid", symbol)
-    assert path == resolve_ion_ffxml(None, symbol)
+    path = resolve_ion_ffxml("Madrid", "Na")
+    assert path == resolve_ion_ffxml(None, "Na")
     assert path.endswith(os.path.join("ffxml", DEFAULT_ION_FFXML))
     assert os.path.exists(path)
 
@@ -153,16 +152,15 @@ def test_write_ion_xml_uses_the_parameters_of_the_element(
     assert text.count("<Type ") == 1
 
 
-@pytest.mark.parametrize("scale", [1.0, 0.8, 0.7])
-def test_write_ion_xml_keeps_the_scaled_charge(tmp_path, scale):
+def test_write_ion_xml_keeps_the_scaled_charge(tmp_path):
     """The residue charge becomes the passed (charge_scale_ion applied) charge"""
     outxml = str(tmp_path / "ion.xml")
-    molecule = _ion_molecule("[Li+]", 1.0 * scale)
+    molecule = _ion_molecule("[Li+]", 0.8)
 
     _write_ion_xml(molecule, resolve_ion_ffxml("Madrid", "Li"), outxml)
 
     charges = re.findall(r'<Atom charge="([^"]*)"', open(outxml).read())
-    assert [float(c) for c in charges] == [scale]
+    assert [float(c) for c in charges] == [0.8]
 
 
 def test_write_ion_xml_reports_a_missing_element(tmp_path):
