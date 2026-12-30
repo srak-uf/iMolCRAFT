@@ -88,6 +88,20 @@ fixes and backwards-compatible additions moves the patch number.
 - `parser_dmffyaml` reports a missing `gt` or `weight` of an `rdf` / `adf`
   target when the file is parsed, as it does for a scalar target. It used to
   surface as a bare `KeyError` once the trainer was set up.
+- `Crafter.get_dihedral_ff` raised a `TypeError` whenever it was called: it
+  passed `do_ffscan` an argument that method does not take, and no force
+  field. It is now `get_dihedral_ff(ffxml, keys=None, angles=None,
+  ini_geom="QM")`, after `DihedralCalculator.do_ffscan`, and makes the
+  calculator of a molecule that has none yet; the `do_calc` argument is gone.
+  `Crafter.get_dihedral_qm` made that calculator without the net charge of
+  the molecule, so that an ion failed with an RDKit error (`RingInfo not
+  initialized`), or would have been scanned as the neutral molecule where
+  RDKit made sense of it. The net charge is passed on now, and a molecule
+  whose net charge is not known is refused. A calculator made before, one
+  restored from a pickle included, keeps the charge it was made with: set
+  `mol_info[key]["DihedCalc"] = None` to have it made anew. `do_ffscan` with
+  `ini_geom="QM"` names the dihedral that has no QM scan instead of raising
+  an `IndexError`.
 - `Crafter` names the sections its YAML file lacks instead of raising a bare
   `KeyError` for the first of them.
 

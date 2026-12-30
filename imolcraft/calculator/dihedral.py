@@ -253,6 +253,14 @@ class DihedralCalculator:
 
         for di in dihed_idx:
             if ini_geom == "QM":
+                qm_atoms = self.qm_scan[di]["atoms"]
+                # load_g16scan leaves None for a log it could not read
+                if qm_atoms is None or len(qm_atoms) == 0:
+                    raise ValueError(
+                        f"Dihedral {di} of {self.label} has no QM scan to take "
+                        "the geometries from. Run do_qmscan or load one first, "
+                        'or pass ini_geom="FF".'
+                    )
                 # walk the geometries the QM scan relaxed into
                 (
                     self.ff_scan[di]["angle_deg"],
