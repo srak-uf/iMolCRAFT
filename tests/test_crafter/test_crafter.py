@@ -182,7 +182,6 @@ class TestCrafter_function():
         self.crafter.get_ffxml()
 
 
-#: Two steps of a Gaussian optimization of water, reduced to what ASE reads.
 def test_get_dihedral_qm_passes_reuse_on_to_the_scan(tmp_path, monkeypatch):
     from imolcraft.calculator import DihedralCalculator
 
@@ -215,6 +214,7 @@ def test_get_dihedral_qm_passes_reuse_on_to_the_scan(tmp_path, monkeypatch):
     ]
 
 
+#: Two steps of a Gaussian optimization of water, reduced to what ASE reads.
 G16_OPT_LOG = """
  Input orientation:
  ---------------------------------------------------------------------

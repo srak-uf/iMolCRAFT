@@ -302,12 +302,12 @@ class DihedralCalculator:
 
 def _g16_log_for_cclib(g16logfile):
     """
-    The text of a Gaussian log, with the date of its version banner joined to
-    the revision.
+    The text of a Gaussian log, with the platform in its version banner made
+    one word.
 
-    cclib expects five whitespace separated fields there, so
-    "Gaussian 16: Apple_M1-G16RevC.02 7-Dec-2021" has to become
-    "Gaussian 16: Apple_M1-G16RevC.02_7-Dec-2021". The file itself is left as
+    cclib expects four whitespace separated fields there, so
+    "Gaussian 16: Apple M1-G16RevC.02 7-Dec-2021" has to become
+    "Gaussian 16: Apple_M1-G16RevC.02 7-Dec-2021". The file itself is left as
     Gaussian wrote it: it is the record of the run, and
     :func:`imolcraft.external.run_g16` reuses it only as long as it is.
     """

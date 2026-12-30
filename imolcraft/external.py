@@ -157,11 +157,11 @@ def _g16_finished(logfile):
     return bool(lines) and _G16_NORMAL_END.fullmatch(lines[-1]) is not None
 
 
-def _g16_record(text, logfile):
-    """What ties a log to its input: the digest of the log, then the input."""
+def _g16_record(job, logfile):
+    """What ties a log to its input: the digests of the input and of the log."""
     with open(logfile, "rb") as f:
-        digest = hashlib.file_digest(f, "sha256").hexdigest()
-    return f"{digest}\n{text}"
+        log_digest = hashlib.file_digest(f, "sha256").hexdigest()
+    return f"input {hashlib.sha256(job).hexdigest()}\nlog {log_digest}\n".encode()
 
 
 def run_g16(comfile, logfile, reuse=False):
@@ -169,22 +169,23 @@ def run_g16(comfile, logfile, reuse=False):
     Run Gaussian on ``comfile`` into ``logfile``, or reuse a finished run.
 
     A job that ends normally leaves a record next to its log, as
-    ``<logfile>.record``: the digest of the log and the input it ran. With
+    ``<logfile>.record``: the digests of the input it ran and of the log. With
     ``reuse=True``, when the same input is asked for again and the log is
     still the one that run wrote, the log already holds the result and
     Gaussian is not started. That is what lets a script killed half way
     through its scans pick up where it stopped.
 
     The record is what ties a log to an input, since a log alone could have
-    come from any. Gaussian is therefore run even then for an input that differs
-    in a single character, for a log that did not end normally, for a log
-    that was replaced or edited since, and for a log without a record
+    come from any. Gaussian is therefore run even then for an input that
+    differs in a single byte, for a log that did not end normally, for a log
+    that was replaced or edited since, and for a log without a readable record
     (Gaussian run by hand, or by an earlier version).
 
-    Two things the record cannot see. An input that reads another file, a
+    Three things the record cannot see. An input that reads another file, a
     checkpoint through ``guess=read`` for instance, gives a result the input
-    alone does not determine: do not reuse such a job. And two
-    processes running the same input and log names at once overwrite each
+    alone does not determine, and of an input of several steps (``--Link1--``)
+    only the last line of the log is looked at: do not reuse such jobs. And
+    two processes running the same input and log names at once overwrite each
     other, as they always did.
 
     Parameters
@@ -204,35 +205,29 @@ def run_g16(comfile, logfile, reuse=False):
         As :func:`run_shell`. A failed run leaves no record behind.
     """
     record = f"{logfile}.record"
-    with open(comfile) as f:
-        text = f.read()
-    try:
-        with open(record) as f:
-            recorded = f.read()
-    except OSError:
-        recorded = None
+    with open(comfile, "rb") as f:
+        job = f.read()
 
-    if (
-        reuse
-        and recorded is not None
-        and _g16_finished(logfile)
-        and recorded == _g16_record(text, logfile)
-    ):
-        print(f"Reusing {logfile}: Gaussian already ran this input")
-        return
+    if reuse and os.path.exists(record) and _g16_finished(logfile):
+        with open(record, "rb") as f:
+            recorded = f.read()
+        if recorded == _g16_record(job, logfile):
+            print(f"Reusing {logfile}: Gaussian already ran this input")
+            return
 
     # the log is about to be overwritten, so its record no longer holds
-    if recorded is not None:
+    if os.path.exists(record):
         os.remove(record)
-    cmd = f"g16 < {comfile}  > {logfile}"
+    # quoted, or the shell could run and write other files than the recorded ones
+    cmd = f"g16 < {shlex.quote(comfile)}  > {shlex.quote(logfile)}"
     print(cmd)
     output = run_shell(cmd)
     if output:
         print(output, end="")
     # an exit code of zero is not taken on trust: the log has to say so too
     if _g16_finished(logfile):
-        with open(record, "w") as f:
-            f.write(_g16_record(text, logfile))
+        with open(record, "wb") as f:
+            f.write(_g16_record(job, logfile))
 
 
 def main(argv=None):

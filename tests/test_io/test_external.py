@@ -206,6 +206,53 @@ def test_run_g16_runs_again_after_an_unfinished_log(g16_job):
     assert _runs(runs) == 2
 
 
+def test_run_g16_does_not_reuse_an_unfinished_log_its_record_matches(g16_job):
+    com, log, runs = g16_job
+    log.write_text(" SCF Done:  E(RHF) =  -1.1\n")
+    record = external._g16_record(com.read_bytes(), str(log))
+    (com.parent / "scan.log.record").write_bytes(record)
+    external.run_g16(str(com), str(log), reuse=True)
+    assert _runs(runs) == 1
+
+
+@pytest.mark.parametrize("name", ["C1'C2'", "with space", "a$HOME;b"])
+def test_run_g16_runs_and_records_the_files_it_was_given(g16_job, tmp_path, name):
+    """
+    Unquoted, C1'C2'.com made the shell run C1C2.com, and an old log under
+    the name asked for was recorded as the result
+    """
+    com, _, runs = g16_job
+    (tmp_path / "C1C2.com").write_text("# another input\n")
+    job, log = tmp_path / f"{name}.com", tmp_path / f"{name}.log"
+    job.write_text(com.read_text())
+    log.write_text(" result of # another input\n" + G16_LOG_END)
+
+    external.run_g16(str(job), str(log))
+    assert log.read_text() == " result of # hf/sto-3g\n" + G16_LOG_END
+    external.run_g16(str(job), str(log), reuse=True)
+    assert _runs(runs) == 1
+
+
+@pytest.mark.parametrize("reuse", [False, True])
+def test_a_damaged_record_only_means_running_again(g16_job, tmp_path, reuse):
+    com, log, runs = g16_job
+    external.run_g16(str(com), str(log))
+    record = tmp_path / "scan.log.record"
+    good = record.read_bytes()
+    record.write_bytes(b"\xff")
+    external.run_g16(str(com), str(log), reuse=reuse)
+    assert _runs(runs) == 2
+    assert record.read_bytes() == good
+
+
+def test_run_g16_notices_changed_line_ends(g16_job):
+    com, log, runs = g16_job
+    external.run_g16(str(com), str(log))
+    com.write_bytes(com.read_bytes().replace(b"\n", b"\r\n"))
+    external.run_g16(str(com), str(log), reuse=True)
+    assert _runs(runs) == 2
+
+
 def test_run_g16_does_not_trust_a_log_it_has_no_record_of(g16_job):
     """A finished log alone could have come from any input"""
     com, log, runs = g16_job

@@ -575,7 +575,7 @@ def test_load_g16scan_leaves_the_log_as_gaussian_wrote_it(tmp_path):
 
 
 def test_a_finished_distance_scan_is_not_run_again(tmp_path, monkeypatch):
-    """Each point starts from the result of the one before, read from its log"""
+    """A second pass over the points reads the logs the first one left"""
     scan_log = os.path.join(TESTS, "data", "test_dihed_0.log")
     directory = tmp_path / "bin"
     directory.mkdir()
