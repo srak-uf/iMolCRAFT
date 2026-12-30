@@ -8,7 +8,7 @@ import jax.numpy as jnp
 import os
 import mdtraj as md
 from jax import value_and_grad, jit
-from jax.tree_util import tree_map, tree_structure
+from jax.tree_util import tree_leaves, tree_map, tree_structure
 from ..calculator.md import MDCalculator, resolve_nonbondedmethod
 from ..trainer.dmff_utils import (
     update_rescharges_from_params,
@@ -1513,10 +1513,15 @@ class ThermodynamicTrainer(BaseTrainer):
 
         # setup samples the restored force field and fills the MBAR estimator,
         # without which the trainer cannot be fitted. The optimizer goes on from
-        # the recorded state, unless other settings ask for another optimizer.
+        # the recorded state, unless other settings or another force
+        # field ask for another one.
         fresh = trainer.optimizer.init(trainer.ffparams)
-        if tree_structure(dump_dict["opt_state"]) == tree_structure(fresh):
-            trainer.opt_state = dump_dict["opt_state"]
+        recorded = dump_dict["opt_state"]
+        if tree_structure(recorded) == tree_structure(fresh) and (
+            list(map(jnp.shape, tree_leaves(recorded)))
+            == list(map(jnp.shape, tree_leaves(fresh)))
+        ):
+            trainer.opt_state = recorded
         else:
             print("The recorded optimizer state does not fit the optimizer; starting a new one")
             trainer.opt_state = fresh

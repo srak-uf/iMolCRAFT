@@ -2921,3 +2921,31 @@ def test_a_restart_with_another_optimizer_starts_it_anew(
     updates, _ = restored.optimizer.update(grads, restored.opt_state)
     name = restored.opt_fftypes[0].split("/")[1]
     assert np.all(np.asarray(updates["NonbondedForce"][name]) != 0)
+
+
+@pytest.mark.parametrize("setup_in_restore", [True, False])
+def test_a_restart_with_more_atom_types_starts_the_optimizer_anew(
+    thermo_trainer_env, setup_without_md, tmp_path, setup_in_restore
+):
+    import jax
+    from imolcraft.trainer import ThermodynamicTrainer
+
+    trainer = thermo_trainer_env([_sampling_block()], opt_fftypes=["NonbondedForce/sigma"])
+    trainer.setup()
+    trainer.write_checkpoint(1)
+    with open("chkpoint_engine.xml") as handle:
+        text = handle.read()
+    text = text.replace("</AtomTypes>", '<Type name="XX" class="XX" element="C" mass="12.0"/></AtomTypes>')
+    text = re.sub(r"(<NonbondedForce.*?)(</NonbondedForce>)",
+                  r'\1<Atom type="XX" sigma="0.3" epsilon="0.1"/>\2', text, flags=re.S)
+    (tmp_path / "more.xml").write_text(text)
+    restored = ThermodynamicTrainer.from_checkpoint(
+        "train_state_engine.pkl", loss_fn=lambda *args: 0.0, initial_ffxml="more.xml",
+        setup=setup_in_restore)
+    if not setup_in_restore:
+        restored.setup()
+    sigma = restored.ffparams["NonbondedForce"]["sigma"]
+    assert sigma.size == trainer.ffparams["NonbondedForce"]["sigma"].size + 1
+    grads = jax.tree_util.tree_map(jnp.ones_like, restored.ffparams)
+    updates, _ = restored.optimizer.update(grads, restored.opt_state)
+    assert updates["NonbondedForce"]["sigma"].shape == sigma.shape
