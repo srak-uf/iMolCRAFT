@@ -48,7 +48,7 @@ jobs:
             tips="$tips $tip"
           done
           hash=$( { cat env.yml; echo "$tips"; date -u +%G-%V; } | sha256sum | cut -c1-24)
-          echo "key=imc-cpu-${{ runner.os }}-$hash" >> "$GITHUB_OUTPUT"
+          echo "key=imc-cpu-micromamba-${{ runner.os }}-$hash" >> "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Look for the environment
@@ -61,14 +61,15 @@ jobs:
 
       - name: Build the environment
         if: steps.cache.outputs.cache-hit != 'true'
-        uses: conda-incubator/setup-miniconda@v3
+        uses: mamba-org/setup-micromamba@v2
         with:
-          activate-environment: imc_cpu
-          mamba-version: "*"
-          use-mamba: true
-          channels: conda-forge
           environment-file: env.yml
-          auto-activate-base: false
+          environment-name: imc_cpu
+          # The suites restore it to the same path
+          micromamba-root-path: /home/runner/miniconda3
+          init-shell: none
+          cache-environment: false
+          post-cleanup: none
 
       - name: Save the environment
         if: steps.cache.outputs.cache-hit != 'true'
