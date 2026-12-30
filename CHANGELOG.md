@@ -64,6 +64,16 @@ file changes, so it moves the minor number.
 
 ### Fixed
 
+- Virtual-site weights are no longer exchanged between molecules when the
+  force field is written back to XML. DMFF kept them in the order in which the
+  molecules first appear in the box, iMolCRAFT writes them in the order of the
+  XML, so a box listing the molecules in another order than the XML got the
+  weights of one molecule on the sites of another, even with weights that are
+  not optimized. Needs the DMFF version that stores them in XML order; the
+  conda environment has to be updated. Runs with several molecules carrying
+  virtual sites of one type should be checked: the weights in the XML of the
+  last epoch must agree with the initial ones where they were not optimized.
+- `SumTrainer` keeps `VirtualSite` in its joint parameters (same DMFF version).
 - Examples that no longer ran or silently optimized nothing:
   `examples/crafter/pf6` (import typo, no density for the default packing
   mode), `examples/trainer/distance` (`NonbondedForce/charges` and a missing
