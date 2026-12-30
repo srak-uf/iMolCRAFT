@@ -48,9 +48,13 @@ OpenMM and Psi4. Package code lives in `imolcraft/` (`analyzer`, `calculator`,
   - While editing, run the test files that cover the change; run all five
     `tests/test_*` directories before opening the PR.
   - The five directories are independent. Run them as parallel processes, each
-    from its own copy of the checkout (`git worktree` or `git archive | tar`),
-    because tests write fixed file names into the working directory. The same
-    goes for trying several variants of the code against one test file.
+    from its own copy of the checkout, because tests write fixed file names
+    into the working directory. The same goes for trying several variants of
+    the code against one test file.
+  - In such a copy run `PYTHONPATH="$PWD" python -m pytest ...` from its root.
+    Plain `pytest` tests the installed `imolcraft`, which may be another
+    checkout. `git worktree` and `git archive` only contain committed files;
+    copy uncommitted changes over as well.
   - `conda activate` costs about a second per shell. Prefixing `PATH` with the
     `bin` of the environment and setting `AMBERHOME` to its root does the same
     for the tests.
