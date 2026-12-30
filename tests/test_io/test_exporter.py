@@ -249,3 +249,183 @@ def test_write_lammps_rejects_size_mismatch(tmp_path):
     topology, system, positions = _build([range(5)])
     with pytest.raises(ValueError, match="number of atoms"):
         write_lammps(topology, system, positions[:-1], tmp_path / "short")
+
+
+#: (charge, sigma [nm], epsilon [kJ/mol]) of the atoms of a chain 0-1-2-3,
+#: whose 1-4 pair has a Coulomb and an LJ interaction
+_CHAIN = [
+    (0.31, 0.34, 0.36),
+    (-0.22, 0.30, 0.71),
+    (0.15, 0.25, 0.07),
+    (-0.24, 0.32, 0.45),
+]
+#: A chain 0-1-2-3-4 that starts with an uncharged atom and ends with a
+#: hydroxyl-like H: the 1-4 pair (0, 3) has no Coulomb interaction to scale
+#: and the 1-4 pair (1, 4) no LJ interaction
+_HYDROXYL = [(0.0, 0.34, 0.36)] + _CHAIN[1:] + [(0.40, 0.0, 0.0)]
+#: Bonds of a five-membered ring 0-1-2-3-4 with a substituent 5 on atom 0
+_RING = [(0, 1), (1, 2), (2, 3), (3, 4), (4, 0), (0, 5)]
+
+
+def _build_nonbonded(atoms=_CHAIN, bonds=None, without=()):
+    """
+    Topology, system and positions of two copies of a molecule.
+
+    The molecule has bonds and nonbonded interactions only; ``bonds``
+    defaults to a chain in the order of ``atoms``. The exceptions
+    are the ones OpenMM creates, 1-2 and 1-3 pairs excluded and 1-4 pairs
+    scaled by 1/1.2 (Coulomb) and 0.5 (LJ), except for the atom pairs in
+    ``without``, which get none.
+    """
+    n = len(atoms)
+    if bonds is None:
+        bonds = [(t, t + 1) for t in range(n - 1)]
+    bonds = [(first + t1, first + t2) for first in (0, n) for t1, t2 in bonds]
+    topology, system = app.Topology(), openmm.System()
+    nonbonded, bond_force = openmm.NonbondedForce(), openmm.HarmonicBondForce()
+    for _ in range(2):
+        residue = topology.addResidue("MOL", topology.addChain())
+        for t, parameters in enumerate(atoms):
+            topology.addAtom(f"C{t}", app.element.carbon, residue)
+            system.addParticle(12.01)
+            nonbonded.addParticle(*parameters)
+    for p1, p2 in bonds:
+        bond_force.addBond(p1, p2, 0.15, 2.0e5)
+    # An exception cannot be removed, so OpenMM creates them in a copy of the
+    # force and all but ``without`` are taken over.
+    created = XmlSerializer.clone(nonbonded)
+    created.createExceptionsFromBonds(bonds, 1 / 1.2, 0.5)
+    for i in range(created.getNumExceptions()):
+        p1, p2, *parameters = created.getExceptionParameters(i)
+        if tuple(sorted((p1, p2))) not in without:
+            nonbonded.addException(p1, p2, *parameters)
+    system.addForce(nonbonded)
+    system.addForce(bond_force)
+    positions = [openmm.Vec3(0.15 * i, 0.0, 0.0) for i in range(2 * n)]
+    return topology, system, positions * unit.nanometer
+
+
+def _edit_exception(system, pair, edit):
+    """
+    Change the exception of an atom pair.
+
+    ``edit`` gets its chargeProd [e^2], sigma [nm] and epsilon [kJ/mol] and
+    returns the new ones.
+    """
+    nonbonded = _nonbonded(system)
+    for i in range(nonbonded.getNumExceptions()):
+        p1, p2, *parameters = nonbonded.getExceptionParameters(i)
+        if {p1, p2} == set(pair):
+            md = unit.md_unit_system
+            values = edit(*(v.value_in_unit_system(md) for v in parameters))
+            nonbonded.setExceptionParameters(i, p1, p2, *values)
+            return
+    raise KeyError(pair)
+
+
+@pytest.mark.parametrize(
+    "atoms, pair, edit, message",
+    [
+        (
+            _CHAIN,
+            (4, 7),
+            lambda qq, sigma, eps: (0.9 * qq, sigma, eps),
+            "Coulomb interaction of the 1-4 pair of atoms 4 and 7",
+        ),
+        (
+            _CHAIN,
+            (4, 7),
+            lambda qq, sigma, eps: (qq, sigma, 0.9 * eps),
+            "Lennard-Jones interaction of the 1-4 pair of atoms 4 and 7",
+        ),
+        (
+            _CHAIN,
+            (4, 7),
+            lambda qq, sigma, eps: (0.0, 1.0, 0.0),
+            "1-4 pair of atoms 4 and 7 is scaled by 0, that of atoms 0 and 3 by 0.83",
+        ),
+        (
+            _CHAIN,
+            (4, 7),
+            lambda qq, sigma, eps: (qq * (1 + 1e-8), sigma, eps),
+            "Coulomb interaction of the 1-4 pair of atoms 4 and 7",
+        ),
+        (
+            _CHAIN,
+            (4, 7),
+            lambda qq, sigma, eps: (qq, 1.01 * sigma, eps),
+            "atoms 4 and 7 has a sigma of 0.3333 nm, not the mean 0.33 nm",
+        ),
+        (
+            _HYDROXYL,
+            (5, 8),
+            lambda qq, sigma, eps: (0.01, sigma, eps),
+            "atoms 5 and 8 has a Coulomb interaction",
+        ),
+        (
+            _HYDROXYL,
+            (6, 9),
+            lambda qq, sigma, eps: (qq, sigma, 0.1),
+            "atoms 6 and 9 has a Lennard-Jones interaction",
+        ),
+    ],
+    ids=[
+        "coulomb-scaling",
+        "lj-scaling",
+        "exclusion",
+        "nearly-equal-scaling",
+        "sigma",
+        "coulomb-without-charge",
+        "lj-without-epsilon",
+    ],
+)
+def test_write_lammps_refuses_pair_specific_exception(
+    atoms, pair, edit, message, tmp_path
+):
+    """One exception unlike those of the same molecule next to it is refused"""
+    topology, system, positions = _build_nonbonded(atoms)
+    _edit_exception(system, pair, edit)
+    with pytest.raises(NotImplementedError, match=message):
+        write_lammps(topology, system, positions, tmp_path / "refused")
+
+
+def test_write_lammps_refuses_missing_exception(tmp_path):
+    """A 1-4 pair without an exception interacts in full; the other is scaled"""
+    topology, system, positions = _build_nonbonded(without=[(4, 7)])
+    with pytest.raises(NotImplementedError, match="atoms 4 and 7 is scaled by 1,"):
+        write_lammps(topology, system, positions, tmp_path / "refused")
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {},
+        {"atoms": _HYDROXYL},
+        # (0, 2) is 1-3 and, around the ring, 1-4: excluded like a 1-3 pair
+        {"atoms": _CHAIN + _CHAIN[:2], "bonds": _RING},
+        # no 1-4 pair has an exception: all of them interact in full
+        {"without": [(0, 3), (4, 7)]},
+    ],
+    ids=["chain", "zero-charge-and-epsilon", "ring", "full-1-4"],
+)
+def test_write_lammps_accepts_uniform_exceptions(kwargs, tmp_path):
+    """Exceptions that one special_bonds setting reproduces are exported"""
+    topology, system, positions = _build_nonbonded(**kwargs)
+    path = write_lammps(topology, system, positions, tmp_path / "uniform")
+    assert _count(path, "atoms") == system.getNumParticles()
+
+
+def test_write_lammps_accepts_round_off(tmp_path):
+    """A difference in the last bit, as arithmetic leaves it, is no other scaling"""
+    topology, system, positions = _build_nonbonded()
+    _edit_exception(
+        system,
+        (4, 7),
+        lambda qq, sigma, eps: (
+            math.nextafter(qq, 0.0),
+            math.nextafter(sigma, 1.0),
+            math.nextafter(eps, 1.0),
+        ),
+    )
+    path = write_lammps(topology, system, positions, tmp_path / "round-off")
+    assert _count(path, "atoms") == 8

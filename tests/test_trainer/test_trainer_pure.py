@@ -4,10 +4,15 @@ import re
 
 import jax.numpy as jnp
 import numpy as np
+import optax
 import pytest
 
 from imolcraft.trainer import dmff_utils
-from imolcraft.trainer.base import _broadcast_lr_clip, _nan_recovery_gradients
+from imolcraft.trainer.base import (
+    _broadcast_lr_clip,
+    _build_optimizer,
+    _nan_recovery_gradients,
+)
 from imolcraft.trainer.dmff_utils import neutralize
 from imolcraft.trainer.properties import (
     DISTRIBUTION_TARGETS,
@@ -184,6 +189,31 @@ def test_nan_recovery_gradients_are_small_and_drawn_per_epoch():
     assert float(jnp.max(jnp.abs(first))) < 0.01
     assert jnp.array_equal(first, again)
     assert not jnp.allclose(first, later)
+
+
+def test_nan_recovery_step_leaves_integer_parameters_alone():
+    # the optimizer hands the gradient of an integer leaf on as the update,
+    # where a random fraction would round the integer down
+    params = {
+        "PeriodicTorsionForce": {
+            "k": jnp.array([1.0, 2.0, 3.0, 4.0]),
+            "periodicity": jnp.array([3, 3, 3, 3], dtype=jnp.int32),
+        }
+    }
+    _, optimizer = _build_optimizer(
+        params, ["PeriodicTorsionForce/k"], "adam", [0.01], [1.0]
+    )
+    opt_state = optimizer.init(params)
+    stepped = params
+    for epoch in range(5):
+        grads = _nan_recovery_gradients(stepped, epoch)
+        updates, opt_state = optimizer.update(grads, opt_state)
+        stepped = optax.apply_updates(stepped, updates)
+
+    after = stepped["PeriodicTorsionForce"]
+    assert after["periodicity"].dtype == jnp.int32
+    assert jnp.array_equal(after["periodicity"], jnp.array([3, 3, 3, 3]))
+    assert not jnp.allclose(after["k"], params["PeriodicTorsionForce"]["k"])
 
 
 # -------------------------------------------------------------- trainer.py
