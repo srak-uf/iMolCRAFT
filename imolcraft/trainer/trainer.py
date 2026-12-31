@@ -1076,10 +1076,6 @@ class ThermodynamicTrainer(BaseTrainer):
                 "OpenMM on that platform, whichever software runs the MD."
             ) from error
 
-        # only a plain list or tuple of replicas is walked, as in _checkable
-        kinds = [type(each) for each in (self.target_params, self.validation_params)]
-        if not all(kind is list or kind is tuple for kind in kinds):
-            return
         for idx in range(len(self.target_params)):
             try:
                 # None for a loss function of the user's own

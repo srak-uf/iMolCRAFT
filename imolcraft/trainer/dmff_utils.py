@@ -1,8 +1,6 @@
 #!/usr/bin/env python
-import datetime
 import os
-import pathlib
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 
 import yaml
 import numpy as np
@@ -57,22 +55,6 @@ DEFAULT_SCALAR_METRIC = "relerr"
 
 #: Bin width of an RDF, in angstrom, for a block that gives no ``dr_A``.
 DEFAULT_RDF_DR_A = 0.01
-
-#: Types of the plain data the checks before the first MD read, each taken
-#: exactly and none of its subclasses: the scalars a YAML file gives, and the
-#: paths and NumPy numbers a dict written in Python may hold besides. Lists,
-#: tuples, sets and dicts of plain data, and NumPy arrays of numbers or
-#: strings, are plain as well, see :func:`_is_plain`.
-_PLAIN_SCALARS = (
-    str, int, float, bool, type(None), bytes,
-    datetime.date, datetime.datetime,
-    pathlib.PurePath, pathlib.PurePosixPath, pathlib.PureWindowsPath,
-    pathlib.Path, pathlib.PosixPath, pathlib.WindowsPath,
-    *(
-        kind for kind in set(np.sctypeDict.values())
-        if kind not in (np.object_, np.void)
-    ),
-)
 
 #: Sections of the YAML file.
 YAML_SECTIONS = ("sampling", "targets", "validation")
@@ -594,73 +576,10 @@ def plot_validation_curves(curves: dict, validation_params: dict,
     plt.close(fig)
 
 
-def _is_plain(value):
-    """
-    Whether ``value`` is plain data: one of :data:`_PLAIN_SCALARS`, a NumPy
-    array without objects in it, or a list, tuple, set or dict of plain data.
-
-    Only the type of a value is looked at, and by identity, so that telling
-    an object of another kind apart calls nothing of it.
-    """
-    kind = type(value)
-    if kind is list or kind is tuple or kind is set:
-        return all(_is_plain(item) for item in value)
-    if kind is dict:
-        return all(_is_plain(key) and _is_plain(item) for key, item in value.items())
-    if kind is np.ndarray:
-        return not value.dtype.hasobject
-    return any(kind is plain for plain in _PLAIN_SCALARS)
-
-
-def _checkable(mapping, where, of_blocks=False):
-    """
-    The gate of the checks before the first MD: whether ``mapping`` is theirs
-    to read.
-
-    They read plain data only, as a YAML file or dicts written out in Python
-    give it. What an object of another kind does when it is asked for a key,
-    a number or its items is known to the reader it was made for alone, and
-    asking may leave that reader less; so a mapping that is, or holds,
-    anything else is handed on to the analysis after the MD unchecked.
-
-    Parameters
-    ----------
-    mapping
-        A block of settings, or with ``of_blocks`` what holds blocks under
-        their names: the targets, the pairs of an ``rdf``, the validation
-        section.
-    where : str
-        Its name, for the error.
-    of_blocks : bool, optional
-        Whether ``mapping`` holds blocks, which pass the gate one by one, so
-        that only its keys have to be plain. Default False: a block, whose
-        values have to be plain as well.
-
-    Returns
-    -------
-    bool
-        True for a dict of plain data, which is checked. False for anything
-        that is not plain, which is left alone without a word.
-
-    Raises
-    ------
-    ValueError
-        For plain data that is no dict - None, a number, a list - which
-        cannot hold settings whoever reads it.
-    """
-    try:
-        if type(mapping) is dict:
-            return all(
-                _is_plain(key) and (of_blocks or _is_plain(value))
-                for key, value in mapping.items()
-            )
-        plain = _is_plain(mapping)
-    except RecursionError:
-        # data that holds itself, which the anchors of a YAML file can build
-        return False
-    if plain:
-        raise ValueError(f"{where}: {mapping!r} is not a mapping of settings.")
-    return False
+def _require_mapping(value, where):
+    """Refuse what cannot hold settings, such as None, a number or a list."""
+    if not isinstance(value, Mapping):
+        raise ValueError(f"{where}: {value!r} is not a mapping of settings.")
 
 
 def check_property_blocks(
@@ -686,14 +605,6 @@ def check_property_blocks(
     These are the settings covered, not a proof that the analysis after the
     MD cannot fail: what depends on the trajectory, such as the number of
     frames a fit is left with, cannot be told here.
-
-    Only blocks made of plain data are read, as a YAML file or dicts written
-    out in Python give them: dicts, lists, tuples, strings, numbers,
-    booleans, None, NumPy numbers and arrays, paths. A block that holds
-    anything else - an open file, an iterator, an object of a class of one's
-    own, a dict subclass - is left unchecked for the analysis, and so is
-    whatever holds blocks without being a dict; :func:`_checkable` is the
-    gate that decides.
 
     Only what stops a run after its MD, or spoils the standard loss, is
     refused. What a run goes through with is reported with a ``UserWarning``
@@ -743,28 +654,26 @@ def check_property_blocks(
     where = "the targets"
     try:
         named = []
-        if _checkable(target_params, where, of_blocks=True):
-            for prop, target in target_params.items():
-                if prop not in REQUIRED_TARGET_KEYS:
-                    continue
-                where = f"target {prop}"
-                if prop in SCALAR_TARGETS or _checkable(target, where, of_blocks=True):
-                    named += [
-                        (f"target {name}", prop, name, block)
-                        for name, block in _target_blocks(prop, target)
-                    ]
-        where = "the validation blocks"
-        if _checkable(validation_params, where, of_blocks=True):
+        _require_mapping(target_params, where)
+        for prop, target in target_params.items():
+            if prop not in REQUIRED_TARGET_KEYS:
+                continue
+            where = f"target {prop}"
+            _require_mapping(target, where)
             named += [
-                (f"validation target {name}", None, name, block)
-                for name, block in validation_params.items()
+                (f"target {name}", prop, name, block)
+                for name, block in _target_blocks(prop, target)
             ]
+        where = "the validation blocks"
+        _require_mapping(validation_params, where)
+        named += [
+            (f"validation target {name}", None, name, block)
+            for name, block in validation_params.items()
+        ]
 
         blocks = []
         for where, prop, name, block in named:
-            # the one gate every block passes before anything of it is read
-            if not _checkable(block, where):
-                continue
+            _require_mapping(block, where)
             is_target = prop is not None
             if is_target:
                 _require_target_keys(prop, name, block)
