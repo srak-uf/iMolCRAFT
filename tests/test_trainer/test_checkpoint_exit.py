@@ -91,7 +91,7 @@ def test_an_interrupted_fit_writes_nothing_on_the_way_out(tmp_path):
     assert stub.epochs == [0, 1]
 
 
-@pytest.mark.parametrize("frequency", [0, -1, 2.5])
+@pytest.mark.parametrize("frequency", [0, -1, 2.5, float("inf"), float("nan")])
 def test_a_frequency_that_is_no_epoch_count_stops_fit_before_it_steps(
     frequency, tmp_path
 ):

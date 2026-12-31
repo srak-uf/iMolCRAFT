@@ -710,7 +710,7 @@ class BaseTrainer:
             Frequency (in epochs) to write checkpoints (default: 100). One is
             written after the last epoch as well, whatever the frequency.
         """
-        if checkpoint_frequency < 1 or checkpoint_frequency != int(checkpoint_frequency):
+        if checkpoint_frequency < 1 or checkpoint_frequency % 1 != 0:
             raise ValueError(
                 "checkpoint_frequency must be a whole number of epochs, 1 or "
                 f"more, got {checkpoint_frequency!r}"
