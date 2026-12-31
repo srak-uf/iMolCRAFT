@@ -1222,9 +1222,40 @@ class Crafter:
     # ------------------------------------------------------------------
     # dihedral scans
     # ------------------------------------------------------------------
+    def _dihedral_calculator(self, key):
+        """
+        The ``DihedralCalculator`` of a molecule, made on first use from its
+        optimized geometry, if there is one, and its net charge. It is made
+        anew, without its scans, when the net charge has changed since.
+        """
+        info = self.mol_info[key]
+        calculator, netcharge = info["DihedCalc"], info["netcharge"]
+        if calculator is not None and netcharge in (None, calculator.nc):
+            return calculator
+
+        if netcharge is None:
+            warnings.warn(
+                f"The net charge of {key} is not set, so its dihedrals are "
+                "scanned as those of a neutral molecule. If it is an ion, run "
+                f"prep() or set mol_info[{key!r}]['netcharge'] and scan again."
+            )
+            netcharge = 0
+        if isinstance(info["aseatoms_stable"], Atoms):
+            atoms = info["aseatoms_stable"]
+        else:
+            atoms = info["aseatoms_list"][0]
+        info["DihedCalc"] = DihedralCalculator(
+            atoms=atoms, label=key, nc=netcharge, directory=info["directory"]
+        )
+        return info["DihedCalc"]
+
     def get_dihedral_qm(self, keys=None, do_calc=True, reuse=False):
         """
         Get dihedral angles using quantum mechanical calculations
+
+        Each molecule is scanned with the net charge ``prep()`` assigned, as a
+        singlet. The first scan of one without a net charge takes it for
+        neutral, with a warning.
 
         Parameters
         ----------
@@ -1236,31 +1267,34 @@ class Crafter:
             is read from its log instead of being run again. Default is False.
         """
         for key in self._keys_or_all(keys):
-            info = self.mol_info[key]
-            if isinstance(info["aseatoms_stable"], Atoms):
-                atoms = info["aseatoms_stable"]
-            else:
-                atoms = info["aseatoms_list"][0]
+            self._dihedral_calculator(key).do_qmscan(do_calc=do_calc, reuse=reuse)
 
-            if info["DihedCalc"] is None:
-                info["DihedCalc"] = DihedralCalculator(
-                    atoms=atoms, label=key, directory=info["directory"]
-                )
-
-            info["DihedCalc"].do_qmscan(do_calc=do_calc, reuse=reuse)
-
-    def get_dihedral_ff(self, keys=None, do_calc=True):
+    def get_dihedral_ff(self, ffxml, keys=None, angles=None, ini_geom="QM"):
         """
-        Get dihedral angles using force field parameters
+        Scan the dihedral angles of the molecules with a force field
 
         Parameters
         ----------
-        keys: list of keys to get dihedral angles
-        do_calc: bool
-            If True, perform dihedral angle scan calculation. Default is True.
+        ffxml: str
+            Force field XML file to scan with. It has to hold every molecule
+            of ``keys``: a ``gaffxml_{i}.xml`` of ``get_ffxml()`` covers the
+            one molecule it was written for.
+        keys: list of keys to scan the dihedral angles of
+        angles: "QM", list of float or None
+            Angles to scan, in degrees, as ``DihedralCalculator.do_ffscan``
+            takes them. Read with ``ini_geom="FF"`` only: the geometries of
+            the QM scan are relaxed at the angles they have, whatever is
+            given here.
+        ini_geom: str
+            "QM" (default) relaxes the geometries of the QM scan, which
+            ``get_dihedral_qm`` has to have run for; "FF" starts from the
+            geometry of the molecule and needs no QM scan, unless ``angles``
+            is "QM".
         """
         for key in self._keys_or_all(keys):
-            self.mol_info[key]["DihedCalc"].do_ffscan(do_calc=do_calc)
+            self._dihedral_calculator(key).do_ffscan(
+                ffxml, angles=angles, ini_geom=ini_geom
+            )
 
     # ------------------------------------------------------------------
     # persistence

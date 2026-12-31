@@ -220,6 +220,17 @@ fixes and backwards-compatible additions moves the patch number.
 - `parser_dmffyaml` reports a missing `gt` or `weight` of an `rdf` / `adf`
   target when the file is parsed, as it does for a scalar target. It used to
   surface as a bare `KeyError` once the trainer was set up.
+- `Crafter.get_dihedral_ff` works. Every call failed, since it handed no
+  force field on. It is now `get_dihedral_ff(ffxml,
+  keys=None, angles=None, ini_geom="QM")`; the `do_calc` argument is gone.
+- `Crafter.get_dihedral_qm` scans a molecule with its net charge. It was left
+  out, so that an ion failed with an RDKit error or could be scanned as a
+  neutral molecule. The first scan of a molecule without a net charge still takes
+  it for neutral, now with a warning. When the net charge has changed since the last scan, the
+  scans of the old charge are dropped, also those restored from a pickle.
+- `DihedralCalculator.do_ffscan` says so when the QM scan it is to take the
+  geometries or angles from is missing, instead of raising an `IndexError` or
+  scanning no angle.
 - A trainer takes a list for `lr` next to one number for `clip`, and the
   other way round. A list for `lr` alone raised `TypeError`, and a list for
   `clip` alone was handed to the optimizer whole for every parameter type.
