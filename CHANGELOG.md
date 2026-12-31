@@ -85,10 +85,59 @@ fixes and backwards-compatible additions moves the patch number.
   section, in every target and validation block and at the top level of the
   file, and `Crafter` in its `charge`, `forcefield` and `structure` sections
   and, with `software: psi4`, in `geoopt`; the warning names the key that was
-  probably meant. A `structure.type` other than `crystal` or `liquid`, and
-  `device`, `md_log` or `md_logfile` in a `sampling` section (the trainer takes
-  them as arguments), are reported the same way. These are `UserWarning`s:
-  every file that was read before is still read.
+  probably meant. `device`, `md_log` or `md_logfile` in a `sampling` section
+  (the trainer takes them as arguments) are reported the same way. These are
+  `UserWarning`s: no file is refused for a key nothing reads.
+- **`Crafter` checks its settings when the YAML file is read**, before any QM
+  runs. A value the step that reads it cannot work with raises a `ValueError`
+  that names the key and the values it takes: an unknown `geoopt.software`,
+  `charge.type`, `forcefield.fftype` or `structure.type`, `am1bcc` together
+  with `psi4`, a charge scale that is not one number, a `repeat` that is
+  neither a positive integer nor three of them and, for a liquid, an unknown
+  word for `fixed_property` or `priority_property`, a `molecules` that holds
+  no file, a `nmols` without a positive whole number for each of them, and a
+  `cell_A` or `density_kgm3` its pair of properties reads and cannot work
+  with. A `structure` without its `cif`, or without `molecules` or `nmols`,
+  raises a `KeyError`. These used to surface after the geometry optimizations
+  (the `charge` settings) or in `build()`, after the charge fits as well.
+
+  A setting that works, but probably not as it was meant, or that only one
+  of the steps needs, is read with a `UserWarning`: a `charge.software` other
+  than `psi4` or `g16` where RESP is fitted (Gaussian is run, as for every
+  name but `psi4`; for `am1bcc` antechamber alone is run, whatever the
+  software, and nothing is said); a `geoopt` section without `software`, a
+  `forcefield` section without `fftype` and a liquid without the `cell_A` or
+  `density_kgm3` its pair reads (one call of `prep()` or `build()` needs
+  them, another does not); an `iontype` that is neither a bundled name nor a
+  file (it is read for a monatomic ion only); more entries in `nmols` than in
+  `molecules`; a mapping in the place of the list of `nmols` (read by index)
+  or of `molecules` (read for its keys); a `cell_A` of three lengths and
+  three angles that are not 90 degrees (packmol packs the rectangular box of
+  the lengths); and `cell` / `cell` or `density` / `density` for
+  `fixed_property` / `priority_property`, which are not implemented and pack
+  the numbers of `nmols` into `cell_A` as they stand. `build()` now reads
+  `nmols` as `prep()` does, by index and with `int`, so that `10.0`, `"10"`
+  and, where the numbers are derived, a mapping give a box instead of
+  stopping in `math.gcd`. Only the files of the `structure.type` are looked
+  up: a `cif` left in the section of a liquid used to be, and the `molecules`
+  were then not looked for next to the YAML file.
+
+  Four kinds of file that ran before are known to be refused: one with a
+  YAML boolean in the place of a number (`charge_scale_ion: false` scaled the
+  charge of every ion to zero, and `true` counted as 1, as a number of
+  molecules, a repetition, a density or an angle of the cell as well) or
+  with a charge scale of `.inf` or `.nan`; one that built an empty system or
+  atoms on top of each other, with a `repeat` of zero or of more than three
+  numbers or with an empty `molecules`; one with a value its step could
+  never work with whose step was never run, such as an unknown
+  `geoopt.software` with `prep(do_opt=False)`, or a wrong `fftype`, `repeat`
+  or number of molecules in a file that was handed to `prep()` alone; and
+  one with a list in the place of a charge scale (`charge_scale_ion: [0.8]`,
+  which NumPy stretched over the charge of a cation). A section that is not
+  a mapping is not looked into, as before, and neither are settings put on a
+  `Crafter` by hand. A net charge that cannot be worked out is reported by
+  `get_rdkitmol` with the molecule it belongs to, instead of `nc must be an
+  integer, but got None`.
 - `python -m imolcraft.config {crafter,trainer}` prints a commented template of
   the YAML file `Crafter` or `parser_dmffyaml` reads;
   `imolcraft.config.template(kind)` returns it as a string. The trainer
