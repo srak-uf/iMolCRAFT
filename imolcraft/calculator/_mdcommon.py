@@ -44,6 +44,18 @@ def resolve_nonbondedmethod(name):
     return NONBONDED_METHODS[name]
 
 
+def _md_log_mode(md_log):
+    """
+    The entry of :data:`MD_LOG_MODES` an ``md_log`` setting asks for. None
+    reads as ``"none"`` and the case does not matter; anything else is
+    refused.
+    """
+    mode = "none" if md_log is None else str(md_log).lower()
+    if mode not in MD_LOG_MODES:
+        raise ValueError(f"md_log must be one of {MD_LOG_MODES}, got {md_log!r}")
+    return mode
+
+
 @contextlib.contextmanager
 def _open_md_log(md_log, md_logfile, trajectory):
     """
@@ -53,9 +65,7 @@ def _open_md_log(md_log, md_logfile, trajectory):
     then emit nothing at all), or a freshly opened file for ``"file"``. Only a
     file opened here is closed on exit; ``sys.stdout`` is left alone.
     """
-    mode = "none" if md_log is None else str(md_log).lower()
-    if mode not in MD_LOG_MODES:
-        raise ValueError(f"md_log must be one of {MD_LOG_MODES}, got {md_log!r}")
+    mode = _md_log_mode(md_log)
     if mode == "none":
         yield None
         return

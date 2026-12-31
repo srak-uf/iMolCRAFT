@@ -1,4 +1,5 @@
 import copy
+import math
 import os
 import pickle
 import shutil
@@ -31,10 +32,16 @@ from .asemol import (
     aseatoms2pdb,
     asemol_wrapper,
     cast_molecules,
+    check_packmol_seed,
     merge_asemols,
     pdb2packmol,
 )
-from .ffxml import DEFAULT_ION_FFXML, gafftemplate2xml
+from .ffxml import (
+    BUNDLED_ION_FFXML,
+    DEFAULT_ION_FFXML,
+    gafftemplate2xml,
+    resolve_ion_ffxml,
+)
 from ..provenance import provenance_fields
 from .gaffil_generators import GAFFilTemplateGenerator
 
@@ -95,6 +102,7 @@ STRUCTURE_KEYS = {
         "priority_property",
         "density_kgm3",
         "cell_A",
+        "seed",
     ),
 }
 
@@ -113,6 +121,28 @@ GEOOPT_DEFAULTS = {
         "basis": "6-311+g(2d,p)",
     },
 }
+
+#: QM programs ``software`` may name, in ``geoopt`` and in ``charge`` alike.
+QM_SOFTWARE = tuple(GEOOPT_DEFAULTS)
+
+#: The words ``pdb2packmol`` takes for ``fixed_property`` and for
+#: ``priority_property`` of a liquid; it refuses any other.
+FIXED_PROPERTIES = ("nmols", "cell", "density")
+PRIORITY_PROPERTIES = ("cell", "density")
+
+#: The pairs of them ``pdb2packmol`` implements, with the keys ``build()``
+#: reads for each besides ``molecules`` and ``nmols``. For a pair of valid
+#: words that is not here it packs the numbers of ``nmols`` into ``cell_A``
+#: as they stand, which is what ``nmols`` / ``cell`` asks for.
+LIQUID_PAIRS = {
+    ("nmols", "cell"): ("cell_A",),
+    ("nmols", "density"): ("density_kgm3",),
+    ("cell", "density"): ("cell_A", "density_kgm3"),
+    ("density", "cell"): ("cell_A", "density_kgm3"),
+}
+
+#: The pair of a liquid that names neither property.
+DEFAULT_LIQUID_PAIR = ("cell", "density")
 
 #: Net charge of monatomic ions identified by their chemical symbol.
 MONATOMIC_ION_CHARGES = {
@@ -133,6 +163,281 @@ def _resolve_path(path: str, basedir: str, description: str) -> str:
     if os.path.isfile(candidate):
         return candidate
     raise FileNotFoundError(f"{description} not found: {path}")
+
+
+def _check_choice(key, value, valid):
+    """Refuse the value of a setting that is not one of ``valid``."""
+    # a list of the values, so that one that cannot be hashed is reported too
+    if value not in list(valid):
+        raise ValueError(
+            f"{key} is {value!r}; valid values are "
+            f"{', '.join(repr(choice) for choice in valid)}."
+        )
+
+
+def _number(value, text=False):
+    """
+    The finite number ``value`` is, as a float; None if it is none
+
+    Whatever a YAML file can hold comes back as one or the other. A boolean is
+    no number here, although Python counts with it: ``false`` would scale
+    every charge to zero. Neither is an integer too large for a float. With
+    ``text`` a string is read as ``float`` reads it, for a number that was
+    written in quotes.
+    """
+    kinds = (int, float, str) if text else (int, float)
+    if isinstance(value, bool) or not isinstance(value, kinds):
+        return None
+    try:
+        number = float(value)
+    except (ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _whole(value):
+    """
+    The whole number ``int`` makes of ``value``, None if it makes none
+
+    ``prep()`` and ``build()`` read every entry of ``nmols`` with ``int``,
+    which takes ``10.0`` and ``"10"`` as well. A fraction it would cut off and
+    a boolean are no numbers of molecules.
+    """
+    if isinstance(value, bool):
+        return None
+    try:
+        whole = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return None if isinstance(value, float) and whole != value else whole
+
+
+def _check_settings(geoopt, charge, forcefield):
+    """
+    Check the QM and force field settings before any step is run
+
+    A value the step that reads it cannot work with is refused. It used to
+    surface where it is first read: a ``charge`` setting after the geometry
+    optimizations, a ``forcefield`` setting in ``build()``, after the charge
+    fits as well. A setting that works, but probably not as it was meant, and
+    one that cannot be judged before the step that reads it is known to run,
+    are reported with a warning. A section that is not a mapping is not
+    looked into.
+    """
+    if isinstance(geoopt, dict):
+        if geoopt.get("software") is None:
+            warnings.warn(
+                "geoopt.software is not set: prep() needs it, "
+                f"{' or '.join(repr(name) for name in QM_SOFTWARE)}, to "
+                "optimize the geometries. prep(do_opt=False) does not."
+            )
+        else:
+            _check_choice("geoopt.software", geoopt["software"], QM_SOFTWARE)
+
+    if isinstance(charge, dict):
+        software = charge.get("software")
+        # left out, the type is resp; written, None is no type either
+        charge_type = charge.get("type", "resp")
+        _check_choice("charge.type", charge_type, VALID_CHARGE_TYPES)
+        if charge_type == "am1bcc":
+            # antechamber alone is run, whatever the software is called;
+            # the calculator of Psi4 is the one that cannot start it
+            if software == "psi4":
+                raise ValueError(
+                    "charge.type is 'am1bcc' with charge.software 'psi4': "
+                    "Psi4 fits 'resp' only. AM1-BCC is run by antechamber, "
+                    "with any other software or none."
+                )
+        # left out or left empty it is Gaussian as well, but by default
+        elif software is not None and software not in list(QM_SOFTWARE):
+            warnings.warn(
+                f"charge.software is {software!r}: Gaussian is run for the "
+                "RESP fit, as for every name but 'psi4'. The name of Gaussian "
+                "is 'g16'."
+            )
+
+    if isinstance(forcefield, dict):
+        gaff_versions = GAFFilTemplateGenerator.INSTALLED_FORCEFIELDS
+        if forcefield.get("fftype") is None:
+            warnings.warn(
+                "forcefield.fftype is not set: build() and get_ffxml() need "
+                f"it, one of {', '.join(gaff_versions)}."
+            )
+        else:
+            _check_choice("forcefield.fftype", forcefield["fftype"], gaff_versions)
+        for key in ("charge_scale_ion", "charge_scale_neutral"):
+            scale = forcefield.get(key)
+            # left empty, the charges are not scaled
+            if scale is not None and _number(scale) is None:
+                raise ValueError(
+                    f"forcefield.{key} is {scale!r}; it takes one number."
+                )
+        iontype = forcefield.get("iontype")
+        # no element is asked for, so the name of a bundled force field
+        # resolves to the default library and a path to where it is looked for
+        if iontype is not None and not (
+            isinstance(iontype, str)
+            and os.path.isfile(resolve_ion_ffxml(iontype, symbol=""))
+        ):
+            warnings.warn(
+                f"forcefield.iontype is {iontype!r}: neither a bundled ion "
+                f"force field ({', '.join(BUNDLED_ION_FFXML)}; case is "
+                "ignored) nor an XML file found as given or in the ffxml "
+                "directory of openmmforcefields. build() fails on it if the "
+                "system holds a monatomic ion."
+            )
+
+
+def _check_structure(structure):
+    """
+    Check the ``structure`` section before any step is run
+
+    ``build()`` reads most of it, after the QM of ``prep()``, which a value
+    it cannot work with used to cost. Such a value is refused; a key only
+    ``build()`` needs and a setting that packs something else than it seems
+    to say are reported with a warning, as in ``_check_settings``.
+    """
+    if not isinstance(structure, dict):
+        structure = {}
+    structure_type = structure.get("type")
+    _check_choice("structure.type", structure_type, STRUCTURE_KEYS)
+
+    if structure_type == "crystal":
+        cif = structure.get("cif")
+        if cif is None:
+            raise KeyError("Missing cif in the structure section (type crystal).")
+        if not isinstance(cif, str):
+            raise ValueError(
+                f"structure.cif is {cif!r}; it takes the path of a structure file."
+            )
+        # left out, the cell is not repeated; written, None is no repetition
+        if "repeat" in structure:
+            repeat = structure["repeat"]
+            # one integer repeats along all three axes, as ASE reads it
+            axes = repeat if isinstance(repeat, (list, tuple)) else [repeat] * 3
+            if len(axes) != 3 or not all(type(n) is int and n > 0 for n in axes):
+                raise ValueError(
+                    f"structure.repeat is {repeat!r}; it takes a positive "
+                    "integer or three of them, e.g. [2, 2, 2]."
+                )
+        return
+
+    missing = [key for key in ("molecules", "nmols") if structure.get(key) is None]
+    if missing:
+        raise KeyError(
+            f"Missing {', '.join(missing)} in the structure section (type liquid)."
+        )
+    molecules = structure["molecules"]
+    # from_yaml walks it for the files, which a mapping answers with its keys
+    if not isinstance(molecules, (list, tuple, dict, set)) or not molecules:
+        raise ValueError(
+            f"structure.molecules is {molecules!r}; it takes a list of PDB "
+            "files, one per species."
+        )
+    for index, molfile in enumerate(molecules):
+        if not isinstance(molfile, str):
+            raise ValueError(
+                f"structure.molecules[{index}] is {molfile!r}; it takes the "
+                "path of a PDB file."
+            )
+    if isinstance(molecules, (dict, set)):
+        warnings.warn(
+            f"structure.molecules is a {type(molecules).__name__}, not a list: "
+            "the files are read in the order its entries (the keys of a "
+            "mapping) come in, which a set does not fix."
+        )
+
+    fixed = structure.get("fixed_property", DEFAULT_LIQUID_PAIR[0])
+    priority = structure.get("priority_property", DEFAULT_LIQUID_PAIR[1])
+    _check_choice("structure.fixed_property", fixed, FIXED_PROPERTIES)
+    _check_choice("structure.priority_property", priority, PRIORITY_PROPERTIES)
+    if (fixed, priority) in LIQUID_PAIRS:
+        reads = LIQUID_PAIRS[(fixed, priority)]
+    else:
+        reads = ("cell_A",)
+        warnings.warn(
+            f"structure.fixed_property {fixed!r} with "
+            f"structure.priority_property {priority!r} is not one of the "
+            "pairs that are implemented "
+            f"({', '.join(' / '.join(pair) for pair in LIQUID_PAIRS)}): "
+            "build() packs the numbers of nmols into cell_A as they stand, "
+            "and density_kgm3 is not honoured. That is nmols / cell."
+        )
+    missing = [key for key in reads if structure.get(key) is None]
+    if missing:
+        warnings.warn(
+            f"Missing {', '.join(missing)} in the structure section: build() "
+            f"needs {', '.join(reads)} for fixed_property {fixed!r} with "
+            f"priority_property {priority!r}."
+        )
+    # the numbers are derived from the box and the density: nmols is a ratio
+    # then, reduced with all of its entries, and the box is computed with
+    derived = reads == ("cell_A", "density_kgm3")
+
+    nmols = structure["nmols"]
+    # prep() and the packing read it by index, which a mapping answers too
+    counts = nmols
+    if isinstance(nmols, dict):
+        counts = [nmols.get(index) for index in range(len(molecules))]
+    if (
+        not isinstance(counts, (list, tuple))
+        or len(counts) < len(molecules)
+        or not all((_whole(n) or 0) > 0 for n in counts[: len(molecules)])
+        or (derived and None in [_whole(n) for n in counts[len(molecules) :]])
+    ):
+        raise ValueError(
+            f"structure.nmols is {nmols!r}; it takes one positive whole "
+            f"number for each of the {len(molecules)} structure.molecules."
+        )
+    if isinstance(nmols, dict):
+        warnings.warn(
+            "structure.nmols is a mapping, not a list: its entries 0 to "
+            f"{len(molecules) - 1} are read as the numbers of the "
+            "structure.molecules, in their order."
+        )
+    elif len(nmols) > len(molecules):
+        warnings.warn(
+            f"structure.nmols has {len(nmols)} entries for the "
+            f"{len(molecules)} structure.molecules: the entries past those "
+            "stand for no species and are not packed."
+        )
+
+    # a key the pair does not read may hold anything, as before
+    cell = structure.get("cell_A")
+    if "cell_A" in reads and cell is not None:
+        # a length that is only written into the input of packmol may be a
+        # number in quotes, which is written as the number is; one the
+        # numbers of molecules are derived from enters their arithmetic.
+        # The angles go to ASE alone, which reads a number in quotes
+        sides = []
+        if isinstance(cell, (list, tuple)):
+            sides = [
+                _number(x, text=not derived or index >= 3)
+                for index, x in enumerate(cell)
+            ]
+        # ASE, which sets the cell of the box, reads six numbers as three
+        # lengths and three angles; packmol is given the lengths alone
+        if len(sides) not in (3, 6) or None in sides or min(sides[:3]) <= 0:
+            raise ValueError(
+                f"structure.cell_A is {cell!r}; it takes three positive box "
+                "lengths in angstrom, e.g. [40, 40, 40] (the three angles of "
+                "the cell, in degrees, may follow them)."
+            )
+        if sides[3:] not in ([], [90.0, 90.0, 90.0]):
+            warnings.warn(
+                f"structure.cell_A is {cell!r}, with angles other than 90 "
+                "degrees: packmol packs the molecules into the rectangular "
+                "box of the three lengths, and the angles only go into the "
+                "cell that is written with the result."
+            )
+    density = structure.get("density_kgm3")
+    if "density_kgm3" in reads and density is not None and not (
+        (_number(density) or 0) > 0
+    ):
+        raise ValueError(
+            f"structure.density_kgm3 is {density!r}; it takes a positive "
+            "number, in kg/m^3."
+        )
 
 
 def _extract_ring(nxmol):
@@ -229,7 +534,12 @@ class Crafter:
         All four are required. A key inside one of them that nothing reads is
         reported with a ``UserWarning`` naming the key that was probably
         meant; :func:`imolcraft.config.template` returns a commented file to
-        start from.
+        start from. A value the step that reads it cannot work with is
+        refused here, with a ``ValueError`` naming the key and the values it
+        takes, rather than after the QM calculations of ``prep()``; the
+        changelog lists the values that ran before and are refused. A key
+        only ``build()`` needs and a setting that will probably not do what
+        was meant are reported with a ``UserWarning``.
 
         Parameters
         ----------
@@ -242,17 +552,24 @@ class Crafter:
         self.params_ff = data["forcefield"]
         self.structure = data["structure"]
 
-        # structure files may be given relative to the YAML file
+        # structure files may be given relative to the YAML file. Only those
+        # of the type are looked up: a cif left in the section of a liquid
+        # used to be, and its molecules then were not
         basedir = os.path.dirname(filename)
-        if "cif" in self.structure.keys():
+        if self.structure["type"] == "crystal":
             self.structure["cif"] = _resolve_path(
                 self.structure["cif"], basedir, "CIF file"
             )
-        elif "molecules" in self.structure.keys():
+        else:
             self.structure["molecules"] = [
                 _resolve_path(molfile, basedir, "Molecule file")
                 for molfile in self.structure["molecules"]
             ]
+
+        # a seed packmol cannot take would only stop build(), after the QM
+        seed = self.structure.get("seed")
+        if self.structure.get("type") == "liquid" and seed is not None:
+            check_packmol_seed(seed)
 
     def _parser_yaml(self, filename):
         with open(filename, "r") as file:
@@ -286,19 +603,18 @@ class Crafter:
         warn_unknown_keys(charge, CHARGE_KEYS, "the charge section")
         warn_unknown_keys(forcefield, FORCEFIELD_KEYS, "the forcefield section")
         structure_type = structure.get("type")
-        # a list of the names, so that a type that cannot be hashed is reported too
+        # a list of the names, so that a type that cannot be hashed is not
+        # looked up; _check_structure refuses it, as any other type but these
         if structure_type in list(STRUCTURE_KEYS):
             warn_unknown_keys(
                 structure,
                 STRUCTURE_KEYS[structure_type],
                 f"the structure section (type {structure_type})",
             )
-        else:
-            warnings.warn(
-                f"structure.type is {structure_type!r}, not one of "
-                f"{list(STRUCTURE_KEYS)}: prep() reads no structure and build() "
-                "cannot build one."
-            )
+        # the sections as they were read: an empty mapping is checked, a
+        # section that is not a mapping is not
+        _check_settings(data["geoopt"], data["charge"], data["forcefield"])
+        _check_structure(data["structure"])
 
         return data
 
@@ -513,14 +829,27 @@ class Crafter:
 
     def _build_liquid_pdb(self):
         """Pack the molecules with packmol and return the bonded PDB."""
+        # the numbers of molecules as prep() reads them: by index, which a
+        # mapping answers as well, and with int(), which takes 10.0 and "10"
+        # too. packmol and math.gcd take neither
+        nmols = self.structure.get("nmols", None)
+        if isinstance(nmols, dict):
+            nmols = [nmols[i] for i in range(len(self.structure["molecules"]))]
+        if nmols is not None:
+            nmols = [n if _whole(n) is None else int(n) for n in nmols]
         bonds, _, _ = pdb2packmol(
             self.structure["molecules"],
-            fixed_property=self.structure.get("fixed_property", "cell"),
-            priority_property=self.structure.get("priority_property", "density"),
-            nmols=self.structure.get("nmols", None),
+            fixed_property=self.structure.get(
+                "fixed_property", DEFAULT_LIQUID_PAIR[0]
+            ),
+            priority_property=self.structure.get(
+                "priority_property", DEFAULT_LIQUID_PAIR[1]
+            ),
+            nmols=nmols,
             density=self.structure.get("density_kgm3", None),
             cell=self.structure.get("cell_A", None),
             outfile="supercell.pdb",
+            seed=self.structure.get("seed", None),
         )
         pdb = PDBFile("supercell.pdb")
         self._add_bonds_to_topology(pdb, bonds)
@@ -545,6 +874,21 @@ class Crafter:
             if self.mol_info[key]["netcharge"] is None:
                 self._assign_totalcharge()
                 break
+
+        unknown = [
+            f"{key} ({self.mol_info[key]['symbol']})"
+            for key in keys
+            if self.mol_info[key]["netcharge"] is None
+        ]
+        if unknown:
+            raise ValueError(
+                f"The net charge of {', '.join(unknown)} could not be worked "
+                "out: with an odd number of electrons each is taken for an "
+                "ion, and the charge the other molecules leave does not divide "
+                "evenly among them. Read the structure and set "
+                "mol_info[key]['netcharge'] for these yourself, then run the "
+                "steps of prep() one by one; prep() itself guesses anew."
+            )
 
         for key in keys:
             nc = self.mol_info[key]["netcharge"]
@@ -878,9 +1222,40 @@ class Crafter:
     # ------------------------------------------------------------------
     # dihedral scans
     # ------------------------------------------------------------------
+    def _dihedral_calculator(self, key):
+        """
+        The ``DihedralCalculator`` of a molecule, made on first use from its
+        optimized geometry, if there is one, and its net charge. It is made
+        anew, without its scans, when the net charge has changed since.
+        """
+        info = self.mol_info[key]
+        calculator, netcharge = info["DihedCalc"], info["netcharge"]
+        if calculator is not None and netcharge in (None, calculator.nc):
+            return calculator
+
+        if netcharge is None:
+            warnings.warn(
+                f"The net charge of {key} is not set, so its dihedrals are "
+                "scanned as those of a neutral molecule. If it is an ion, run "
+                f"prep() or set mol_info[{key!r}]['netcharge'] and scan again."
+            )
+            netcharge = 0
+        if isinstance(info["aseatoms_stable"], Atoms):
+            atoms = info["aseatoms_stable"]
+        else:
+            atoms = info["aseatoms_list"][0]
+        info["DihedCalc"] = DihedralCalculator(
+            atoms=atoms, label=key, nc=netcharge, directory=info["directory"]
+        )
+        return info["DihedCalc"]
+
     def get_dihedral_qm(self, keys=None, do_calc=True, reuse=False):
         """
         Get dihedral angles using quantum mechanical calculations
+
+        Each molecule is scanned with the net charge ``prep()`` assigned, as a
+        singlet. The first scan of one without a net charge takes it for
+        neutral, with a warning.
 
         Parameters
         ----------
@@ -892,31 +1267,34 @@ class Crafter:
             is read from its log instead of being run again. Default is False.
         """
         for key in self._keys_or_all(keys):
-            info = self.mol_info[key]
-            if isinstance(info["aseatoms_stable"], Atoms):
-                atoms = info["aseatoms_stable"]
-            else:
-                atoms = info["aseatoms_list"][0]
+            self._dihedral_calculator(key).do_qmscan(do_calc=do_calc, reuse=reuse)
 
-            if info["DihedCalc"] is None:
-                info["DihedCalc"] = DihedralCalculator(
-                    atoms=atoms, label=key, directory=info["directory"]
-                )
-
-            info["DihedCalc"].do_qmscan(do_calc=do_calc, reuse=reuse)
-
-    def get_dihedral_ff(self, keys=None, do_calc=True):
+    def get_dihedral_ff(self, ffxml, keys=None, angles=None, ini_geom="QM"):
         """
-        Get dihedral angles using force field parameters
+        Scan the dihedral angles of the molecules with a force field
 
         Parameters
         ----------
-        keys: list of keys to get dihedral angles
-        do_calc: bool
-            If True, perform dihedral angle scan calculation. Default is True.
+        ffxml: str
+            Force field XML file to scan with. It has to hold every molecule
+            of ``keys``: a ``gaffxml_{i}.xml`` of ``get_ffxml()`` covers the
+            one molecule it was written for.
+        keys: list of keys to scan the dihedral angles of
+        angles: "QM", list of float or None
+            Angles to scan, in degrees, as ``DihedralCalculator.do_ffscan``
+            takes them. Read with ``ini_geom="FF"`` only: the geometries of
+            the QM scan are relaxed at the angles they have, whatever is
+            given here.
+        ini_geom: str
+            "QM" (default) relaxes the geometries of the QM scan, which
+            ``get_dihedral_qm`` has to have run for; "FF" starts from the
+            geometry of the molecule and needs no QM scan, unless ``angles``
+            is "QM".
         """
         for key in self._keys_or_all(keys):
-            self.mol_info[key]["DihedCalc"].do_ffscan(do_calc=do_calc)
+            self._dihedral_calculator(key).do_ffscan(
+                ffxml, angles=angles, ini_geom=ini_geom
+            )
 
     # ------------------------------------------------------------------
     # persistence

@@ -2,6 +2,7 @@ from dmff.common.nblist import NoCutoffNeighborList
 from typing import List, Union, Optional, Callable, Any, Tuple
 from dmff.mbar import MBAREstimator, Sample, OpenMMSampleState
 import pickle
+import openmm
 from openmm import app
 from openmm.app import ForceField, Modeller
 import jax.numpy as jnp
@@ -11,6 +12,7 @@ from jax import value_and_grad, jit
 from jax.tree_util import tree_leaves, tree_map, tree_structure
 from ..calculator.md import MDCalculator, resolve_nonbondedmethod
 from ..trainer.dmff_utils import (
+    check_property_blocks,
     update_rescharges_from_params,
     update_ffinfo_from_rescharges,
     update_ffinfo_from_params,
@@ -23,11 +25,13 @@ from ..trainer.dmff_utils import (
     plot_validation_curves,
     get_chgparams_from_rescharges,
 )
-from .loss import _NPT_ENSEMBLES
+from .loss import _NPT_ENSEMBLES, _distribution_loss, standard_loss_settings
+from .properties import DISTRIBUTION_TARGETS
 from .base import (
     BaseTrainer,
     _loss_is_invalid,
     _print_memory,
+    _replacing,
     plot_learning_curve,
 )
 from ..provenance import provenance_fields
@@ -226,11 +230,23 @@ class _ScanTrainerMixin:
         return path
 
     def _push_params_to_ff(self) -> None:
-        """Write the optimized parameters back into the Hamiltonian."""
+        """
+        Write the optimized parameters back into the Hamiltonian.
+
+        Equivalent atoms get their mean charge there, and ``ffparams`` takes
+        the same means, as in the ThermodynamicTrainer. Otherwise the next
+        loss would be measured with charges that no XML file holds.
+        """
         self.ff = update_ffinfo_from_params(self.ff, self.ffparams)
         self.rescharges = update_rescharges_from_params(self.rescharges, self.ffparams)
         self.ff = update_ffinfo_from_rescharges(self.ff, self.rescharges)
         self.ff.getParameters().parameters = _ffparams_without_charge(self.ffparams)
+        # the means come back in the default float type; keep the one the
+        # charges had, which a hook may have chosen
+        dtype = self.ffparams["NonbondedForce"]["charge"].dtype
+        self.ffparams = get_chgparams_from_rescharges(self.ffparams, self.rescharges)
+        charges = self.ffparams["NonbondedForce"]["charge"]
+        self.ffparams["NonbondedForce"]["charge"] = charges.astype(dtype)
 
 
 class DistanceTrainer(_ScanTrainerMixin, BaseTrainer):
@@ -330,7 +346,10 @@ class DistanceTrainer(_ScanTrainerMixin, BaseTrainer):
             Frequency (in epochs) to write checkpoints.
         """
         if self._epoch % checkpoint_frequency == 0:
-            with open(f"train_state_{self.label}.pkl", "wb") as f:
+            with (
+                _replacing(f"train_state_{self.label}.pkl") as (pkl_out,),
+                open(pkl_out, "wb") as f,
+            ):
                 dump_dict = {
                     "ffparams": self.ffparams,
                     "opt_state": self.opt_state,
@@ -425,7 +444,7 @@ class DihedralTrainer(_ScanTrainerMixin, BaseTrainer):
         lr : float or list of float, optional
             Learning rate(s) for optimizer (default: 0.0001).
         clip : float or list of float, optional
-            Gradient clipping value(s) (default: 0.1).
+            Largest update of a parameter per step (default: 0.1).
         param_floors : dict, optional
             Lower bound per ``Force/parameter`` name, see
             :class:`~imolcraft.trainer.base.BaseTrainer`. The torsion
@@ -506,7 +525,10 @@ class DihedralTrainer(_ScanTrainerMixin, BaseTrainer):
             Frequency (in epochs) to write checkpoints.
         """
         if self._epoch % checkpoint_frequency == 0:
-            with open(f"train_state_{self.label}.pkl", "wb") as f:
+            with (
+                _replacing(f"train_state_{self.label}.pkl") as (pkl_out,),
+                open(pkl_out, "wb") as f,
+            ):
                 pickle.dump(
                     {
                         "ffparams": self.ffparams,
@@ -601,9 +623,10 @@ class DihedralTrainer(_ScanTrainerMixin, BaseTrainer):
         trainer.rescharges = dump_dict["rescharges"]
         trainer.inputs["positions"] = dump_dict["positions"]
         trainer.inputs["pairs"] = dump_dict["pairs"]
-        trainer._epoch = dump_dict["epoch"]
         trainer.losses = dump_dict["losses"]
         trainer.epochs = dump_dict["epochs"]
+        # the epoch after the last one run
+        trainer._epoch = trainer.epochs[-1] + 1 if trainer.epochs else 0
         trainer._restore_best(dump_dict)
 
         return trainer
@@ -678,7 +701,7 @@ class ThermodynamicTrainer(BaseTrainer):
         lr : float or list of float, optional
             Learning rate(s) for optimizer (default: 0.0001).
         clip : float or list of float, optional
-            Gradient clipping value(s) (default: 0.1).
+            Largest update of a parameter per step (default: 0.1).
         param_floors : dict, optional
             Lower bound per ``Force/parameter`` name of the parameters that
             must not go below it. Default is
@@ -1047,10 +1070,64 @@ class ThermodynamicTrainer(BaseTrainer):
                 )
         self.target_history.append(record)
 
+    def _check_inputs(self) -> None:
+        """
+        Refuse mistakes in ``device``, the loss settings and the target and
+        validation blocks before any MD has run.
+
+        Called by :meth:`setup` and not by the constructor, so that
+        ``from_checkpoint(setup=False)`` works without the platform and the
+        reference files.
+        """
+        try:
+            openmm.Platform.getPlatformByName(self.device)
+        except Warning:
+            # a warning the caller's filter turned into an error is the caller's
+            raise
+        except Exception as error:
+            # a name OpenMM does not know, or a value that is no name at all
+            platforms = [
+                openmm.Platform.getPlatform(i).getName()
+                for i in range(openmm.Platform.getNumPlatforms())
+            ]
+            raise ValueError(
+                f"device {self.device!r} is not an OpenMM platform of this "
+                f"installation, which has {', '.join(platforms)}. The "
+                "energies the reweighting starts from are computed with "
+                "OpenMM on that platform, whichever software runs the MD."
+            ) from error
+
+        for idx in range(len(self.target_params)):
+            try:
+                # by index, as setup() reads them after the MD
+                loss_fn, pdbfile = self.loss_fn[idx], self.pdbfile_vsite[idx]
+                targets = self.target_params[idx]
+                validation = self.validation_params[idx]
+            except (IndexError, TypeError) as error:
+                raise ValueError(
+                    f"The inputs of {_state_name(idx)} cannot be checked: "
+                    f"{type(error).__name__}: {error}"
+                ) from error
+            # None for a loss function of the user's own
+            settings = standard_loss_settings(loss_fn)
+            check_property_blocks(
+                pdbfile, targets, validation, standard_loss=settings is not None
+            )
+            # the name is read only where there is a distribution to compare
+            if (
+                settings is not None
+                and "losstype_distribfn" in settings
+                and any(targets.get(prop) for prop in DISTRIBUTION_TARGETS)
+            ):
+                _distribution_loss(settings["losstype_distribfn"])
+
     def setup(self) -> None:
         """
         Set up the trainer by running MD simulations and preparing MBAR estimator.
+
+        The inputs are checked first, see :meth:`_check_inputs`.
         """
+        self._check_inputs()
         if self.num_vsites > 0 and any(
             t.startswith("VirtualSite") for t in self.opt_fftypes
         ):
@@ -1288,8 +1365,13 @@ class ThermodynamicTrainer(BaseTrainer):
             Frequency (in epochs) to write checkpoints.
         """
         if self._epoch % checkpoint_frequency == 0:
-            self.ff.renderXML(f"chkpoint_{self.label}.xml")
-            with open(f"train_state_{self.label}.pkl", "wb") as f:
+            with (
+                _replacing(
+                    f"chkpoint_{self.label}.xml", f"train_state_{self.label}.pkl"
+                ) as (xml_out, pkl_out),
+                open(pkl_out, "wb") as f,
+            ):
+                self.ff.renderXML(xml_out)
                 dump_dict = {
                     # the recipe of every MD, defaults filled in, so a restart
                     # samples exactly what this run sampled
@@ -1537,7 +1619,8 @@ class ThermodynamicTrainer(BaseTrainer):
 
         trainer.losses = dump_dict["losses"]
         trainer.epochs = dump_dict["epochs"]
-        trainer._epoch = dump_dict["epoch"]
+        # the epoch after the last one run
+        trainer._epoch = trainer.epochs[-1] + 1 if trainer.epochs else 0
         trainer.resample_counter = dump_dict.get("resample_counter", 0)
         trainer.validation_history = dump_dict.get("validation_history", [])
         trainer.validation_dev_history = dump_dict.get("validation_dev_history", [])
