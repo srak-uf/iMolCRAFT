@@ -139,7 +139,7 @@ trainer.fit(steps=300, checkpoint_frequency=10)
 | `xmlfiles/<label>.xml` | Starting force field (the input XML files merged by the trainer) |
 | `xmlfiles/loop_<label>-<epoch>.xml` | Force field at every relaxed scan |
 | `<label>_best.xml` | Force field of the smallest loss (`best_epoch`, `best_params`, `best_loss`) |
-| `train_state_<label>.pkl` | Checkpoint, every `checkpoint_frequency` epochs |
+| `train_state_<label>.pkl` | Checkpoint, every `checkpoint_frequency` epochs and after the last one |
 | `vs_<pdb name>` | The input PDB with the virtual sites of the force field added |
 
 `trainer.epochs` and `trainer.losses` hold the learning curve, and `calculator.do_ffscan("<label>_best.xml")` gives the fitted profile to compare with `calculator.qm_scan`.

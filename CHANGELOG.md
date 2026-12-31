@@ -13,6 +13,17 @@ fixes and backwards-compatible additions moves the patch number.
 
 ### Changed
 
+- **`fit()` always saves its last epoch.** Checkpoints were written only at
+  the multiples of `checkpoint_frequency`, so `fit(250)` with the default of
+  100 left epochs 201 to 249 out. A `checkpoint_frequency` that is not a whole
+  number of 1 or more raises `ValueError` before the first epoch.
+- A checkpoint is written to `<name>.tmp` files that replace the previous one
+  when they are complete, so a run that dies while it saves no longer leaves
+  a truncated checkpoint.
+- A trainer restored with `from_checkpoint` goes on with the epoch after the
+  one saved. It used to run that number a second time, which shifted the
+  numbers of the histories and of `xmlfiles/epoch_{label}-{N}.xml` by one, and
+  with them the epochs at which a `DihedralTrainer` relaxes its scans.
 - **A failed external program stops the run.** Gaussian (the dihedral and
   distance scans and the ESP of RESP), antechamber (GAFF atom types and
   AM1-BCC), parmchk2 and Psi4 are now started through

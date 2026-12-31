@@ -243,7 +243,7 @@ plt.show()
 | `vs_<pdb name>` | The input PDB with the virtual sites of the force field added |
 | `xmlfiles/loop_<label>-<epoch>.xml` | Force field at every relaxed scan |
 | `<label>_best.xml` | Force field of the smallest loss (`best_epoch`, `best_params`, `best_loss`) |
-| `train_state_<label>.pkl` | Checkpoint, every `checkpoint_frequency` epochs of `fit(steps, checkpoint_frequency=100)` |
+| `train_state_<label>.pkl` | Checkpoint, every `checkpoint_frequency` epochs of `fit(steps, checkpoint_frequency=100)` and after the last one |
 
 `fit()` continues from the last epoch when called again. A run is resumed with
 `DihedralTrainer.from_checkpoint("train_state_dmc1.pkl", ffxml, pdbfile, loss_fn=lossfn)`; the scan geometries come from the checkpoint.

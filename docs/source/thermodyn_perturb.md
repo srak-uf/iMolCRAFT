@@ -900,8 +900,9 @@ This approach enables sophisticated parameter optimization strategies while main
 
 ### 2. Results and restarts
 
-Every `checkpoint_frequency` epochs the trainer writes `train_state_{label}.pkl`
-(the complete state) and `chkpoint_{label}.xml` (the current force field).
+Every `checkpoint_frequency` epochs and after the last epoch of `fit()` the
+trainer writes `train_state_{label}.pkl` (the complete state) and
+`chkpoint_{label}.xml` (the current force field).
 Other outputs of a run:
 
 | File | Content |

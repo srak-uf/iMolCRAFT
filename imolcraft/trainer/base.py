@@ -3,6 +3,7 @@ from dmff.api.xmlio import XMLIO
 from dmff.optimize import MultiTransform, genOptimizer
 from openmm import app
 from openmm.app import ForceField, Modeller
+import contextlib
 import copy
 import jax
 import jax.numpy as jnp
@@ -36,6 +37,20 @@ DEFAULT_PARAM_FLOORS = {
     "NonbondedForce/sigma": 1e-3,
     "NonbondedForce/epsilon": 0.0,
 }
+
+
+@contextlib.contextmanager
+def _replacing(*paths: str):
+    """
+    Names to write the files of a checkpoint under. They take the place of
+    ``paths`` once all are written, so a write that fails leaves the previous
+    checkpoint as it was.
+    """
+    # a symbolic link stays one: the file it points to is replaced
+    paths = [os.path.realpath(path) for path in paths]
+    yield [f"{path}.tmp" for path in paths]
+    for path in paths:
+        os.replace(f"{path}.tmp", path)
 
 
 def _print_memory(tag: str) -> None:
@@ -662,6 +677,9 @@ class BaseTrainer:
         """
         This method writes the current state of the trainer to a checkpoint file.
         It can be overridden in subclasses to implement custom behavior.
+
+        An implementation writes when ``self._epoch`` is a multiple of
+        ``checkpoint_frequency``; :meth:`fit` passes 1 after its last epoch.
         """
         pass
 
@@ -679,8 +697,14 @@ class BaseTrainer:
         steps : int
             Number of training steps (epochs).
         checkpoint_frequency : int, optional
-            Frequency (in epochs) to write checkpoints (default: 100).
+            Frequency (in epochs) to write checkpoints (default: 100). One is
+            written after the last epoch as well, whatever the frequency.
         """
+        if checkpoint_frequency < 1 or checkpoint_frequency % 1 != 0:
+            raise ValueError(
+                "checkpoint_frequency must be a whole number of epochs, 1 or "
+                f"more, got {checkpoint_frequency!r}"
+            )
         self.checkpoint_frequency = checkpoint_frequency
         start_epoch = self._epoch
         end_epoch = start_epoch + steps
@@ -703,8 +727,9 @@ class BaseTrainer:
             self.after_step()
             self.epochs.append(self._epoch)
             self.losses.append(self.loss)
-            if i_epoch % checkpoint_frequency == 0:
-                self.write_checkpoint(checkpoint_frequency)
+            last = i_epoch == end_epoch - 1
+            if last or i_epoch % checkpoint_frequency == 0:
+                self.write_checkpoint(1 if last else checkpoint_frequency)
                 _print_memory(f"Epoch {i_epoch}, Loss: {self.loss},")
             self._epoch += 1
             end_time = time.time()
@@ -1040,9 +1065,10 @@ class SumTrainer(BaseTrainer):
         trainer.ffparams = dump_dict["ffparams"]
         trainer.opt_state = dump_dict["opt_state"]
         trainer._sync_force_field()
-        trainer._epoch = dump_dict["epoch"]
         trainer.losses = dump_dict["losses"]
         trainer.epochs = dump_dict["epochs"]
+        # the epoch after the last one run
+        trainer._epoch = trainer.epochs[-1] + 1 if trainer.epochs else 0
         trainer._restore_best(dump_dict)
         # hand the restored parameters down, so the sub-trainers agree with the
         # joint vector before the first step
@@ -1062,8 +1088,13 @@ class SumTrainer(BaseTrainer):
             Frequency (in epochs) to write checkpoints.
         """
         if self._epoch % checkpoint_frequency == 0:
-            self.ff.renderXML(f"chkpoint_{self.label}.xml")
-            with open(f"train_state_{self.label}.pkl", "wb") as f:
+            with (
+                _replacing(
+                    f"chkpoint_{self.label}.xml", f"train_state_{self.label}.pkl"
+                ) as (xml_out, pkl_out),
+                open(pkl_out, "wb") as f,
+            ):
+                self.ff.renderXML(xml_out)
                 dump_dict = {
                     "ffparams": self.ffparams,
                     "opt_state": self.opt_state,
