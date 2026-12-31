@@ -76,8 +76,6 @@ structure:
 
 See {doc}`crystal` for the meaning of the `geoopt`, `charge` and `forcefield` keys; they are the same for both structure types. `python -m imolcraft.config crafter` prints a template of the whole file, with the `structure` section of a liquid as a commented block; a misspelled key is reported with a warning when the file is loaded.
 
-The values of the `structure` section are checked then as well, before any QM calculation starts. A `ValueError` refuses what `prep()` or `build()` cannot work with: an unknown word for `fixed_property` or `priority_property`, a `molecules` that holds no file, a `nmols` that does not hold a positive whole number for each of them, and, where the pair of properties reads them, a `cell_A` that is not three positive lengths or a `density_kgm3` that is not a positive number. A `UserWarning` reports what is read but doubtful: a `cell_A` or `density_kgm3` the pair reads is missing (`build()` needs it, `prep()` does not); `nmols` has more entries than `molecules`; `nmols` or `molecules` is a mapping instead of a list; `cell_A` carries three angles other than 90 degrees after its lengths (packmol packs the rectangular box of the lengths alone); and the pair is `cell` / `cell` or `density` / `density`, which is not implemented and packs the numbers of `nmols` into `cell_A` as they stand, without honouring the density. {doc}`crystal` lists the checks of the other sections.
-
 ### Output Files
 
 | File | Written by | Content |
