@@ -2011,6 +2011,59 @@ def _fit_stub(losses, tmp_path):
     return stub, rendered
 
 
+def test_the_best_force_field_is_the_one_its_loss_was_measured_with(tmp_path):
+    """
+    The loss of an epoch belongs to the parameters the step starts with. The
+    snapshot used to be taken after the update and after after_step had put
+    the updated parameters into the force field, one step too late.
+    """
+    from imolcraft.trainer.base import BaseTrainer
+
+    stub, _ = _fit_stub([3.0, 1.0, 2.0], tmp_path)
+    in_force_field = {"value": stub.ffparams}
+    written = []
+    stub.ff.renderXML = lambda path: written.append(in_force_field["value"])
+    stub.after_step = lambda: in_force_field.update(value=stub.ffparams)
+    BaseTrainer.fit(stub, steps=3, checkpoint_frequency=1000)
+
+    assert stub.best_epoch == 1
+    # epoch 1 starts with what the step of epoch 0 left behind
+    assert stub.best_params == {"step": 0}
+    # and the two files were written with the parameters of their own loss
+    assert written == [{"step": -1}, {"step": 0}]
+
+
+def test_sumtrainer_best_xml_is_the_force_field_before_the_update(sum_trainer_env):
+    """The same on a real trainer: a constant loss leaves epoch 0 the best"""
+    import jax
+
+    from imolcraft.trainer.base import SumTrainer
+
+    make = sum_trainer_env
+    trainer = SumTrainer(
+        make("t1"), make("t2"), opt_fftypes=["NonbondedForce/charge"],
+        weight=[1.0, 1.0], lr=0.01, clip=0.1,
+    )
+    trainer.setup()
+    start = trainer.ffparams
+    trainer.ff.renderXML("start.xml")
+    trainer.fit(steps=2, checkpoint_frequency=1000)
+
+    assert trainer.best_epoch == 0
+    assert jax.tree_util.tree_all(
+        jax.tree_util.tree_map(
+            lambda a, b: bool(jnp.array_equal(a, b)), trainer.best_params, start
+        )
+    )
+    with open(f"{trainer.label}_best.xml") as best, open("start.xml") as first:
+        assert best.read() == first.read()
+    # the step did move the charges, so the file after it is another one
+    with open(f"{trainer.label}_best.xml") as best, open(
+        f"xmlfiles/epoch_{trainer.label}-1.xml"
+    ) as updated:
+        assert best.read() != updated.read()
+
+
 def test_a_nan_epoch_does_not_freeze_the_best_force_field(tmp_path):
     """min() over a history holding a NaN returns NaN and never compares True"""
     from imolcraft.trainer.base import BaseTrainer
@@ -2021,7 +2074,9 @@ def test_a_nan_epoch_does_not_freeze_the_best_force_field(tmp_path):
 
     assert stub.best_loss == pytest.approx(1.0, rel=1e-6, abs=1e-12)
     assert stub.best_epoch == 2
-    assert stub.best_params == {"step": 2}
+    # the parameters the loss of epoch 2 was measured with are those the
+    # step of epoch 1 left behind
+    assert stub.best_params == {"step": 1}
     # the NaN epoch is still in the history, it is just never the best one
     assert len(stub.losses) == 3 and jnp.isnan(jnp.float32(stub.losses[0]))
     # epoch 1 and epoch 2 each improved on what came before
