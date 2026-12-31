@@ -4,11 +4,13 @@
 
 The **Crafter** automates the preparation of molecular systems for molecular dynamics (MD) simulations. This page covers the **liquid** workflow: Crafter takes one PDB file per molecular species, runs a QM geometry optimization (optional) and a charge fit for each species, packs the molecules into a box with packmol at the requested density or cell size, assigns GAFF parameters and writes an OpenMM system. The result can be exported to GROMACS (or, experimentally, LAMMPS).
 
+A complete notebook is in [examples/crafter/liquid](https://github.com/srak-uf/iMolCRAFT/tree/dev/examples/crafter/liquid).
+
 ## Workflow
 
 1. **Load** one PDB file per unique species.
 2. **Optimize** each species in vacuum at the QM level (`prep(do_opt=True)`, optional). The optimized geometry is used only for the charge fit; packmol places the molecules as they are in the PDB files.
-3. **Charge** each species by RESP (or AM1-BCC on the Gaussian/antechamber path) and scale the charges (`prep(do_charge=True)`).
+3. **Charge** each species by RESP (or AM1-BCC through antechamber, with `charge.software: g16`) and scale the charges (`prep(do_charge=True)`).
 4. **Pack** the molecules into the box and **parameterize** with GAFF (`build()`).
 5. **Export** to an MD engine format with `imolcraft.io.exporter`.
 
@@ -50,9 +52,9 @@ geoopt:
   software: psi4               # psi4 or g16
 
 charge:
-  type: resp                   # resp (psi4 or g16) or am1bcc (g16 path only)
+  type: resp                   # resp (psi4 or g16) or am1bcc (antechamber; needs software: g16)
   software: psi4               # psi4 or g16
-  # params:                    # optional; overrides the RESP level of theory
+  # params:                    # optional; the RESP level of theory (Psi4 needs both keys)
   #   method: hf
   #   basis: 6-31g(d)
 
@@ -80,12 +82,14 @@ See {doc}`crystal` for the meaning of the `geoopt`, `charge` and `forcefield` ke
 
 | File | Written by | Content |
 |------|-----------|---------|
-| `MOL_{i}/` | `prep()` | QM inputs and outputs of species `i` (`MOL_{i}.xyz`, `MOL_{i}.sdf`, `MOL_{i}_resp.mol2`, optimization logs) |
+| `MOL_{i}/` | `prep()` | QM inputs and outputs of species `i` (`MOL_{i}.xyz`, `MOL_{i}.sdf`, `MOL_{i}_resp.mol2` or `MOL_{i}_am1bcc.mol2`, optimization logs) |
 | `gaffxml_{i}.xml` | `build()` | OpenMM force field of species `i` |
 | `supercell.pdb` | `build()` | packmol output, without bonds |
 | `supercell_bonds.pdb` | `build()` | Packed box with CONECT records |
 | `system.xml` | `build()` | Serialized OpenMM `System` |
-| `crafter.pkl`, `MOL_{i}/mol_info.pkl` | `save_crafter()` | Crafter state, stamped with the iMolCRAFT version |
+| `crafter.pkl`, `MOL_{i}/mol_info.pkl` | `save_crafter()` | Crafter state, stamped with the iMolCRAFT version and the git commit |
+
+Everything is written into the current working directory, not next to the YAML file.
 
 ### Exporter Function
 
@@ -132,7 +136,9 @@ LAMMPS is not installed by `env.yml`. See {doc}`exporter` for details.
 | `cell`    | `density` | `nmols` is scaled, keeping the ratio, to approach `density_kgm3` in `cell_A`. |
 | `density` | `cell`    | `nmols` is scaled as above, then the box is made cubic and resized so that the density equals `density_kgm3`. |
 
-Only these four combinations are implemented. With the defaults (`cell` / `density`) `density_kgm3` is required.
+Only these four combinations are implemented. With the defaults (`cell` / `density`) `density_kgm3` is required. With `density` / `cell`, `build()` replaces `craft.structure["cell_A"]` by the cubic box it derived.
+
+When packmol cannot keep the molecules 2 Å apart, `build()` warns and goes on with the box packmol wrote; lower the density if the warning appears.
 
 #### Building the Same Box Again
 
@@ -189,7 +195,9 @@ Save the Crafter object after `prep()` to avoid re-running the QM calculations:
 craft.save_crafter("liquid_system.pkl")
 ```
 
-`save_crafter()` pickles the whole object (charges, settings and `mol_info` of every species) and also writes `MOL_{i}/mol_info.pkl` for each species. Both are stamped with the iMolCRAFT version that wrote them.
+`save_crafter()` pickles the whole object (charges, settings and `mol_info` of every species) and also writes `MOL_{i}/mol_info.pkl` for each species. Both are stamped with the iMolCRAFT version and the git commit that wrote them.
+
+The pickle does not replace the files on disk: resume in the same working directory, with the `MOL_{i}/` directories and the PDB files of `structure.molecules` in place.
 
 Resume in a new session:
 

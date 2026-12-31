@@ -1021,6 +1021,7 @@ def update_ffinfo_from_rescharges(ff, rescharges):
 def update_ffinfo_from_params(ff, params):
     """
     Update the force field information with the parameters.
+
     Parameters
     ----------
     ff : Hamiltonian
@@ -1028,6 +1029,7 @@ def update_ffinfo_from_params(ff, params):
     params : dict
         Parameters for the force field. Charges and virtual-site weights are
         in the order of the XML, as DMFF stores them.
+
     Returns
     -------
     ff : Hamiltonian
