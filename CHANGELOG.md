@@ -41,7 +41,8 @@ fixes and backwards-compatible additions moves the patch number.
   loss NaN, Inf or wrong. The list is what is checked, not everything that
   can stop a run after its MD, and a run that went through with a correct
   fit still does. A warning the caller's filter turns into an error is passed
-  on as the warning it is. The errors of these checks name the block or the setting they are about
+  on as the warning it is. The errors of these checks name the block or the
+  setting they are about
   (`target rdf: Li-O: elem2 = 'Ox' matches no atom of vs_supercell.pdb, whose
   elements are B, F, Li, O, S.`) and are a `ValueError`, a `KeyError` for a
   key a block lacks, or the `OSError` of a file that cannot be read: a

@@ -589,97 +589,51 @@ def check_property_blocks(
     Refuse the target and validation blocks of one replica that cannot be
     compared with its trajectory, before the MD has written one.
 
-    What is looked at needs no trajectory:
-
-    - every block has the keys its property takes;
-    - ``weight`` and the ``gt`` of a scalar are numbers, and a scalar
-      reference is one its metric can be computed against;
-    - the cutoffs and the bin width of an ``rdf`` / ``adf`` block make a
-      distribution, and its ``gt``, when it is the path of a file, can be
-      read and has as many bins;
-    - ``elem1`` to ``elem3`` and ``select`` match an atom of the structure;
-    - ``msd_type``, ``start``, ``stop`` and ``step`` of a ``dself_cm2s``
-      block are ones the analysis takes, and so is a ``fit_range`` given as
-      a list or a tuple.
-
-    These are the settings covered, not a proof that the analysis after the
-    MD cannot fail: what depends on the trajectory, such as the number of
-    frames a fit is left with, cannot be told here.
-
-    Only what stops a run after its MD, or spoils the standard loss, is
-    refused. What a run goes through with is reported with a ``UserWarning``
-    instead: an RDF of an element the structure lacks, which is NaN in every
-    frame, where it is not a target of the standard loss, and a ``select``
-    that reads the coordinates and matches nothing yet.
+    A setting a run goes through with, but probably not as it was meant, is
+    reported with a ``UserWarning``. What depends on the trajectory, such as
+    the number of frames a fit is left with, is not judged.
 
     Parameters
     ----------
     pdbfile : str
         Structure of the replica, with the virtual sites of its trajectory.
-    target_params : dict
-        Targets of the replica, as :func:`parser_dmffyaml` returns them. A
-        name that is not a target of the loss is left alone, as the loss
-        leaves it.
-    validation_params : dict
-        Validation blocks of the replica, as :func:`parser_dmffyaml` returns
-        them or as they were handed to the trainer.
+    target_params, validation_params : dict
+        Blocks of the replica, as :func:`parser_dmffyaml` returns them.
     standard_loss : bool, optional
         Whether the targets go to
-        :func:`~imolcraft.trainer.loss.loss_thermodynamicperturbation`.
-        Its arithmetic asks more of a target than reading it does: a finite
-        ``weight``, a finite scalar reference other than zero, a reference
-        curve of as many bins as the distribution, and an RDF that is not
-        NaN. Another loss function may make something else of the targets,
-        so False leaves these alone. Default True.
-
-    Returns
-    -------
-    bool
-        Whether an ``rdf`` or ``adf`` target was among the blocks checked,
-        which is when the standard loss reads its ``losstype_distribfn``.
+        :func:`~imolcraft.trainer.loss.loss_thermodynamicperturbation`, which
+        cannot compute with a zero or non-finite reference, a reference curve
+        of another length or an RDF of NaN. Another loss function may, so
+        False leaves these alone. Default True.
 
     Raises
     ------
     ValueError, KeyError, OSError
-        Naming the block at fault: a ``KeyError`` for a key the block lacks,
-        the ``OSError`` of a file that cannot be read, and a ``ValueError``
-        for anything else that goes wrong while a block is looked at,
-        whatever it was raised as, with the original as its cause. A
-        built-in ``OSError`` (``FileNotFoundError``, ``IsADirectoryError``,
-        ``PermissionError``, ...) keeps its type; any other comes out as
-        ``OSError`` with the original as its cause.
+        Naming the block at fault, with the original error as the cause.
     """
-    # everything below runs under the one handler at the end, with `where`
-    # saying what is being looked at, so that nothing leaves without its name
+    # `where` names what is being looked at, for the handler at the end
     where = "the targets"
     try:
-        named = []
+        blocks = []
         _require_mapping(target_params, where)
         for prop, target in target_params.items():
+            # the loss skips a name it does not know
             if prop not in REQUIRED_TARGET_KEYS:
                 continue
             where = f"target {prop}"
             _require_mapping(target, where)
-            named += [
-                (f"target {name}", prop, name, block)
-                for name, block in _target_blocks(prop, target)
-            ]
+            for name, block in _target_blocks(prop, target):
+                where = f"target {name}"
+                _require_mapping(block, where)
+                _require_target_keys(prop, name, block)
+                blocks.append((where, prop, block, True))
         where = "the validation blocks"
         _require_mapping(validation_params, where)
-        named += [
-            (f"validation target {name}", None, name, block)
-            for name, block in validation_params.items()
-        ]
-
-        blocks = []
-        for where, prop, name, block in named:
+        for name, block in validation_params.items():
+            where = f"validation target {name}"
             _require_mapping(block, where)
-            is_target = prop is not None
-            if is_target:
-                _require_target_keys(prop, name, block)
-            else:
-                prop = _check_validation_block(name, block, strict=False)
-            blocks.append((where, prop, block, is_target))
+            prop = _check_validation_block(name, block, strict=False)
+            blocks.append((where, prop, block, False))
 
         # each property is asked through the library that computes it, so
         # that the answer here is the one its analysis will get
@@ -691,94 +645,78 @@ def check_property_blocks(
             adf_topology = md.load_topology(pdbfile)
 
         for where, prop, block, is_target in blocks:
-            # what the arithmetic of the standard loss asks on top of the
-            # reading
             for_loss = is_target and standard_loss
             if is_target:
                 _number(block, "weight", finite=for_loss)
             if PROPERTY_KINDS[prop] == "scalar":
                 _check_scalar_reference(block, is_target, for_loss)
-
-            for key in PROPERTY_KEYS[prop]:
-                if not key.startswith("elem"):
-                    continue
-                selection = f"element {block[key]}"
-                if prop == "adf":
-                    matched = adf_topology.select(selection)
-                else:
-                    matched = universe.select_atoms(selection)
-                if len(matched) > 0:
-                    continue
-                # a virtual site has no element
-                present = set(getattr(universe.atoms, "elements", ())) - {""}
-                message = (
-                    f"{key} = {block[key]!r} matches no atom of {pdbfile}, "
-                    f"whose elements are {', '.join(sorted(present))}."
+            else:
+                _check_elements(
+                    prop, block, universe, adf_topology, pdbfile, where, for_loss
                 )
-                if prop == "rdf" and not for_loss:
-                    # the RDF of nothing is NaN in every frame rather than an
-                    # error; that spoils the standard loss, but of a
-                    # validation only its own record, and the run went on
-                    warnings.warn(f"{where}: {message} Its RDF is NaN in every frame.")
-                else:
-                    raise ValueError(message)
-
-            if PROPERTY_KINDS[prop] == "distribution":
                 nbins = _distribution_nbins(prop, block)
-                # a file is read where it is named; lines written out in the
-                # block are left to the reader after the MD
+                # an open file can be read once only, so it is left alone
                 if isinstance(block["gt"], (str, os.PathLike)):
                     if is_target and not standard_loss:
-                        # as get_target_gt reads it; what its length has to
-                        # be is up to the loss
+                        # its length is up to the loss
                         np.loadtxt(block["gt"]).T[1]
                     else:
                         _read_reference(block["gt"], nbins)
-
             if prop == "dself_cm2s":
-                # a setting left out takes a default, which is valid
-                if "msd_type" in block:
-                    _check_msd_type(block["msd_type"])
-                # a list or a tuple is unpacked, and what cannot be iterated
-                # at all fails here as it does in the analysis; an array or a
-                # string is left to the analysis
-                fit_range = block.get("fit_range")
-                if "fit_range" in block and (
-                    isinstance(fit_range, (list, tuple))
-                    or not isinstance(fit_range, Iterable)
-                ):
-                    _check_fit_range(fit_range)
-                # MDAnalysis asks the trajectory which frames these mean, and
-                # one frame is enough to refuse what is no slice at all
-                universe.trajectory.check_slice_indices(
-                    block.get("start"), block.get("stop"), block.get("step")
-                )
-                _check_selection(universe, block["select"], pdbfile, where)
-
-        return any(
-            is_target and PROPERTY_KINDS[prop] == "distribution"
-            for _, prop, _, is_target in blocks
-        )
+                _check_diffusion_block(block, universe, pdbfile, where)
     except Warning:
         # a warning the caller's filter turned into an error is the caller's
         raise
     except Exception as error:
         if where in str(error) and isinstance(error, (KeyError, ValueError, OSError)):
-            # from a check that names its block itself, a missing key above all
+            # from a check that names its block itself
             raise
-        if isinstance(error, (ValueError, OSError)):
-            message = f"{where}: {error}"
-        else:
-            # the type is most of what a foreign error has to say
-            message = f"{where}: {type(error).__name__}: {error}"
-        named = ValueError(message)
+        kind, detail = ValueError, error
         if isinstance(error, OSError):
-            # a built-in one says by its type what is wrong with the file,
-            # and can be built from a message; of any other only the cause
-            # is kept
-            builtin = type(error).__module__ == "builtins"
-            named = (type(error) if builtin else OSError)(message)
-        raise named from error
+            # one of a library, as for a URL, may take more than a message
+            kind = type(error) if type(error).__module__ == "builtins" else OSError
+        elif not isinstance(error, ValueError):
+            detail = f"{type(error).__name__}: {error}"
+        raise kind(f"{where}: {detail}") from error
+
+
+def _check_elements(prop, block, universe, adf_topology, pdbfile, where, for_loss):
+    """
+    Refuse an ``rdf`` / ``adf`` block naming an element the structure lacks.
+
+    The RDF of nothing is NaN in every frame rather than an error. Only the
+    standard loss is spoiled by it, so elsewhere it is reported alone.
+    """
+    select = adf_topology.select if prop == "adf" else universe.select_atoms
+    for key in PROPERTY_KEYS[prop]:
+        if not key.startswith("elem") or len(select(f"element {block[key]}")) > 0:
+            continue
+        # a virtual site has no element
+        present = set(getattr(universe.atoms, "elements", ())) - {""}
+        message = (
+            f"{key} = {block[key]!r} matches no atom of {pdbfile}, "
+            f"whose elements are {', '.join(sorted(present))}."
+        )
+        if prop == "adf" or for_loss:
+            raise ValueError(message)
+        warnings.warn(f"{where}: {message} Its RDF is NaN in every frame.")
+
+
+def _check_diffusion_block(block, universe, pdbfile, where):
+    """Refuse the settings of a ``dself_cm2s`` block its analysis cannot take."""
+    if "msd_type" in block:
+        _check_msd_type(block["msd_type"])
+    fit_range = block.get("fit_range")
+    # an iterator can be read once only, so it is left for the analysis
+    if "fit_range" in block and (
+        isinstance(fit_range, (list, tuple)) or not isinstance(fit_range, Iterable)
+    ):
+        _check_fit_range(fit_range)
+    # the one frame of the structure is enough to refuse what is no slice
+    universe.trajectory.check_slice_indices(
+        block.get("start"), block.get("stop"), block.get("step")
+    )
+    _check_selection(universe, block["select"], pdbfile, where)
 
 
 def _number(block, key, finite=False):

@@ -26,6 +26,7 @@ from ..trainer.dmff_utils import (
     get_chgparams_from_rescharges,
 )
 from .loss import _NPT_ENSEMBLES, _distribution_loss, standard_loss_settings
+from .properties import DISTRIBUTION_TARGETS
 from .base import (
     BaseTrainer,
     _loss_is_invalid,
@@ -1076,29 +1077,27 @@ class ThermodynamicTrainer(BaseTrainer):
                 "OpenMM on that platform, whichever software runs the MD."
             ) from error
 
-        for idx in range(len(self.target_params)):
+        for idx, targets in enumerate(self.target_params):
             try:
-                # None for a loss function of the user's own
-                settings = standard_loss_settings(self.loss_fn[idx])
-                compares_distributions = check_property_blocks(
-                    self.pdbfile_vsite[idx],
-                    self.target_params[idx],
-                    self.validation_params[idx],
-                    standard_loss=settings is not None,
-                )
-                if (
-                    settings is not None
-                    and "losstype_distribfn" in settings
-                    and compares_distributions
-                ):
-                    _distribution_loss(settings["losstype_distribfn"])
-            except (KeyError, ValueError, OSError, Warning):
-                raise
-            except Exception as error:
+                loss_fn = self.loss_fn[idx]
+                pdbfile, validation = self.pdbfile_vsite[idx], self.validation_params[idx]
+            except IndexError as error:
                 raise ValueError(
                     f"The inputs of {_state_name(idx)} cannot be checked: "
-                    f"{type(error).__name__}: {error}"
+                    f"IndexError: {error}"
                 ) from error
+            # None for a loss function of the user's own
+            settings = standard_loss_settings(loss_fn)
+            check_property_blocks(
+                pdbfile, targets, validation, standard_loss=settings is not None
+            )
+            # the name is read only where there is a distribution to compare
+            if (
+                settings is not None
+                and "losstype_distribfn" in settings
+                and any(targets.get(prop) for prop in DISTRIBUTION_TARGETS)
+            ):
+                _distribution_loss(settings["losstype_distribfn"])
 
     def setup(self) -> None:
         """
