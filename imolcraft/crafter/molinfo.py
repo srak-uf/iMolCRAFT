@@ -31,6 +31,7 @@ from .asemol import (
     aseatoms2pdb,
     asemol_wrapper,
     cast_molecules,
+    check_packmol_seed,
     merge_asemols,
     pdb2packmol,
 )
@@ -95,6 +96,7 @@ STRUCTURE_KEYS = {
         "priority_property",
         "density_kgm3",
         "cell_A",
+        "seed",
     ),
 }
 
@@ -253,6 +255,11 @@ class Crafter:
                 _resolve_path(molfile, basedir, "Molecule file")
                 for molfile in self.structure["molecules"]
             ]
+
+        # a seed packmol cannot take would only stop build(), after the QM
+        seed = self.structure.get("seed")
+        if self.structure.get("type") == "liquid" and seed is not None:
+            check_packmol_seed(seed)
 
     def _parser_yaml(self, filename):
         with open(filename, "r") as file:
@@ -521,6 +528,7 @@ class Crafter:
             density=self.structure.get("density_kgm3", None),
             cell=self.structure.get("cell_A", None),
             outfile="supercell.pdb",
+            seed=self.structure.get("seed", None),
         )
         pdb = PDBFile("supercell.pdb")
         self._add_bonds_to_topology(pdb, bonds)

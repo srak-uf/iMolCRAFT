@@ -67,6 +67,18 @@ fixes and backwards-compatible additions moves the patch number.
   raises a `RuntimeError` instead of failing on the missing file. The output
   of packmol is printed while it runs, as before, now through Python's
   standard output.
+- **A liquid box can be built again.** packmol was run with a seed drawn
+  anew for every box, so no box could be reproduced. `structure.seed` in the
+  `Crafter` YAML file of a liquid, or the `seed` argument of `pdb2packmol`,
+  sets the seed: an integer from 0 to 2147483647, checked when the file is
+  loaded (`-1`, packmol's "seed from the clock", is refused). The same seed,
+  PDB files, numbers, cell and packmol version give the same `supercell.pdb`.
+  Without it a seed is drawn as before. `packmol seed: ...` is printed in both
+  cases, so the box of a finished run can be rebuilt from its output. For the
+  second `build()` of one `Crafter` to give that box too, `pdb2packmol` no
+  longer writes the cell it rescaled (`fixed_property: density` with
+  `priority_property: cell`) back into the list it was given: the second box
+  used to be derived from the first one's cell and could hold fewer molecules.
 - **Misspelled YAML keys are reported.** A key nothing reads used to be taken
   for an absent one, so a misspelled setting ran with its default without a
   word. `parser_dmffyaml` now warns about such keys in the `sampling`
