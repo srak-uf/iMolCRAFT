@@ -53,16 +53,6 @@ def _replacing(*paths: str):
         os.replace(f"{path}.tmp", path)
 
 
-def _epoch_after_checkpoint(dump_dict: dict) -> int:
-    """
-    The epoch a restored run goes on with: the one after the last epoch run.
-    A checkpoint :meth:`BaseTrainer.fit` wrote holds the number of that epoch,
-    one written by hand between two calls already holds the next.
-    """
-    epoch, epochs = dump_dict["epoch"], dump_dict["epochs"]
-    return epoch + 1 if len(epochs) > 0 and epochs[-1] == epoch else epoch
-
-
 def _print_memory(tag: str) -> None:
     """Report the resident set size of this process, for tracking JAX leaks."""
     process = psutil.Process(os.getpid())
@@ -1075,9 +1065,10 @@ class SumTrainer(BaseTrainer):
         trainer.ffparams = dump_dict["ffparams"]
         trainer.opt_state = dump_dict["opt_state"]
         trainer._sync_force_field()
-        trainer._epoch = _epoch_after_checkpoint(dump_dict)
         trainer.losses = dump_dict["losses"]
         trainer.epochs = dump_dict["epochs"]
+        # the epoch after the last one run
+        trainer._epoch = trainer.epochs[-1] + 1 if trainer.epochs else 0
         trainer._restore_best(dump_dict)
         # hand the restored parameters down, so the sub-trainers agree with the
         # joint vector before the first step

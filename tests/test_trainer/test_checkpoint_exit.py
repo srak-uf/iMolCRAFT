@@ -15,7 +15,6 @@ import pytest
 from imolcraft.trainer.base import (
     BaseTrainer,
     SumTrainer,
-    _epoch_after_checkpoint,
     _replacing,
 )
 
@@ -305,18 +304,20 @@ def test_the_checkpoint_of_a_run_holds_its_last_epoch(kind, make_trainer):
 
 
 # --------------------------------------------------- the epoch a restart goes on with
-@pytest.mark.parametrize(
-    "epoch, epochs, expected",
-    [
-        (2, [0, 1, 2], 3),   # written by fit at the end of epoch 2
-        (0, [0], 1),
-        (2, [0, 1], 2),      # written by hand after fit(2) returned
-        (0, [], 0),          # written before any epoch
-        (7, [0, 1, 2, 3, 4, 5, 5, 6, 7], 8),  # a run restarted once before
-    ],
-)
-def test_a_restart_goes_on_with_the_epoch_after_the_checkpoint(epoch, epochs, expected):
-    assert _epoch_after_checkpoint({"epoch": epoch, "epochs": epochs}) == expected
+@pytest.mark.parametrize("steps", [0, 2])
+def test_a_checkpoint_written_by_hand_goes_on_with_the_next_epoch(
+    steps, make_trainer, tmp_path
+):
+    """The trainer has moved on to the next number by then"""
+    from imolcraft.trainer import DihedralTrainer
+
+    trainer = _move_the_parameters(make_trainer("dihedral"))
+    trainer.fit(steps=steps)
+    trainer.write_checkpoint(1)
+    restored = DihedralTrainer.from_checkpoint(
+        "train_state_run.pkl", ETHANE_XML, str(tmp_path / "ethane.pdb")
+    )
+    assert restored._epoch == steps
 
 
 def test_a_restored_dihedral_run_numbers_its_epochs_like_one_never_stopped(

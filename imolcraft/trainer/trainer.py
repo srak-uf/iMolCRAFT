@@ -29,7 +29,6 @@ from .loss import _NPT_ENSEMBLES, _distribution_loss, standard_loss_settings
 from .properties import DISTRIBUTION_TARGETS
 from .base import (
     BaseTrainer,
-    _epoch_after_checkpoint,
     _loss_is_invalid,
     _print_memory,
     _replacing,
@@ -624,9 +623,10 @@ class DihedralTrainer(_ScanTrainerMixin, BaseTrainer):
         trainer.rescharges = dump_dict["rescharges"]
         trainer.inputs["positions"] = dump_dict["positions"]
         trainer.inputs["pairs"] = dump_dict["pairs"]
-        trainer._epoch = _epoch_after_checkpoint(dump_dict)
         trainer.losses = dump_dict["losses"]
         trainer.epochs = dump_dict["epochs"]
+        # the epoch after the last one run
+        trainer._epoch = trainer.epochs[-1] + 1 if trainer.epochs else 0
         trainer._restore_best(dump_dict)
 
         return trainer
@@ -1619,7 +1619,8 @@ class ThermodynamicTrainer(BaseTrainer):
 
         trainer.losses = dump_dict["losses"]
         trainer.epochs = dump_dict["epochs"]
-        trainer._epoch = _epoch_after_checkpoint(dump_dict)
+        # the epoch after the last one run
+        trainer._epoch = trainer.epochs[-1] + 1 if trainer.epochs else 0
         trainer.resample_counter = dump_dict.get("resample_counter", 0)
         trainer.validation_history = dump_dict.get("validation_history", [])
         trainer.validation_dev_history = dump_dict.get("validation_dev_history", [])
