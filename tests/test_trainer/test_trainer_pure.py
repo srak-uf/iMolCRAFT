@@ -172,12 +172,30 @@ def test_broadcast_lr_clip_passes_lists_through():
 
 
 @pytest.mark.parametrize(
-    "lr, clip, opt_fftypes",
-    [([1.0], [0.1, 0.2], ["a", "b"]), ([1.0, 2.0], [0.1], ["a", "b"])],
+    "lr, clip, expected_lr, expected_clip",
+    [
+        ([1.0, 2.0], 0.1, [1.0, 2.0], [0.1, 0.1]),
+        (0.01, [0.1, 0.2], [0.01, 0.01], [0.1, 0.2]),
+        ((1.0, 2.0), (0.1, 0.2), [1.0, 2.0], [0.1, 0.2]),
+    ],
 )
-def test_broadcast_lr_clip_rejects_mismatched_lengths(lr, clip, opt_fftypes):
-    with pytest.raises(ValueError, match="Length of lr"):
-        _broadcast_lr_clip(lr, clip, opt_fftypes)
+def test_broadcast_lr_clip_reads_each_on_its_own(lr, clip, expected_lr, expected_clip):
+    """a list for lr next to one number for clip used to raise TypeError"""
+    assert _broadcast_lr_clip(lr, clip, ["a", "b"]) == (expected_lr, expected_clip)
+
+
+@pytest.mark.parametrize(
+    "lr, clip, name",
+    [
+        ([1.0], [0.1, 0.2], "lr"),
+        ([1.0, 2.0], [0.1], "clip"),
+        ([1.0], 0.1, "lr"),
+        (0.01, [0.1], "clip"),
+    ],
+)
+def test_broadcast_lr_clip_rejects_mismatched_lengths(lr, clip, name):
+    with pytest.raises(ValueError, match=f"Length of {name} must match"):
+        _broadcast_lr_clip(lr, clip, ["a", "b"])
 
 
 def test_nan_recovery_gradients_are_small_and_drawn_per_epoch():

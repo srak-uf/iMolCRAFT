@@ -220,6 +220,11 @@ fixes and backwards-compatible additions moves the patch number.
 - `parser_dmffyaml` reports a missing `gt` or `weight` of an `rdf` / `adf`
   target when the file is parsed, as it does for a scalar target. It used to
   surface as a bare `KeyError` once the trainer was set up.
+- A trainer takes a list for `lr` next to one number for `clip`, and the
+  other way round. A list for `lr` alone raised `TypeError`, and a list for
+  `clip` alone was handed to the optimizer whole for every parameter type.
+  A tuple is read as a list. A list of the wrong length still raises
+  `ValueError`, which now names the argument at fault.
 - `Crafter` names the sections its YAML file lacks instead of raising a bare
   `KeyError` for the first of them.
 

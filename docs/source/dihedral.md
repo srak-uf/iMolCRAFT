@@ -152,7 +152,7 @@ trainer = DihedralTrainer(
     opt_fftypes=["PeriodicTorsionForce/proper_k"],  # Parameter types to optimize
     relax_steps=1,    # Perform relaxed scan every N steps
     lr=0.1,           # Learning rate
-    clip=0.5,         # Gradient clipping threshold
+    clip=0.5,         # Largest update of a parameter per step
     label="dmc1",     # default: <ffxml basename>1
 )
 
@@ -228,7 +228,7 @@ plt.show()
 | `opt_fftypes` | list | `["PeriodicTorsionForce/proper_phase", "PeriodicTorsionForce/proper_k"]` | Force field parameter types to optimize |
 | `relax_steps` | int | 20 | Frequency of relaxed scan updates (1 = every step, high = rarely) |
 | `lr` | float or list | 0.01 | Learning rate (a list gives one value per `opt_fftypes` entry) |
-| `clip` | float or list | 0.1 | Gradient clipping threshold (prevents large jumps) |
+| `clip` | float or list | 0.1 | Largest update of a parameter per step, applied after the optimizer (prevents large jumps); a number or a list like `lr`, whichever of the two `lr` is |
 | `optimizer_algo` | str | `"adam"` | optax optimizer |
 | `label` | str | `<ffxml basename>1` | Prefix of the output files |
 | `param_floors` | dict | LJ floors | Lower bounds; torsion parameters are not bounded |

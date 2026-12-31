@@ -72,7 +72,7 @@ Through custom gradient and parameter modification functions, iMolCRAFT can dete
    - Backpropagate through DMFF's JAX-based computational graph to obtain parameter gradients
 
 5. **Parameter Update**:
-   - Update force field parameters with an optax optimizer (`optimizer_algo`, default `"adam"`) and gradient clipping (`clip`, default `0.1`)
+   - Update force field parameters with an optax optimizer (`optimizer_algo`, default `"adam"`), whose update of each parameter is limited to `clip` (default `0.1`) per step
    - Monitor effective sample sizes
    - Trigger resampling if convergence degrades
 

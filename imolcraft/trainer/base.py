@@ -49,15 +49,20 @@ def _broadcast_lr_clip(lr, clip, opt_fftypes):
     Give every optimized parameter type its own learning rate and clip value.
 
     A single number is shared by all of them; a list has to line up with
-    ``opt_fftypes``.
+    ``opt_fftypes``. Each of the two is read on its own, so one may be a
+    number while the other is a list.
     """
-    if isinstance(lr, list):
-        if len(lr) != len(opt_fftypes):
-            raise ValueError("Length of lr must match length of opt_fftypes.")
-        if len(lr) != len(clip):
-            raise ValueError("Length of lr must match length of clip.")
-        return lr, clip
-    return [lr] * len(opt_fftypes), [clip] * len(opt_fftypes)
+    per_type = []
+    for name, value in (("lr", lr), ("clip", clip)):
+        if isinstance(value, (list, tuple)):
+            if len(value) != len(opt_fftypes):
+                raise ValueError(
+                    f"Length of {name} must match length of opt_fftypes."
+                )
+            per_type.append(list(value))
+        else:
+            per_type.append([value] * len(opt_fftypes))
+    return per_type[0], per_type[1]
 
 
 def _build_optimizer(ffparams, opt_fftypes, optimizer_algo, lr, clip):
@@ -391,9 +396,12 @@ class BaseTrainer:
         optimizer_algo : str, optional
             Optimizer algorithm name (default: 'adam').
         lr : float or list of float, optional
-            Learning rate(s) for optimizer (default: 0.0001).
+            Learning rate(s) for optimizer (default: 0.0001). A list gives
+            one value per entry of ``opt_fftypes``.
         clip : float or list of float, optional
-            Gradient clipping value(s) (default: 0.1).
+            Largest update of a parameter per step (default: 0.1), applied
+            after the optimizer: a number or a list like ``lr``, whichever
+            of the two ``lr`` itself is.
         param_floors : dict, optional
             Lower bound per ``Force/parameter`` name of the parameters that
             must not go below it, such as ``{"NonbondedForce/sigma": 1e-3}``.
