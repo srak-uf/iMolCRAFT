@@ -827,7 +827,8 @@ The bounds are the `param_floors` argument, keyed like `opt_fftypes`:
 trainer = ThermodynamicTrainer(..., param_floors={"NonbondedForce/sigma": 0.05})
 ```
 
-A bound naming a force the field does not carry is ignored; charges and
+A bound naming a force the field does not carry is ignored, with a warning
+when it is one you wrote rather than a default; charges and
 torsion force constants are deliberately not bounded. The correction runs
 *before* the `"after_update"` hook below, which keeps the last word, and every
 checkpoint records the bounds it was given.

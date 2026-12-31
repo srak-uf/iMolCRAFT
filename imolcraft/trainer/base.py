@@ -11,6 +11,7 @@ import pickle
 import optax
 import time
 from typing import List, Callable, Optional, Any, Union, Tuple
+from imolcraft.config import warn_unknown_keys
 from imolcraft.crafter.ffxml import check_vsite
 from imolcraft.crafter.ffxml import merge_xml
 from imolcraft.provenance import provenance_fields
@@ -65,7 +66,18 @@ def _build_optimizer(ffparams, opt_fftypes, optimizer_algo, lr, clip):
 
     Integer parameters (periodicities and the like) are masked out, since they
     are not continuous and must not be moved by the gradient step.
+
+    An entry of ``opt_fftypes`` that is not the name of a parameter gets a
+    transform nothing is labelled with, so the parameter it was meant for
+    stays where it is. That is reported with a ``UserWarning`` rather than
+    refused: a trainer handed to :class:`SumTrainer` may be given the list of
+    the joint fit, part of which names parameters of the other half.
     """
+    warn_unknown_keys(
+        dict.fromkeys(opt_fftypes),
+        _parameter_names(ffparams),
+        "opt_fftypes (nothing is optimized under such a name)",
+    )
     multiTrans = MultiTransform(ffparams)
     for i, opt_fftype in enumerate(opt_fftypes):
         # DMFF's own nonzero switch appends optax.keep_params_nonnegative,
@@ -127,6 +139,15 @@ def _nan_recovery_gradients(ffparams, epoch):
 def _leaf_keys(path) -> Tuple[str, ...]:
     """The keys leading to a pytree leaf, as ``"Force/parameter"`` splits them."""
     return tuple(str(getattr(entry, "key", entry)) for entry in path)
+
+
+def _parameter_names(ffparams) -> List[str]:
+    """
+    Every parameter of a tree by its ``"Force/parameter"`` name, the way
+    ``opt_fftypes`` and ``param_floors`` spell them.
+    """
+    leaves, _ = jax.tree_util.tree_flatten_with_path(ffparams)
+    return ["/".join(_leaf_keys(path)) for path, _ in leaves]
 
 
 def _nonfinite_leaves(grads) -> List[Tuple[str, ...]]:
@@ -237,8 +258,17 @@ def _resolve_param_floors(ffparams, param_floors):
     rather than raising: :data:`DEFAULT_PARAM_FLOORS` lists what a
     Lennard-Jones force field has, and a trainer fitting torsions alone
     carries none of it. ``None`` asks for the defaults, ``{}`` for no bound.
+    Dropping a bound the caller wrote is reported with a ``UserWarning``,
+    since its name is more likely misspelled than meant for another force
+    field; the defaults are dropped without a word.
     """
     floors = DEFAULT_PARAM_FLOORS if param_floors is None else param_floors
+    if param_floors is not None:
+        warn_unknown_keys(
+            param_floors,
+            _parameter_names(ffparams),
+            "param_floors (such a name bounds nothing)",
+        )
     resolved = {}
     for name, floor in floors.items():
         force, _, parameter = name.partition("/")
@@ -369,7 +399,8 @@ class BaseTrainer:
             must not go below it, such as ``{"NonbondedForce/sigma": 1e-3}``.
             Default is :data:`DEFAULT_PARAM_FLOORS`, which bounds the
             Lennard-Jones sigma and epsilon; ``{}`` bounds nothing. A bound
-            naming something the force field does not carry is ignored.
+            naming something the force field does not carry is ignored, with
+            a ``UserWarning`` when it is not one of the defaults.
         restart_xml : str, optional
             Path to the XML file for restarting the training.
         """
@@ -522,6 +553,9 @@ class BaseTrainer:
         if type_fn in self._modifyfns:
             return self._modifyfns[type_fn](*args, **kwargs)
         return args[0] if args else None
+
+    def _check_inputs(self) -> None:
+        """Check the inputs before :meth:`setup`; nothing by default."""
 
     def get_loss_gradients(self) -> Tuple[Any, Any]:
         """
@@ -765,12 +799,21 @@ class SumTrainer(BaseTrainer):
 
         An optimizer state restored by :meth:`from_checkpoint` is kept, so that
         the momenta of the previous run survive a restart.
+
+        Both halves are checked first, so that a mistake in the second does
+        not wait for the sampling of the first.
         """
+        self._check_inputs()
         self.trainer1.setup()
         self.trainer2.setup()
         if getattr(self, "opt_state", None) is None:
             self.opt_state = self.optimizer.init(self.ffparams)
     
+    def _check_inputs(self) -> None:
+        """Check both sub-trainers."""
+        self.trainer1._check_inputs()
+        self.trainer2._check_inputs()
+
     def _substep(self, trainer, name):
         """
         Loss and gradients of one sub-trainer, with its own "after_grad" hook

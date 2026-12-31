@@ -86,7 +86,7 @@ def test_mse_energy_rejects_unknown_weight_scheme():
 
 def test_nonboltzmann_is_listed_but_not_implemented():
     """Known unimplemented branch. Delete this test once it is implemented"""
-    with pytest.raises(UnboundLocalError):
+    with pytest.raises(NotImplementedError, match="'nonboltzmann' is not implemented"):
         mse_energy(jnp.ones(3), jnp.zeros(3), weight_scheme="nonboltzmann")
 
 

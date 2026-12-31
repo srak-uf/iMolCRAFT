@@ -28,6 +28,7 @@ from ._mdcommon import (
     NONBONDED_METHODS,
     VALID_ENSEMBLES,
     _anneal_schedule,
+    _md_log_mode,
     _open_md_log,
     resolve_nonbondedmethod,
 )
@@ -194,6 +195,10 @@ class OpenMMCalculator:
                 f"Invalid ensemble {self.ensemble}. Must be one of "
                 f"{list(VALID_ENSEMBLES)}."
             )
+        # refused here as run() would refuse them, so that a calculator that
+        # could be built can also start; an OpenMM constant is a method too
+        resolve_nonbondedmethod(self.nonbondedmethod)
+        _md_log_mode(self.md_log)
         # a broken schedule should show up now, not after the minimization
         self.anneal_legs = _anneal_schedule(self.anneal_T, self.anneal_steps)
 

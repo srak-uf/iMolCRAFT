@@ -33,6 +33,77 @@ fixes and backwards-compatible additions moves the patch number.
 - `load_g16scan` no longer rewrites the log it reads. The version banner some
   builds of Gaussian print is adjusted for cclib in memory, and the file stays
   as Gaussian wrote it, which `reuse=True` (below) depends on.
+- **Some wrong trainer settings are found before the first MD.**
+  `ThermodynamicTrainer.setup()` checks the settings listed at the end of
+  this entry before it samples anything, and `SumTrainer.setup()` runs the
+  same checks for both of its trainers before either samples. A mistake in
+  one of them used to stop the run only after its first MD, or to make the
+  loss NaN, Inf or wrong. The list is what is checked, not everything that
+  can stop a run after its MD, and a run that went through with a correct
+  fit still does. A warning the caller's filter turns into an error is passed
+  on as the warning it is. The errors of these checks name the block or the
+  setting they are about
+  (`target rdf: Li-O: elem2 = 'Ox' matches no atom of vs_supercell.pdb, whose
+  elements are B, F, Li, O, S.`) and are a `ValueError`, a `KeyError` for a
+  key a block lacks, or the `OSError` of a file that cannot be read: a
+  built-in one (`FileNotFoundError`, `IsADirectoryError`, `PermissionError`,
+  ...) keeps its type, any other comes out as `OSError` with the original
+  as its cause.
+  What the trainer refuses when it is built is not one of these checks and
+  is as before, with Python's own message: the `gt` of a scalar validation
+  block that is not a number (`could not convert string to float`) and a
+  validation block that gives a `gt` and no `property` (`KeyError:
+  'property'`).
+  `loss_thermodynamicperturbation` itself now raises a `ValueError` for a
+  `losstype_distribfn` it does not know, where every `rdf` and `adf` target
+  used to count as zero; a run with no block under `rdf` or `adf` is
+  unaffected.
+  Four things are reported with a `UserWarning`, since a run goes through
+  with them. `setup()` reports an `rdf` block naming an element the
+  structure lacks where that is not refused (a validation block, or a target
+  of a loss function of one's own), and a `select` that reads the
+  coordinates and matches nothing in the starting structure, which may match
+  in the trajectory. Building a trainer reports an entry of `opt_fftypes`
+  that is not the name of a parameter, under which nothing is optimized
+  (`NonbondedForce` instead of `NonbondedForce/sigma`, or a misspelled
+  name), and a key of `param_floors` that is not one, which bounds nothing.
+  `OpenMMCalculator` (and `MDCalculator` with `software: openmm`) refuses an
+  unknown `nonbondedmethod` or `md_log` when it is built, as `GMXCalculator`
+  does, instead of when it is run. `mse_energy` raises a
+  `NotImplementedError` for `weight_scheme="nonboltzmann"` in place of the
+  `UnboundLocalError` it ran into.
+  Checked by `setup()` before the first MD, for blocks that came out of
+  `parser_dmffyaml` and for blocks handed to the trainer as dicts alike:
+  - `device` is an OpenMM platform of the installation, which a run with
+    `software: gromacs` found out only when the reweighting asked OpenMM for
+    it;
+  - a target, a pair or triplet under `rdf` / `adf` and a validation block
+    are mappings of settings, not None, a number or a list, and have the
+    keys their property takes;
+  - `weight` of a target and `gt` of a scalar target are numbers;
+  - `rcut12_A` and `dr_A` of an `rdf` block are finite numbers with
+    `0 < dr_A <= rcut12_A`, and `rcut12_A` and `rcut23_A` of an `adf` block
+    are numbers above zero;
+  - the `gt` of an `rdf` / `adf` block that is the path of a file can be
+    read, and under a validation block holds as many bins as the analysis
+    gives; a `gt` given as lines is not read ahead;
+  - `elem1` to `elem3` of an `adf` block match an atom of the structure;
+  - `select` of a `dself_cm2s` block is a selection MDAnalysis can read that
+    matches an atom, `msd_type` is valid and so is a `fit_range` given as a
+    list or a tuple, and `start`, `stop` and `step`, where given, are
+    integers with a `step` other than zero;
+  - the `metric` of a validation block is valid where it is read, and the
+    `gt` of a scalar one is not zero under a metric that divides by it;
+  - with `loss_thermodynamicperturbation` as the loss function, as it is or
+    preset with `functools.partial`: `weight` is finite and the `gt` of a
+    scalar target finite and not zero, the `gt` file of an `rdf` / `adf`
+    target holds as many bins as the analysis gives, `elem1` and `elem2` of
+    an `rdf` target match an atom (its RDF is NaN in every frame otherwise),
+    and a preset `losstype_distribfn` names a loss when there is a block
+    under `rdf` or `adf`. With each of these the standard loss was NaN or
+    Inf, which makes every step a random one, or wrong, or failed when it
+    was first evaluated; a loss function of one's own is handed its targets
+    unjudged in these respects.
 
 ### Added
 
