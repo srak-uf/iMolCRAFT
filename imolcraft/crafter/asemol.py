@@ -1,4 +1,5 @@
 import math
+import numbers
 import os
 import random
 import warnings
@@ -31,6 +32,9 @@ _PDB_ATOM_FORMAT = (
 
 #: What packmol prints when it gives up on the distance tolerance.
 _PACKMOL_IMPERFECT = "ENDED WITHOUT PERFECT PACKING"
+
+#: Largest seed packmol reads: it stores the value in a default Fortran integer.
+PACKMOL_SEED_MAX = 2**31 - 1
 
 #: Number of atoms below which the supercell bond shortcut is not worth it.
 _SUPERCELL_FAST_MIN_ATOMS = 1000
@@ -757,6 +761,37 @@ def _nmols_from_density(pdbfiles, nmols, cell, density) -> list:
     return [n * Nset for n in nmols]
 
 
+def check_packmol_seed(seed):
+    """
+    Refuse a seed that would not make packmol build the same box again.
+
+    packmol takes any integer that fits a default Fortran integer, but reads
+    ``-1`` as "take the seed from the clock" and stops on anything else it
+    cannot read. Negative values are refused as a whole, so that no seed
+    stands for an unseeded run. NumPy integers are taken; booleans and
+    ``numpy.timedelta64``, which only pass for integers, are not.
+
+    Parameters
+    ----------
+    seed : int
+        The seed to check.
+
+    Raises
+    ------
+    ValueError
+        If ``seed`` is not an integer from 0 to :data:`PACKMOL_SEED_MAX`.
+    """
+    if (
+        isinstance(seed, (bool, np.timedelta64))
+        or not isinstance(seed, numbers.Integral)
+        or not 0 <= seed <= PACKMOL_SEED_MAX
+    ):
+        raise ValueError(
+            f"The packmol seed is {seed!r}; it has to be an integer from 0 to "
+            f"{PACKMOL_SEED_MAX}."
+        )
+
+
 def pdb2packmol(
     pdbfiles,
     fixed_property,
@@ -766,6 +801,7 @@ def pdb2packmol(
     density=None,
     outfile="packmol_tmp.xyz",
     cleanup=True,
+    seed=None,
 ):
     """
     Liquid packing using packmol.
@@ -788,6 +824,11 @@ def pdb2packmol(
         the number of molecules and cell size.
     outfile : str, optional
         Output file name for the packed system. Default is "packmol_tmp.xyz".
+    seed : int, optional
+        Seed of packmol's random number generator, an integer from 0 to
+        :data:`PACKMOL_SEED_MAX`. The same seed, input files and packmol
+        version give the same box. If None (default), a seed is drawn at
+        random. The seed used is printed either way.
 
     Returns
     -------
@@ -811,6 +852,12 @@ def pdb2packmol(
             f"Invalid priority_property: {priority_property}. "
             f"Must be one of {valid_priority_property}."
         )
+    if seed is None:
+        seed = random.randint(1, 10000)
+    else:
+        check_packmol_seed(seed)
+        # the plain number, whatever the integer type prints as
+        seed = int(seed)
 
     if fixed_property == "nmols" and priority_property == "cell":
         # both the counts and the cell are given: nothing to derive
@@ -823,15 +870,16 @@ def pdb2packmol(
         # derive the counts from the fixed cell
         nmols = _nmols_from_density(pdbfiles, nmols, cell, density)
     elif fixed_property == "density" and priority_property == "cell":
-        # derive the counts from the current cell, then rescale the cell so
-        # that the density is exactly reproduced
+        # derive the counts from the given cell, then rescale the cell so
+        # that the density is exactly reproduced. The caller's list is left
+        # as it is: a second call must start from the same cell
         nmols = _nmols_from_density(pdbfiles, nmols, cell, density)
         length = _cubic_cell_length(_total_mass(pdbfiles, nmols), density)
-        cell[0] = cell[1] = cell[2] = length
+        cell = [length, length, length]
         print(cell[0])
 
     with open("pack_tmp.inp", mode="w") as f:
-        f.write("seed  " + str(random.randint(1, 10000)) + "\n")
+        f.write(f"seed  {seed}\n")
         f.write("tolerance 2 \n")
         f.write("filetype pdb \n")
         f.write("output  packmol_tmp.pdb  \n")
@@ -868,6 +916,7 @@ def pdb2packmol(
             f.write(f"  number  {nmols[i]} \n")
             f.write("end structure \n")
 
+    print(f"packmol seed: {seed} (give it as seed to build this box again)")
     # packmol ends with an error code when it cannot satisfy the distance
     # tolerance, yet writes the best box it found: that one is kept, as it
     # always was, so the run is judged by the file and not by the exit code

@@ -47,6 +47,7 @@ from ._mdcommon import (
     NONBONDED_METHODS,
     VALID_ENSEMBLES,
     _anneal_schedule,
+    _md_log_mode,
     _open_md_log,
     resolve_nonbondedmethod,
 )
@@ -504,11 +505,7 @@ class GMXCalculator:
                 f"Invalid nonbonded method: {self.nonbondedmethod}. Must be one "
                 f"of {list(NONBONDED_METHODS)}."
             )
-        mode = "none" if self.md_log is None else str(self.md_log).lower()
-        if mode not in MD_LOG_MODES:
-            raise ValueError(
-                f"md_log must be one of {MD_LOG_MODES}, got {self.md_log!r}"
-            )
+        _md_log_mode(self.md_log)
         unknown_stages = sorted(set(self.mdp_templates or {}) - set(GMX_STAGES))
         if unknown_stages:
             raise ValueError(
@@ -830,7 +827,7 @@ class GMXCalculator:
         the (extra-particle complete) topology and positions to a ``.pdb``,
         and both go through :func:`imolcraft.io.exporter` with ``fmt="gmx"``.
         Virtual sites become ``[ virtual_sites2 ]`` / ``[ virtual_sites3 ]``
-        with the System's exclusions (see :func:`imolcraft.io.exporter_gmx`);
+        with the System's exclusions (see :func:`imolcraft.io.exporter_gmx.exporter_gmx`);
         their positions in the ``.gro`` and the ``.xtc`` follow the extra
         particles of the topology, as in OpenMM's trajectory.
         """

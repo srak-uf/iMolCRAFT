@@ -44,8 +44,9 @@ source_suffix = {
 }
 
 
-templates_path = ['_templates']
-exclude_patterns = []
+templates_path = []
+# distance.md is kept in the repository but not built into the manual
+exclude_patterns = ["distance.md"]
 
 
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env python
+import functools
 import os
 from typing import Any, Optional
 
@@ -77,7 +78,8 @@ def mse_energy(
         Array of energies from quantum mechanics.
     weight_scheme : str
         Optional weighting scheme for the energies.
-        Options are "uniform", "boltzmann", and "nonboltzmann".
+        Options are "uniform" and "boltzmann"; "nonboltzmann" is not
+        implemented and raises a NotImplementedError.
         Default is "uniform".
     norm_var : bool
         Optional normalization by variance of e_qm. Default is True.
@@ -112,9 +114,10 @@ def mse_energy(
         weight = jnp.exp(-(e_qm - jnp.mean(e_qm)) / kT)
         weight = weight / jnp.sum(weight)
     elif weight_scheme == "nonboltzmann":
-        # NOTE: not implemented; `weight` stays undefined and the line below
-        # raises UnboundLocalError.
-        pass
+        raise NotImplementedError(
+            "weight_scheme 'nonboltzmann' is not implemented. Use 'uniform' "
+            "or 'boltzmann'."
+        )
 
     return jnp.sum(se_array * weight) / var_qm
 
@@ -135,6 +138,21 @@ _DISTRIBUTION_LOSSES = {
     "wrightfactor": wrightfactor,
     "jsdivergence": jsdivergence,
 }
+
+
+def _distribution_loss(losstype_distribfn):
+    """The loss comparing two distributions that goes by this name."""
+    try:
+        return _DISTRIBUTION_LOSSES[losstype_distribfn]
+    except Warning:
+        # a warning the caller's filter turned into an error is the caller's
+        raise
+    except Exception as error:
+        # a name that is not there, or a value that cannot be a name at all
+        raise ValueError(
+            f"Unknown losstype_distribfn: {losstype_distribfn!r}. Must be one "
+            f"of {list(_DISTRIBUTION_LOSSES)}."
+        ) from error
 
 
 def relative_error(pred, gt):
@@ -247,6 +265,10 @@ def loss_thermodynamicperturbation(
     Reweighted deviation of the predicted thermodynamic targets from their
     reference values.
 
+    ``losstype_distribfn`` names the loss of the distribution targets,
+    ``"wrightfactor"`` or ``"jsdivergence"``. Any other name raises a
+    ``ValueError`` as soon as there is a distribution to compare.
+
     Returns
     -------
     (loss, (utarget, weighted_results)) : (float, (jnp.ndarray, dict))
@@ -280,8 +302,7 @@ def loss_thermodynamicperturbation(
             for kind in target_gt[key].keys():
                 pred = (target_pred[key][kind] * weight.reshape((-1, 1))).sum(axis=0)
                 weighted_results[key][kind] = pred
-                loss_fn = _DISTRIBUTION_LOSSES.get(losstype_distribfn)
-                loss_tmp = 0.0 if loss_fn is None else loss_fn(
+                loss_tmp = _distribution_loss(losstype_distribfn)(
                     pred, target_gt[key][kind]["gt"]
                 )
                 loss += target_gt[key][kind]["weight"] * loss_tmp
@@ -294,3 +315,32 @@ def loss_thermodynamicperturbation(
         f"{process.memory_info().rss / 1024**2:.2f} MB"
     )
     return loss, (utarget, weighted_results)
+
+
+def standard_loss_settings(loss_fn):
+    """
+    What ``loss_fn`` presets on :func:`loss_thermodynamicperturbation`, or
+    None when it is another function.
+
+    What the standard loss does with the targets is known before it is
+    called, and so is what it is called with when the settings are preset
+    with :func:`functools.partial`. Of any other callable, a lambda around
+    the standard loss included, nothing is known until it is called: it may
+    make of the targets whatever it likes.
+
+    Parameters
+    ----------
+    loss_fn : callable
+        Loss function as a trainer takes it.
+
+    Returns
+    -------
+    dict or None
+        The keywords preset on the standard loss, possibly none, or None.
+    """
+    keywords = {}
+    while isinstance(loss_fn, functools.partial):
+        # the outer partial is the one whose keywords win
+        keywords = {**loss_fn.keywords, **keywords}
+        loss_fn = loss_fn.func
+    return keywords if loss_fn is loss_thermodynamicperturbation else None
