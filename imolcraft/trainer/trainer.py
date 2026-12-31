@@ -1051,30 +1051,12 @@ class ThermodynamicTrainer(BaseTrainer):
 
     def _check_inputs(self) -> None:
         """
-        Refuse, before any MD has run, three kinds of mistakes that would
-        stop the run after it or spoil its loss: a ``device`` OpenMM does
-        not know, a ``losstype_distribfn`` preset on the standard loss that
-        names no loss while there is a distribution to compare, and the
-        targets and validation blocks
-        :func:`~imolcraft.trainer.dmff_utils.check_property_blocks` refuses.
+        Refuse mistakes in ``device``, the loss settings and the target and
+        validation blocks before any MD has run.
 
-        These are the checks a :class:`~imolcraft.trainer.base.SumTrainer`
-        runs for both of its trainers before either samples. They cover what
-        is listed and no more: an MD or an analysis can still fail for a
-        reason they do not look at. A run that went through with a correct
-        fit before they existed still does.
-
-        Whatever they raise is a ``ValueError``, a ``KeyError`` for a key a
-        block lacks or the ``OSError`` of a file that cannot be read, and
-        says which block or setting it is about. Only blocks made of plain
-        data are read, out of a plain list of the replicas; a block that
-        holds an object of another kind, and every block of a container of
-        another kind, is left to the analysis unchecked. A warning the
-        caller's filter turns into an error is passed on as it is.
-
-        Here rather than in the constructor because the answers depend on
-        the machine and on the files around, and a trainer rebuilt with
-        ``from_checkpoint(setup=False)`` to be looked at needs neither.
+        Called by :meth:`setup` and not by the constructor, so that
+        ``from_checkpoint(setup=False)`` works without the platform and the
+        reference files.
         """
         try:
             openmm.Platform.getPlatformByName(self.device)
@@ -1094,17 +1076,13 @@ class ThermodynamicTrainer(BaseTrainer):
                 "OpenMM on that platform, whichever software runs the MD."
             ) from error
 
-        # the replicas are read by index, as setup() reads them, and out of a
-        # plain list only: whatever else holds them is an object of another
-        # kind, which these checks do not walk. Its type is told by identity,
-        # as in the gate of the blocks, so that nothing of it is called
+        # only a plain list or tuple of replicas is walked, as in _checkable
         kinds = [type(each) for each in (self.target_params, self.validation_params)]
         if not all(kind is list or kind is tuple for kind in kinds):
             return
         for idx in range(len(self.target_params)):
             try:
-                # None for a loss function of the user's own, which may make
-                # of the targets whatever it likes
+                # None for a loss function of the user's own
                 settings = standard_loss_settings(self.loss_fn[idx])
                 compares_distributions = check_property_blocks(
                     self.pdbfile_vsite[idx],
@@ -1112,8 +1090,6 @@ class ThermodynamicTrainer(BaseTrainer):
                     self.validation_params[idx],
                     standard_loss=settings is not None,
                 )
-                # the name is only read where there is a distribution to
-                # compare, and an rdf / adf section without a block holds none
                 if (
                     settings is not None
                     and "losstype_distribfn" in settings
@@ -1121,11 +1097,8 @@ class ThermodynamicTrainer(BaseTrainer):
                 ):
                     _distribution_loss(settings["losstype_distribfn"])
             except (KeyError, ValueError, OSError, Warning):
-                # of the types these checks raise, and saying what about
                 raise
             except Exception as error:
-                # nothing else gets out as it is, not what a loss function or
-                # a set of targets of another shape runs into either
                 raise ValueError(
                     f"The inputs of {_state_name(idx)} cannot be checked: "
                     f"{type(error).__name__}: {error}"
@@ -1135,8 +1108,7 @@ class ThermodynamicTrainer(BaseTrainer):
         """
         Set up the trainer by running MD simulations and preparing MBAR estimator.
 
-        The inputs are checked first (:meth:`_check_inputs`), so that the
-        mistakes listed there stop the run here and not after the first MD.
+        The inputs are checked first, see :meth:`_check_inputs`.
         """
         self._check_inputs()
         if self.num_vsites > 0 and any(

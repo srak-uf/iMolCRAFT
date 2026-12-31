@@ -555,13 +555,7 @@ class BaseTrainer:
         return args[0] if args else None
 
     def _check_inputs(self) -> None:
-        """
-        Check the inputs before :meth:`setup` starts anything expensive.
-
-        A trainer whose setup samples overrides it with the mistakes it can
-        tell beforehand; nothing is checked by default.
-        """
-        pass
+        """Check the inputs before :meth:`setup`; nothing by default."""
 
     def get_loss_gradients(self) -> Tuple[Any, Any]:
         """
@@ -806,9 +800,8 @@ class SumTrainer(BaseTrainer):
         An optimizer state restored by :meth:`from_checkpoint` is kept, so that
         the momenta of the previous run survive a restart.
 
-        Both halves are checked before either is set up, so that a mistake
-        their checks find in the second does not wait for the sampling of the
-        first.
+        Both halves are checked first, so that a mistake in the second does
+        not wait for the sampling of the first.
         """
         self._check_inputs()
         self.trainer1.setup()
@@ -817,7 +810,7 @@ class SumTrainer(BaseTrainer):
             self.opt_state = self.optimizer.init(self.ffparams)
     
     def _check_inputs(self) -> None:
-        """Check both sub-trainers, and theirs in turn."""
+        """Check both sub-trainers."""
         self.trainer1._check_inputs()
         self.trainer2._check_inputs()
 
