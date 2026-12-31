@@ -62,16 +62,6 @@ CELLPAR_INDICES = {
 }
 
 
-def _rdf_nbins(rmax, dr):
-    """
-    Number of bins of an RDF reaching ``rmax`` in steps of ``dr``.
-
-    Whoever has to know the length of the curve before a trajectory exists,
-    to hold it against a reference, asks here.
-    """
-    return int(rmax / dr)
-
-
 def _build_interrdf(u, elem1, elem2, rmax, dr, only_intermolecular):
     """
     Build the InterRDF analysis of the elem1-elem2 pairs.
@@ -94,7 +84,7 @@ def _build_interrdf(u, elem1, elem2, rmax, dr, only_intermolecular):
     rdf : MDAnalysis.analysis.rdf.InterRDF
         The analysis object, not run yet.
     """
-    kwargs = {"range": (0, rmax), "nbins": _rdf_nbins(rmax, dr)}
+    kwargs = {"range": (0, rmax), "nbins": int(rmax / dr)}
     if only_intermolecular:
         kwargs["exclude_same"] = "residue"
     return mda.InterRDF(

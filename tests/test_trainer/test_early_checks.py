@@ -9,10 +9,12 @@ import warnings
 from functools import partial
 
 import jax.numpy as jnp
+import MDAnalysis as mda
 import numpy as np
 import pytest
 from openmm import app
 
+from imolcraft.analyzer.analyzer import _build_interrdf
 from imolcraft.calculator.md import MDCalculator
 from imolcraft.trainer.properties import TARGET_KEYS, VALIDATION_KEYS
 from imolcraft.calculator.omm import OpenMMCalculator
@@ -243,6 +245,15 @@ def test_an_rdf_whose_bins_cannot_be_laid_out_is_refused(tmp_path, settings):
     block = {"property": "rdf", **_rdf(gt, **settings)}
     with pytest.raises(ValueError, match=f"validation target {message}"):
         dmff_utils.check_property_blocks(VS_PDB, {}, {"x": block})
+
+
+@pytest.mark.parametrize("rcut, dr", [(8.0, 0.01), (0.3, 0.1), (7.5, 0.04)])
+def test_the_bins_counted_beforehand_are_those_of_the_rdf(rcut, dr):
+    """0.3 / 0.1 is just below 3: rounding either count alone parts the two"""
+    universe = mda.Universe(PDB)
+    rdf = _build_interrdf(universe, "C", "N", rcut, dr, False).run()
+    block = {"rcut12_A": rcut, "dr_A": dr}
+    assert dmff_utils._distribution_nbins("rdf", block) == len(rdf.results.rdf)
 
 
 @pytest.mark.parametrize("key", ["rcut12_A", "rcut23_A"])

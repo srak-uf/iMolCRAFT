@@ -29,7 +29,6 @@ from ..analyzer.analyzer import (
     _ADF_BINS,
     _check_fit_range,
     _check_msd_type,
-    _rdf_nbins,
     calc_density_frame,
     calc_cellpar_frame,
     calc_rdf_frame,
@@ -935,7 +934,8 @@ def _distribution_nbins(prop, block):
 
     rcut, dr = block["rcut12_A"], block.get("dr_A", DEFAULT_RDF_DR_A)
     try:
-        nbins = _rdf_nbins(rcut, dr)
+        # the same number of bins as _build_interrdf asks for
+        nbins = int(rcut / dr)
         usable = nbins >= 1 and rcut > 0
     except (TypeError, ValueError, ArithmeticError):
         usable = False
