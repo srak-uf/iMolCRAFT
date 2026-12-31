@@ -1,9 +1,8 @@
 from dmff.common.nblist import NoCutoffNeighborList
 from typing import List, Union, Optional, Callable, Any, Tuple
 from dmff.mbar import MBAREstimator, Sample, OpenMMSampleState
-import contextlib
-import glob
 import pickle
+import openmm
 from openmm import app
 from openmm.app import ForceField, Modeller
 import jax.numpy as jnp
@@ -13,6 +12,7 @@ from jax import value_and_grad, jit
 from jax.tree_util import tree_leaves, tree_map, tree_structure
 from ..calculator.md import MDCalculator, resolve_nonbondedmethod
 from ..trainer.dmff_utils import (
+    check_property_blocks,
     update_rescharges_from_params,
     update_ffinfo_from_rescharges,
     update_ffinfo_from_params,
@@ -25,14 +25,14 @@ from ..trainer.dmff_utils import (
     plot_validation_curves,
     get_chgparams_from_rescharges,
 )
-from .loss import _NPT_ENSEMBLES
+from .loss import _NPT_ENSEMBLES, _distribution_loss, standard_loss_settings
+from .properties import DISTRIBUTION_TARGETS
 from .base import (
     BaseTrainer,
     _epoch_after_checkpoint,
     _loss_is_invalid,
     _print_memory,
     _replacing,
-    _sha256,
     plot_learning_curve,
 )
 from ..provenance import provenance_fields
@@ -231,11 +231,23 @@ class _ScanTrainerMixin:
         return path
 
     def _push_params_to_ff(self) -> None:
-        """Write the optimized parameters back into the Hamiltonian."""
+        """
+        Write the optimized parameters back into the Hamiltonian.
+
+        Equivalent atoms get their mean charge there, and ``ffparams`` takes
+        the same means, as in the ThermodynamicTrainer. Otherwise the next
+        loss would be measured with charges that no XML file holds.
+        """
         self.ff = update_ffinfo_from_params(self.ff, self.ffparams)
         self.rescharges = update_rescharges_from_params(self.rescharges, self.ffparams)
         self.ff = update_ffinfo_from_rescharges(self.ff, self.rescharges)
         self.ff.getParameters().parameters = _ffparams_without_charge(self.ffparams)
+        # the means come back in the default float type; keep the one the
+        # charges had, which a hook may have chosen
+        dtype = self.ffparams["NonbondedForce"]["charge"].dtype
+        self.ffparams = get_chgparams_from_rescharges(self.ffparams, self.rescharges)
+        charges = self.ffparams["NonbondedForce"]["charge"]
+        self.ffparams["NonbondedForce"]["charge"] = charges.astype(dtype)
 
 
 class DistanceTrainer(_ScanTrainerMixin, BaseTrainer):
@@ -433,7 +445,7 @@ class DihedralTrainer(_ScanTrainerMixin, BaseTrainer):
         lr : float or list of float, optional
             Learning rate(s) for optimizer (default: 0.0001).
         clip : float or list of float, optional
-            Gradient clipping value(s) (default: 0.1).
+            Largest update of a parameter per step (default: 0.1).
         param_floors : dict, optional
             Lower bound per ``Force/parameter`` name, see
             :class:`~imolcraft.trainer.base.BaseTrainer`. The torsion
@@ -559,9 +571,7 @@ class DihedralTrainer(_ScanTrainerMixin, BaseTrainer):
         Rebuild a DihedralTrainer from a checkpoint.
 
         The scan geometries and the neighbour lists come from the checkpoint,
-        so :meth:`setup` does not have to run the force field scan again. The
-        run goes on with the epoch after the one the checkpoint was written
-        in.
+        so :meth:`setup` does not have to run the force field scan again.
 
         Parameters
         ----------
@@ -620,53 +630,6 @@ class DihedralTrainer(_ScanTrainerMixin, BaseTrainer):
         trainer._restore_best(dump_dict)
 
         return trainer
-
-
-def _refuse_another_ffxml(trainer_checkpoint: str, dump_dict: dict) -> None:
-    """
-    Raise when the force field file a checkpoint names is not the one it was
-    written with.
-
-    The pickle and the force field of a checkpoint are two files, renamed one
-    after the other, so a run that dies in between leaves the pickle of one
-    checkpoint next to the force field of the one before, and reading the two
-    together would restart from a state that never existed. A file edited
-    since reads the same and is refused the same: which force field to go on
-    with is then for the caller to say, with ``initial_ffxml``.
-
-    A checkpoint without a digest is not checked: one written before it was
-    recorded, or one whose force field was no regular file or could not be
-    read back when it was written.
-    """
-    recorded = dump_dict.get("initial_ffxml_sha256")
-    ffxml = dump_dict["initial_ffxml"]
-    if recorded is None or not os.path.exists(ffxml) or _sha256(ffxml) == recorded:
-        return
-
-    same = []
-    pattern = f"xmlfiles/epoch_{glob.escape(dump_dict['label'])}-*.xml"
-    for path in sorted(glob.glob(pattern)):
-        # only a regular file is read: a FIFO or a device under that name
-        # would keep the restart waiting. One that cannot be read, a link to
-        # nowhere say, is none to offer either
-        if not os.path.isfile(path):
-            continue
-        with contextlib.suppress(OSError):
-            if _sha256(path) == recorded:
-                same.append(path)
-    if same:
-        found = f"{same[0]} holds the force field of the checkpoint"
-    else:
-        found = "no file under xmlfiles/ holds the force field of the checkpoint"
-    raise ValueError(
-        f"{ffxml} is not the force field {trainer_checkpoint} was written "
-        "with. The two are of different checkpoints, which is what a run "
-        "leaves that died while it replaced them, or the file was changed "
-        "since. Pass initial_ffxml to say which force field to go on with: "
-        f"{found}, and initial_ffxml={ffxml!r} takes the file as it is. The "
-        "optimizer state and the histories are those of the checkpoint, "
-        f"written in epoch {dump_dict['epoch']}."
-    )
 
 
 class ThermodynamicTrainer(BaseTrainer):
@@ -738,7 +701,7 @@ class ThermodynamicTrainer(BaseTrainer):
         lr : float or list of float, optional
             Learning rate(s) for optimizer (default: 0.0001).
         clip : float or list of float, optional
-            Gradient clipping value(s) (default: 0.1).
+            Largest update of a parameter per step (default: 0.1).
         param_floors : dict, optional
             Lower bound per ``Force/parameter`` name of the parameters that
             must not go below it. Default is
@@ -1107,10 +1070,64 @@ class ThermodynamicTrainer(BaseTrainer):
                 )
         self.target_history.append(record)
 
+    def _check_inputs(self) -> None:
+        """
+        Refuse mistakes in ``device``, the loss settings and the target and
+        validation blocks before any MD has run.
+
+        Called by :meth:`setup` and not by the constructor, so that
+        ``from_checkpoint(setup=False)`` works without the platform and the
+        reference files.
+        """
+        try:
+            openmm.Platform.getPlatformByName(self.device)
+        except Warning:
+            # a warning the caller's filter turned into an error is the caller's
+            raise
+        except Exception as error:
+            # a name OpenMM does not know, or a value that is no name at all
+            platforms = [
+                openmm.Platform.getPlatform(i).getName()
+                for i in range(openmm.Platform.getNumPlatforms())
+            ]
+            raise ValueError(
+                f"device {self.device!r} is not an OpenMM platform of this "
+                f"installation, which has {', '.join(platforms)}. The "
+                "energies the reweighting starts from are computed with "
+                "OpenMM on that platform, whichever software runs the MD."
+            ) from error
+
+        for idx in range(len(self.target_params)):
+            try:
+                # by index, as setup() reads them after the MD
+                loss_fn, pdbfile = self.loss_fn[idx], self.pdbfile_vsite[idx]
+                targets = self.target_params[idx]
+                validation = self.validation_params[idx]
+            except (IndexError, TypeError) as error:
+                raise ValueError(
+                    f"The inputs of {_state_name(idx)} cannot be checked: "
+                    f"{type(error).__name__}: {error}"
+                ) from error
+            # None for a loss function of the user's own
+            settings = standard_loss_settings(loss_fn)
+            check_property_blocks(
+                pdbfile, targets, validation, standard_loss=settings is not None
+            )
+            # the name is read only where there is a distribution to compare
+            if (
+                settings is not None
+                and "losstype_distribfn" in settings
+                and any(targets.get(prop) for prop in DISTRIBUTION_TARGETS)
+            ):
+                _distribution_loss(settings["losstype_distribfn"])
+
     def setup(self) -> None:
         """
         Set up the trainer by running MD simulations and preparing MBAR estimator.
+
+        The inputs are checked first, see :meth:`_check_inputs`.
         """
+        self._check_inputs()
         if self.num_vsites > 0 and any(
             t.startswith("VirtualSite") for t in self.opt_fftypes
         ):
@@ -1342,48 +1359,25 @@ class ThermodynamicTrainer(BaseTrainer):
         """
         Save the current training state and plots to a checkpoint file.
 
-        The pickle and the force field are written first and renamed only
-        when both are complete, so a write that fails leaves the previous
-        checkpoint, where both can be replaced (see
-        :func:`~imolcraft.trainer.base._replacing`; if one of them cannot,
-        both are written in place and have no such protection). The plots
-        are drawn after that. The two renames cannot happen at once; the
-        digest the pickle records of its force field is what lets
-        :meth:`from_checkpoint` tell files of two checkpoints. No digest is
-        recorded of a force field that is no regular file or cannot be read
-        back.
-
         Parameters
         ----------
         checkpoint_frequency : int
             Frequency (in epochs) to write checkpoints.
         """
         if self._epoch % checkpoint_frequency == 0:
-            # the pickle first: should the run die between the two renames,
-            # the newer state is the one that is kept, and its force field is
-            # still among the files of the epochs
-            with _replacing(
-                f"train_state_{self.label}.pkl", f"chkpoint_{self.label}.xml"
-            ) as (pkl_out, xml_out):
-                # the force field before the pickle is opened, as a plain
-                # write goes: that is what a file that cannot be replaced gets
+            with (
+                _replacing(
+                    f"chkpoint_{self.label}.xml", f"train_state_{self.label}.pkl"
+                ) as (xml_out, pkl_out),
+                open(pkl_out, "wb") as f,
+            ):
                 self.ff.renderXML(xml_out)
-                # Read back from a regular file only. Written in place, it
-                # may be a FIFO or a device, also behind a link, where there
-                # is nothing to read back or no end of it, or a file that may
-                # not be read. The restart checks nothing without a digest.
-                ffxml_sha256 = None
-                if os.path.isfile(xml_out):
-                    with contextlib.suppress(OSError):
-                        ffxml_sha256 = _sha256(xml_out)
                 dump_dict = {
                     # the recipe of every MD, defaults filled in, so a restart
                     # samples exactly what this run sampled
                     "md_params": [c.to_dict() for c in self.md_calculators],
                     "restart_args": self._restart_args,
                     "initial_ffxml": f"chkpoint_{self.label}.xml",
-                    # tells from_checkpoint a force field of another checkpoint
-                    "initial_ffxml_sha256": ffxml_sha256,
                     "resample_counter": self.resample_counter,
                     "loss_fn": _picklable(self.loss_fn),
                     "ffparams": self.ffparams,
@@ -1415,8 +1409,7 @@ class ThermodynamicTrainer(BaseTrainer):
                     **self._best_checkpoint_fields(),
                     **provenance_fields(),
                 }
-                with open(pkl_out, "wb") as f:
-                    pickle.dump(dump_dict, f)
+                pickle.dump(dump_dict, f)
 
             # plotter
             for i in range(len(self.target_gt)):
@@ -1477,8 +1470,7 @@ class ThermodynamicTrainer(BaseTrainer):
 
         >>> trainer = ThermodynamicTrainer.from_checkpoint("train_state_x.pkl")
 
-        picks the run up where it stopped, with the epoch after the one the
-        checkpoint was written in. Passing an argument overrides what
+        picks the run up where it stopped. Passing an argument overrides what
         the checkpoint says, which is how a run is resumed with a different
         loss, a different learning rate or on a different device.
 
@@ -1494,14 +1486,6 @@ class ThermodynamicTrainer(BaseTrainer):
 
         The groups of equivalent atoms are those of the checkpoint, unless
         ``initial_ffxml`` is given: they are then found from its charges.
-
-        The force field is read from ``chkpoint_{label}.xml``, the state from
-        the pickle. The pickle records a digest of the force field it was
-        written with, and a file that is another one raises ``ValueError``:
-        the two are then of different checkpoints, which a run that died
-        while replacing them leaves behind, or the file was edited. Passing
-        ``initial_ffxml`` says which force field to go on with and is not
-        checked.
         """
         with open(trainer_checkpoint, "rb") as f:
             dump_dict = pickle.load(f)
@@ -1538,7 +1522,6 @@ class ThermodynamicTrainer(BaseTrainer):
                     f"{trainer_checkpoint} does not record its force field; "
                     "pass initial_ffxml"
                 )
-            _refuse_another_ffxml(trainer_checkpoint, dump_dict)
 
         if lr is None:
             lr = dump_dict["lr"]

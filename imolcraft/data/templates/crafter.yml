@@ -49,3 +49,4 @@ structure:
 #     cell_A: [40, 40, 40]                  # box lengths, angstrom
 #     fixed_property: cell                  # nmols | cell | density: what is kept as given
 #     priority_property: density            # cell | density: what is honoured when the rest is derived
+#     seed: 1                               # optional, 0 to 2147483647: the same seed makes packmol build the same box

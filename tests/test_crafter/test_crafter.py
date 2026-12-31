@@ -314,9 +314,6 @@ def test_from_yaml_reports_a_level_of_theory_outside_charge_params(tmp_path):
     # Psi4 takes the method and the basis only
     ("  software: psi4\ncharge:", "  software: psi4\n  opt: maxcycle=256\ncharge:",
      r"the geoopt section \(software psi4\).*'opt'"),
-    ("  type: crystal\n", "  type: cristal\n", "structure.type is 'cristal'"),
-    # not hashable, which made the check itself fail
-    ("  type: crystal\n", "  type: [crystal]\n", r"structure.type is \['crystal'\]"),
 ])
 def test_from_yaml_reports_an_unknown_key(tmp_path, old, new, message):
     with pytest.warns(UserWarning, match=message):

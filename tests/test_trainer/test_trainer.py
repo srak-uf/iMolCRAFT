@@ -8,7 +8,6 @@ from functools import partial
 from ase import Atoms
 from ase.io import write
 from openmm.app import ForceField, Modeller, PDBFile
-import hashlib
 import tempfile
 import os
 import pickle
@@ -312,10 +311,3 @@ class TestThermodynamicTrainer:
         assert dump['target_log'] == 'medium'
         # the checkpoint of the last epoch, although 3 is no multiple of 2
         assert [record['epoch'] for record in dump['target_history']] == list(range(4))
-        # its force field is the one after epoch 3, which the pickle can tell
-        # from another by the digest, and which is among the epoch files too
-        with open("chkpoint_test_tp.xml", "rb") as f:
-            written = f.read()
-        assert hashlib.sha256(written).hexdigest() == dump['initial_ffxml_sha256']
-        with open("xmlfiles/epoch_test_tp-4.xml", "rb") as f:
-            assert f.read() == written

@@ -5,16 +5,14 @@ from openmm import app
 from openmm.app import ForceField, Modeller
 import contextlib
 import copy
-import hashlib
 import jax
 import jax.numpy as jnp
 import os
 import pickle
 import optax
-import stat
-import tempfile
 import time
 from typing import List, Callable, Optional, Any, Union, Tuple
+from imolcraft.config import warn_unknown_keys
 from imolcraft.crafter.ffxml import check_vsite
 from imolcraft.crafter.ffxml import merge_xml
 from imolcraft.provenance import provenance_fields
@@ -41,225 +39,28 @@ DEFAULT_PARAM_FLOORS = {
 }
 
 
-def _has_attributes_of_its_own(path: str) -> bool:
-    """
-    Whether a file carries extended attributes a new file in its place would
-    not have, or would have and it does not: a POSIX access control list, of
-    its own or handed down by the directory, and the attributes a user sets
-    (``user.*``). Those the system keeps (``security.*``, ``trusted.*``) are
-    not looked at: a new file gets its own. Where the attributes cannot be
-    listed, none is taken to be there.
-    """
-    try:
-        names = os.listxattr(path, follow_symlinks=False)
-    except (AttributeError, OSError):
-        return False
-    return any(
-        name == "system.posix_acl_access" or name.startswith("user.")
-        for name in names
-    )
-
-
-def _replaceable(path: str) -> bool:
-    """
-    Whether a new file may take the place of ``path`` without that showing:
-    the plain case, in which writing a temporary file and renaming it gives
-    what writing into ``path`` gives.
-
-    That is an existing regular file of the user's own that may be written
-    to, with no second name, no access control list, no extended attribute
-    of the user's (``user.*``) and no setuid, setgid or sticky bit, in a
-    directory that allows creating a file. A symbolic link, a file with a
-    hard link, somebody else's file, one with an access control list, such
-    an attribute or one of those bits, one that may not be written to and
-    any file in a directory that does not allow creating one are not: a new
-    file in their place would cut the link, change the owner, drop the list
-    (and hand its mask to the group, which is what the mode shows of it) or
-    the attribute, keep the bits a write clears, or succeed where the write
-    is refused.
-
-    Nor is a name nothing has yet. There is no earlier file to keep then,
-    and a plain write decides the mode of the new one by itself.
-
-    :func:`_temporary_for` adds what only shows on the new file: the group
-    and the access control list the directory gives it.
-    """
-    if not os.access(os.path.dirname(path) or ".", os.W_OK | os.X_OK):
-        return False
-    try:
-        found = os.lstat(path)
-    except OSError:
-        return False
-    return (
-        stat.S_ISREG(found.st_mode)
-        and found.st_mode & 0o7000 == 0
-        and found.st_nlink == 1
-        and found.st_uid == os.geteuid()
-        and os.access(path, os.W_OK)
-        and not _has_attributes_of_its_own(path)
-    )
-
-
-def _temporary_for(path: str) -> Optional[str]:
-    """
-    Create the temporary file that is to take the place of ``path`` and
-    return its name, or None when no file made here can stand in for it.
-
-    It is a file of our own under a name nobody else has (``mkstemp``, next
-    to ``path``), so nothing that is there is removed or written through,
-    and it is for its owner alone, whatever the umask would make of it. It
-    cannot stand in when the directory gives it another group than ``path``
-    has or an access control list, which ``path`` has not, or when it
-    cannot be made at all (a name too long, no room).
-
-    Nothing of the attempt is left unless the name is handed back: the file
-    is removed on every other way out, an interrupt included, which then
-    goes on up.
-    """
-    try:
-        # the directory the system finds ``path`` in: mkstemp makes the name
-        # absolute by cutting ".." out of it before any link is followed,
-        # which is another directory when a link stands before the ".."
-        fd, temp = tempfile.mkstemp(
-            dir=os.path.realpath(os.path.dirname(path) or "."),
-            prefix=f"{os.path.basename(path)}.",
-            suffix=".tmp",
-        )
-    except OSError:
-        return None
-    handed_over = False
-    try:
-        try:
-            os.fchmod(fd, 0o600)
-            fits = (
-                os.fstat(fd).st_gid == os.lstat(path).st_gid
-                and not _has_attributes_of_its_own(temp)
-            )
-        finally:
-            os.close(fd)
-        # only now: a file whose descriptor did not close is not handed over
-        handed_over = fits
-    except OSError:
-        pass
-    finally:
-        if not handed_over:
-            with contextlib.suppress(OSError):
-                os.remove(temp)
-    return temp if handed_over else None
-
-
 @contextlib.contextmanager
 def _replacing(*paths: str):
     """
-    The names to write the files ``paths`` of a checkpoint under.
-
-    When every one of them can be replaced (see :func:`_replaceable` and
-    :func:`_temporary_for`), each gets a temporary file next to it. The
-    temporary files take the place of their paths only after the block has
-    written all of them, and a block that is left by an exception, a
-    KeyboardInterrupt included, leaves the paths as they were and removes
-    the temporary files it made. So whatever fails while a trainer writes
-    its checkpoint, the previous one is still whole.
-
-    When one of them cannot, none is: all paths are handed back as they are
-    and the whole checkpoint is written in place, as a plain write does and
-    in its order. A symbolic link is written through, a hard link keeps its
-    file, what the system refuses is refused, and two paths that stand for
-    one file behave as they always did. That is also how the first
-    checkpoint of a run is written, when there is no file yet. Nothing
-    protects files that are written in place, and a write that fails can
-    leave them truncated.
-
-    A temporary file is for its owner alone while it is written and takes
-    the permission bits of the file it replaces just before the renames. It
-    is a new file all the same: the extended attributes the system keeps
-    (``security.*``, ``trusted.*``) are those of a new file, and the
-    directory holds both files until the rename. Its name,
-    ``<name>.<random>.tmp``, is nobody else's, so nothing that is there
-    already is touched. For the same reason nothing clears away the
-    temporary file of a run that was killed outright while it wrote
-    (SIGKILL, a SIGTERM nothing handles, a power cut) and never got to
-    remove it. It is safe to delete.
-
-    The renames follow one another, in the order of ``paths``, and cannot be
-    taken back: a run that dies between two of them, or a rename that fails,
-    leaves the first files of the new checkpoint next to the last files of
-    the previous one. What a restart can least do without therefore goes
-    first, and ``from_checkpoint`` has to tell such a mix.
-
-    Every block stands for itself: the files of two trainers, such as a
-    SumTrainer and its sub-trainers, are not renamed together.
+    Names to write the files of a checkpoint under. They take the place of
+    ``paths`` once all are written, so a write that fails leaves the previous
+    checkpoint as it was.
     """
-    temps = []  # (temporary file made here, the path it replaces)
-    try:
-        if all(_replaceable(path) for path in paths):
-            for path in paths:
-                temp = _temporary_for(path)
-                if temp is None:
-                    break
-                temps.append((temp, path))
-        if len(temps) < len(paths):
-            # all or nothing: one file written in place next to one that is
-            # replaced later would not be what a plain write of both gives
-            for temp, _ in temps:
-                with contextlib.suppress(OSError):
-                    os.remove(temp)
-            temps.clear()
-        yield [temp for temp, _ in temps] or list(paths)
-        for temp, path in temps:
-            with open(temp, "rb") as f:
-                with contextlib.suppress(FileNotFoundError):
-                    mode = os.stat(path).st_mode & 0o777
-                    # not set again when it agrees, for the file systems
-                    # that refuse to
-                    if mode != os.fstat(f.fileno()).st_mode & 0o777:
-                        os.fchmod(f.fileno(), mode)
-                # on disk before it replaces the only good copy
-                os.fsync(f.fileno())
-        for temp, path in temps:
-            os.replace(temp, path)
-    finally:
-        for temp, _ in temps:
-            # only what this block made, and never hiding what went wrong
-            with contextlib.suppress(OSError):
-                os.remove(temp)
-
-
-def _sha256(path: str) -> str:
-    """Digest of a file, which tells whether it is still the one recorded."""
-    with open(path, "rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
-
-
-def _check_checkpoint_frequency(checkpoint_frequency) -> None:
-    """Refuse a frequency that is not a whole number of epochs, 1 or more."""
-    try:
-        valid = checkpoint_frequency >= 1 and checkpoint_frequency == int(
-            checkpoint_frequency
-        )
-    except (TypeError, ValueError, OverflowError):
-        valid = False
-    if not valid:
-        raise ValueError(
-            "checkpoint_frequency must be a whole number of epochs, 1 or more; "
-            f"got {checkpoint_frequency!r}"
-        )
+    # a symbolic link stays one: the file it points to is replaced
+    paths = [os.path.realpath(path) for path in paths]
+    yield [f"{path}.tmp" for path in paths]
+    for path in paths:
+        os.replace(f"{path}.tmp", path)
 
 
 def _epoch_after_checkpoint(dump_dict: dict) -> int:
     """
-    The number of the epoch a run restored from ``dump_dict`` goes on with.
-
-    :meth:`BaseTrainer.fit` writes a checkpoint at the end of an epoch and
-    ``epoch`` is the number of that epoch, already the last entry of
-    ``epochs``, so the run goes on with the one after it. A checkpoint
-    written by hand between two calls of ``fit`` holds the number of the next
-    epoch and is taken at its word.
+    The epoch a restored run goes on with: the one after the last epoch run.
+    A checkpoint :meth:`BaseTrainer.fit` wrote holds the number of that epoch,
+    one written by hand between two calls already holds the next.
     """
     epoch, epochs = dump_dict["epoch"], dump_dict["epochs"]
-    if len(epochs) > 0 and epochs[-1] >= epoch:
-        return epochs[-1] + 1
-    return epoch
+    return epoch + 1 if len(epochs) > 0 and epochs[-1] == epoch else epoch
 
 
 def _print_memory(tag: str) -> None:
@@ -273,15 +74,20 @@ def _broadcast_lr_clip(lr, clip, opt_fftypes):
     Give every optimized parameter type its own learning rate and clip value.
 
     A single number is shared by all of them; a list has to line up with
-    ``opt_fftypes``.
+    ``opt_fftypes``. Each of the two is read on its own, so one may be a
+    number while the other is a list.
     """
-    if isinstance(lr, list):
-        if len(lr) != len(opt_fftypes):
-            raise ValueError("Length of lr must match length of opt_fftypes.")
-        if len(lr) != len(clip):
-            raise ValueError("Length of lr must match length of clip.")
-        return lr, clip
-    return [lr] * len(opt_fftypes), [clip] * len(opt_fftypes)
+    per_type = []
+    for name, value in (("lr", lr), ("clip", clip)):
+        if isinstance(value, (list, tuple)):
+            if len(value) != len(opt_fftypes):
+                raise ValueError(
+                    f"Length of {name} must match length of opt_fftypes."
+                )
+            per_type.append(list(value))
+        else:
+            per_type.append([value] * len(opt_fftypes))
+    return per_type[0], per_type[1]
 
 
 def _build_optimizer(ffparams, opt_fftypes, optimizer_algo, lr, clip):
@@ -290,7 +96,18 @@ def _build_optimizer(ffparams, opt_fftypes, optimizer_algo, lr, clip):
 
     Integer parameters (periodicities and the like) are masked out, since they
     are not continuous and must not be moved by the gradient step.
+
+    An entry of ``opt_fftypes`` that is not the name of a parameter gets a
+    transform nothing is labelled with, so the parameter it was meant for
+    stays where it is. That is reported with a ``UserWarning`` rather than
+    refused: a trainer handed to :class:`SumTrainer` may be given the list of
+    the joint fit, part of which names parameters of the other half.
     """
+    warn_unknown_keys(
+        dict.fromkeys(opt_fftypes),
+        _parameter_names(ffparams),
+        "opt_fftypes (nothing is optimized under such a name)",
+    )
     multiTrans = MultiTransform(ffparams)
     for i, opt_fftype in enumerate(opt_fftypes):
         # DMFF's own nonzero switch appends optax.keep_params_nonnegative,
@@ -352,6 +169,15 @@ def _nan_recovery_gradients(ffparams, epoch):
 def _leaf_keys(path) -> Tuple[str, ...]:
     """The keys leading to a pytree leaf, as ``"Force/parameter"`` splits them."""
     return tuple(str(getattr(entry, "key", entry)) for entry in path)
+
+
+def _parameter_names(ffparams) -> List[str]:
+    """
+    Every parameter of a tree by its ``"Force/parameter"`` name, the way
+    ``opt_fftypes`` and ``param_floors`` spell them.
+    """
+    leaves, _ = jax.tree_util.tree_flatten_with_path(ffparams)
+    return ["/".join(_leaf_keys(path)) for path, _ in leaves]
 
 
 def _nonfinite_leaves(grads) -> List[Tuple[str, ...]]:
@@ -462,8 +288,17 @@ def _resolve_param_floors(ffparams, param_floors):
     rather than raising: :data:`DEFAULT_PARAM_FLOORS` lists what a
     Lennard-Jones force field has, and a trainer fitting torsions alone
     carries none of it. ``None`` asks for the defaults, ``{}`` for no bound.
+    Dropping a bound the caller wrote is reported with a ``UserWarning``,
+    since its name is more likely misspelled than meant for another force
+    field; the defaults are dropped without a word.
     """
     floors = DEFAULT_PARAM_FLOORS if param_floors is None else param_floors
+    if param_floors is not None:
+        warn_unknown_keys(
+            param_floors,
+            _parameter_names(ffparams),
+            "param_floors (such a name bounds nothing)",
+        )
     resolved = {}
     for name, floor in floors.items():
         force, _, parameter = name.partition("/")
@@ -586,15 +421,19 @@ class BaseTrainer:
         optimizer_algo : str, optional
             Optimizer algorithm name (default: 'adam').
         lr : float or list of float, optional
-            Learning rate(s) for optimizer (default: 0.0001).
+            Learning rate(s) for optimizer (default: 0.0001). A list gives
+            one value per entry of ``opt_fftypes``.
         clip : float or list of float, optional
-            Gradient clipping value(s) (default: 0.1).
+            Largest update of a parameter per step (default: 0.1), applied
+            after the optimizer: a number or a list like ``lr``, whichever
+            of the two ``lr`` itself is.
         param_floors : dict, optional
             Lower bound per ``Force/parameter`` name of the parameters that
             must not go below it, such as ``{"NonbondedForce/sigma": 1e-3}``.
             Default is :data:`DEFAULT_PARAM_FLOORS`, which bounds the
             Lennard-Jones sigma and epsilon; ``{}`` bounds nothing. A bound
-            naming something the force field does not carry is ignored.
+            naming something the force field does not carry is ignored, with
+            a ``UserWarning`` when it is not one of the defaults.
         restart_xml : str, optional
             Path to the XML file for restarting the training.
         """
@@ -663,7 +502,8 @@ class BaseTrainer:
 
         self.losses = []
         self.epochs = []
-        # best-so-far snapshot, filled in by fit()
+        # best-so-far snapshot, filled in by fit(): the smallest finite loss,
+        # its epoch and the parameters it was measured with
         self.best_params = None
         self.best_epoch = None
         self.best_loss = None
@@ -747,6 +587,9 @@ class BaseTrainer:
         if type_fn in self._modifyfns:
             return self._modifyfns[type_fn](*args, **kwargs)
         return args[0] if args else None
+
+    def _check_inputs(self) -> None:
+        """Check the inputs before :meth:`setup`; nothing by default."""
 
     def get_loss_gradients(self) -> Tuple[Any, Any]:
         """
@@ -845,10 +688,8 @@ class BaseTrainer:
         This method writes the current state of the trainer to a checkpoint file.
         It can be overridden in subclasses to implement custom behavior.
 
-        :meth:`fit` calls it at the end of an epoch, with the frequency it was
-        given when the epoch is a multiple of it, and with 1 after the last
-        epoch of the call. An implementation writes when ``self._epoch`` is a
-        multiple of ``checkpoint_frequency``, so 1 means "now".
+        An implementation writes when ``self._epoch`` is a multiple of
+        ``checkpoint_frequency``; :meth:`fit` passes 1 after its last epoch.
         """
         pass
 
@@ -861,54 +702,46 @@ class BaseTrainer:
 
         Only finite losses can become the best; NaN epochs stay in ``losses``.
 
-        A checkpoint is written at the end of every epoch whose number is a
-        multiple of ``checkpoint_frequency`` and at the end of the last epoch
-        of the call, so the state a call ends with is always saved. A call
-        that is interrupted leaves the checkpoint of the last such epoch: the
-        epochs after it are lost, and nothing is written on the way out, since
-        the trainer is then part way through an epoch.
-
-        An exception out of :meth:`write_checkpoint` leaves the epoch counted,
-        since it was completed: a later call goes on with the next number.
-
         Parameters
         ----------
         steps : int
             Number of training steps (epochs).
         checkpoint_frequency : int, optional
-            Frequency (in epochs) to write checkpoints (default: 100). A whole
-            number, 1 or more; anything else raises ``ValueError`` before the
-            first step.
+            Frequency (in epochs) to write checkpoints (default: 100). One is
+            written after the last epoch as well, whatever the frequency.
         """
-        _check_checkpoint_frequency(checkpoint_frequency)
+        if checkpoint_frequency < 1 or checkpoint_frequency != int(checkpoint_frequency):
+            raise ValueError(
+                "checkpoint_frequency must be a whole number of epochs, 1 or "
+                f"more, got {checkpoint_frequency!r}"
+            )
         self.checkpoint_frequency = checkpoint_frequency
         start_epoch = self._epoch
         end_epoch = start_epoch + steps
         for i_epoch in range(start_epoch, end_epoch):
             start_time = time.time()
             self.before_step()
+            # the parameters this epoch's loss is measured with; the step
+            # replaces them with the updated ones
+            params = self.ffparams
             self.training_step()
-            self.after_step()
             if not _loss_is_invalid(self.loss) and (
                 self.best_loss is None or self.loss < self.best_loss
             ):
-                self.best_params = self.ffparams
+                self.best_params = params
                 self.best_epoch = self._epoch
                 self.best_loss = self.loss
+                # before after_step, which puts the updated parameters into
+                # self.ff: until then it holds the ones of this loss
                 self.ff.renderXML(f"{self.label}_best.xml")
+            self.after_step()
             self.epochs.append(self._epoch)
             self.losses.append(self.loss)
             last = i_epoch == end_epoch - 1
-            try:
-                if last or i_epoch % checkpoint_frequency == 0:
-                    # 1 is what every write_checkpoint takes for "now", those
-                    # of the sub-trainers of a SumTrainer included
-                    self.write_checkpoint(1 if last else checkpoint_frequency)
-                    _print_memory(f"Epoch {i_epoch}, Loss: {self.loss},")
-            finally:
-                # after the write, which reads the number, and also when the
-                # write fails: the epoch is in the histories either way
-                self._epoch += 1
+            if last or i_epoch % checkpoint_frequency == 0:
+                self.write_checkpoint(1 if last else checkpoint_frequency)
+                _print_memory(f"Epoch {i_epoch}, Loss: {self.loss},")
+            self._epoch += 1
             end_time = time.time()
             print("Loss: ", self.loss)
             print("Best Loss: ", self.best_loss, "at epoch ", self.best_epoch)
@@ -1015,12 +848,21 @@ class SumTrainer(BaseTrainer):
 
         An optimizer state restored by :meth:`from_checkpoint` is kept, so that
         the momenta of the previous run survive a restart.
+
+        Both halves are checked first, so that a mistake in the second does
+        not wait for the sampling of the first.
         """
+        self._check_inputs()
         self.trainer1.setup()
         self.trainer2.setup()
         if getattr(self, "opt_state", None) is None:
             self.opt_state = self.optimizer.init(self.ffparams)
     
+    def _check_inputs(self) -> None:
+        """Check both sub-trainers."""
+        self.trainer1._check_inputs()
+        self.trainer2._check_inputs()
+
     def _substep(self, trainer, name):
         """
         Loss and gradients of one sub-trainer, with its own "after_grad" hook
@@ -1174,18 +1016,7 @@ class SumTrainer(BaseTrainer):
         the calculators, inputs and estimators that this class does not
         duplicate. What only lives here is the joint optimizer state, which is
         why reading the two sub-checkpoints alone is not enough to continue a
-        run: the momenta of the joint optimizer would restart from zero. The
-        run goes on with the epoch after the one the checkpoint was written
-        in.
-
-        The parameters and the optimizer state are those of this checkpoint
-        alone, whatever the sub-trainers hold: they are handed down to them.
-        The three checkpoints are written one after another (see
-        :meth:`write_checkpoint`), and nothing here checks that the
-        sub-trainers passed in were restored from the ones written with this
-        one. Their histories, and what else only their own checkpoints hold
-        (scan geometries, sampling state), are whatever they were restored
-        with.
+        run: the momenta of the joint optimizer would restart from zero.
 
         Parameters
         ----------
@@ -1260,27 +1091,18 @@ class SumTrainer(BaseTrainer):
         The sub-trainers write their own checkpoints as well; both are needed
         to resume, see :meth:`from_checkpoint`.
 
-        The pickle and the force field of this trainer are written first and
-        renamed only when both are complete, so a write that fails leaves
-        its previous ones, where both can be replaced (see
-        :func:`_replacing`; if one of them cannot, both are written in
-        place). Each sub-trainer then writes its own checkpoint
-        in the same way, one after the other: the three are not replaced
-        together, and a failure in between leaves them from different
-        checkpoints. The plot of this trainer comes last, so that it cannot
-        cost any of the three.
-
         Parameters
         ----------
         checkpoint_frequency : int
             Frequency (in epochs) to write checkpoints.
         """
         if self._epoch % checkpoint_frequency == 0:
-            with _replacing(
-                f"train_state_{self.label}.pkl", f"chkpoint_{self.label}.xml"
-            ) as (pkl_out, xml_out):
-                # the force field before the pickle is opened, as a plain
-                # write goes: that is what a file that cannot be replaced gets
+            with (
+                _replacing(
+                    f"chkpoint_{self.label}.xml", f"train_state_{self.label}.pkl"
+                ) as (xml_out, pkl_out),
+                open(pkl_out, "wb") as f,
+            ):
                 self.ff.renderXML(xml_out)
                 dump_dict = {
                     "ffparams": self.ffparams,
@@ -1300,10 +1122,11 @@ class SumTrainer(BaseTrainer):
                     **self._best_checkpoint_fields(),
                     **provenance_fields(),
                 }
-                with open(pkl_out, "wb") as f:
-                    pickle.dump(dump_dict, f)
+                pickle.dump(dump_dict, f)
+
+            
+            plot_learning_curve(self.epochs, self.losses, self.label)
 
             self.trainer1.write_checkpoint(checkpoint_frequency)
             self.trainer2.write_checkpoint(checkpoint_frequency)
 
-            plot_learning_curve(self.epochs, self.losses, self.label)

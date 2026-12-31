@@ -236,7 +236,10 @@ class DihedralCalculator:
             List of indices of the dihedral angles to be calculated.
         angles: QM or list of float
             If QM, use the angles from the quantum mechanical calculation.
-            List of dihedral angles (in degrees) to scan.
+            List of dihedral angles (in degrees) to scan. If None, the angles
+            of the QM scan when there is one, else -180 to 180 every 10.
+            Read with ``ini_geom="FF"`` only: with "QM" every geometry of the
+            QM scan is relaxed at the angle it has, whatever is given here.
         ini_geom: str
             Initial geometry for the dihedral scan. Can be "QM" or "FF".
             QM: Use the relaxed scan geometry from the quantum mechanical calculation.
@@ -253,6 +256,12 @@ class DihedralCalculator:
 
         for di in dihed_idx:
             if ini_geom == "QM":
+                if not self._has_qm_scan(di):
+                    raise ValueError(
+                        f"Dihedral {di} of {self.label} has no QM scan to take "
+                        "the geometries from. Run do_qmscan or load one first, "
+                        'or pass ini_geom="FF".'
+                    )
                 # walk the geometries the QM scan relaxed into
                 (
                     self.ff_scan[di]["angle_deg"],
@@ -276,6 +285,12 @@ class DihedralCalculator:
                     geoopt_atoms=self.atoms,
                 )
 
+    def _has_qm_scan(self, di):
+        """True if the QM scan of dihedral ``di`` was run and could be read."""
+        angles = self.qm_scan[di]["angle_deg"]
+        # load_g16scan leaves None for a log it could not read
+        return angles is not None and len(angles) > 0
+
     def _resolve_angles(self, di, angles):
         """
         Pick the angles to scan: the given ones, the QM ones, or a default grid.
@@ -285,15 +300,22 @@ class DihedralCalculator:
         ValueError
             When ``angles`` is a string other than "QM". Returning it unchanged
             would let a string reach the scan, where ``len()`` counts its
-            characters instead of its angles.
+            characters instead of its angles. Also when it is "QM" and the
+            dihedral has no QM scan to take the angles from.
         """
         if angles is None:
-            if len(self.qm_scan[di]["angle_deg"]) == 0:
+            if not self._has_qm_scan(di):
                 return _DEFAULT_ANGLES_DEG
             return self.qm_scan[di]["angle_deg"]
         if not isinstance(angles, str):
             return np.array(angles)
         if angles == "QM":
+            if not self._has_qm_scan(di):
+                raise ValueError(
+                    f"Dihedral {di} of {self.label} has no QM scan to take the "
+                    'angles from. Run do_qmscan or load one first, or leave '
+                    'angles="QM" out to scan -180 to 180 every 10 degrees.'
+                )
             return self.qm_scan[di]["angle_deg"]
         raise ValueError(
             f'angles must be "QM" or a sequence of angles in degrees: {angles!r}'
