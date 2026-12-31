@@ -16,8 +16,6 @@ ETHANE_XML = os.path.join(os.path.dirname(__file__), "..", "data", "ethane.xml")
 
 ETHYLAMMONIUM = "CC[NH3+]"
 PROPIONATE = "CCC(=O)[O-]"
-#: A quaternary nitrogen, which the Crafter takes for a cation of charge +1
-CHOLINE_LIKE = "CC[N+](C)(C)C"
 
 
 def _molecule(smiles):
@@ -35,10 +33,10 @@ def _molecule(smiles):
     return atoms, graph
 
 
-def _add(crafter, key, smiles, netcharge=None, graph=True):
+def _add(crafter, key, smiles, netcharge=None):
     """Put a molecule into the Crafter, by default the way a structure file is read"""
     atoms, bonds = _molecule(smiles)
-    crafter.append_fromAtomsList([atoms], key, networkX=[bonds] if graph else [])
+    crafter.append_fromAtomsList([atoms], key, networkX=[bonds])
     crafter.mol_info[key]["netcharge"] = netcharge
     return crafter
 
@@ -82,155 +80,28 @@ def test_get_dihedral_qm_keeps_the_calculator_it_made():
     assert crafter.mol_info["M"]["DihedCalc"] is calculator
 
 
-@pytest.mark.parametrize("graph", [True, False])
-def test_the_scan_of_one_molecule_leaves_the_others_alone(graph):
-    """
-    The charge of every molecule was guessed anew for the scan of one: an
-    anion that was set to -1 became neutral, and one without a bond graph
-    stopped the scan of its neighbour
-    """
-    crafter = _add(Crafter(), "A", PROPIONATE, netcharge=-1, graph=graph)
-    _add(crafter, "B", "CC")
-    _add(crafter, "C", ETHYLAMMONIUM, graph=graph)
-    before = {key: dict(crafter.mol_info[key]) for key in ("A", "C")}
+def test_a_molecule_without_a_net_charge_is_scanned_as_neutral_with_a_warning():
+    crafter = _add(Crafter(), "M", "CC")
 
-    crafter.get_dihedral_qm(keys=["B"], do_calc=False)
+    with pytest.warns(UserWarning, match="net charge of M is not set"):
+        crafter.get_dihedral_qm(do_calc=False)
 
-    for key in ("A", "C"):
-        assert crafter.mol_info[key] == before[key]
-    assert crafter.mol_info["A"]["netcharge"] == -1
-    assert crafter.mol_info["C"]["netcharge"] is None
-    assert crafter.mol_info["B"]["DihedCalc"].nc == 0
-
-
-def test_a_net_charge_that_is_set_is_not_guessed_again():
-    """The guess takes a lithium atom for Li+; the charge that was set says 0"""
-    crafter = Crafter()
-    crafter.append_fromAtomsList([Atoms("Li", positions=[[0.0, 0.0, 0.0]])], "Li")
-    crafter.mol_info["Li"]["netcharge"] = 0
-
-    crafter.get_dihedral_qm(do_calc=False)
-
-    assert crafter.mol_info["Li"]["netcharge"] == 0
-    assert crafter.mol_info["Li"]["DihedCalc"].nc == 0
-
-
-def test_a_net_charge_that_is_not_set_is_guessed_for_that_molecule():
-    """From its own atoms: a quaternary nitrogen makes a cation"""
-    crafter = _add(Crafter(), "N", CHOLINE_LIKE)
-
-    crafter.get_dihedral_qm(do_calc=False)
-
-    assert crafter.mol_info["N"]["netcharge"] == 1
-    assert crafter.mol_info["N"]["DihedCalc"].nc == 1
-    assert _charge_and_multiplicity(os.path.join("N", "N_dihed_0.com")) == ["1", "1"]
-
-
-@pytest.mark.parametrize("graph", [True, False])
-def test_a_molecule_without_a_net_charge_is_taken_for_neutral(graph):
-    """As it always was here, whether or not it came with a bond graph"""
-    crafter = _add(Crafter(), "M", "CC", graph=graph)
-
-    crafter.get_dihedral_qm(do_calc=False)
-
-    assert crafter.mol_info["M"]["netcharge"] == 0
+    assert crafter.mol_info["M"]["netcharge"] is None
     assert _charge_and_multiplicity(os.path.join("M", "M_dihed_0.com")) == ["0", "1"]
 
 
-@pytest.mark.parametrize("graph", [True, False])
-@pytest.mark.parametrize("smiles", [
-    PROPIONATE,
-    # an even number of electrons, as a neutral molecule has
-    "[O-]C(=O)CCC(=O)[O-]",
-])
-def test_an_ion_without_a_net_charge_is_refused(smiles, graph):
-    """RDKit cannot read it as the neutral molecule, and said RingInfo"""
-    crafter = _add(Crafter(), "M", smiles, graph=graph)
-
-    message = (
-        r"The net charge of M is not set, and RDKit cannot read the molecule "
-        r"with the charge of 0.*set mol_info\['M'\]\['netcharge'\]"
-    )
-    with pytest.raises(ValueError, match=message):
-        crafter.get_dihedral_qm(do_calc=False)
-
-    assert crafter.mol_info["M"]["DihedCalc"] is None
-    assert crafter.mol_info["M"]["netcharge"] is None
-
-
-def test_a_wrong_net_charge_that_is_set_is_not_taken_for_unset():
-    """The error of RDKit is passed on: the charge is there to be corrected"""
-    crafter = _add(Crafter(), "M", PROPIONATE, netcharge=0)
-    with pytest.raises(RuntimeError):
-        crafter.get_dihedral_qm(do_calc=False)
-
-
-@pytest.mark.parametrize("graphs", [[], [nx.empty_graph(1)]])
-@pytest.mark.parametrize("symbol, netcharge", [("Li", 1), ("Cl", -1), ("Mg", 2)])
-def test_a_monatomic_ion_is_known_by_its_element(symbol, netcharge, graphs):
-    """No bond graph is read for it: there may be none, or one without elements"""
-    crafter = Crafter()
-    crafter.append_fromAtomsList(
-        [Atoms(symbol, positions=[[0.0, 0.0, 0.0]])], symbol, networkX=graphs
-    )
-    _add(crafter, "M", "CC", graph=False)
+def test_a_calculator_of_another_net_charge_is_not_used_again():
+    """Its scans are those of another molecule"""
+    crafter = _add(Crafter(), "M", ETHYLAMMONIUM, 1)
+    crafter.get_dihedral_qm(do_calc=False)
+    old = crafter.mol_info["M"]["DihedCalc"]
+    old.nc = 0
 
     crafter.get_dihedral_qm(do_calc=False)
 
-    assert crafter.mol_info[symbol]["netcharge"] == netcharge
-    assert crafter.mol_info[symbol]["DihedCalc"].nc == netcharge
-    # it has no dihedral, and the scan of the others goes on
-    assert crafter.mol_info[symbol]["DihedCalc"].scan_list == []
-    assert len(crafter.mol_info["M"]["DihedCalc"].scan_list) == 1
-
-
-def test_a_bond_graph_the_guess_cannot_read_leaves_the_molecule_neutral():
-    """One put in by hand need not name its elements; the scan was not stopped"""
-    atoms, bonds = _molecule(ETHYLAMMONIUM)
-    bare = nx.Graph(bonds.edges)
-    crafter = Crafter()
-    crafter.append_fromAtomsList([atoms], "M", networkX=[bare])
-
-    # RDKit cannot read the ion as a neutral molecule, which is said so
-    with pytest.raises(ValueError, match="net charge of M is not set"):
-        crafter.get_dihedral_qm(do_calc=False)
-
-    assert crafter.mol_info["M"]["netcharge"] is None
-
-
-@pytest.mark.parametrize("graph", [
-    None,
-    nx.empty_graph(1),
-    nx.relabel_nodes(nx.empty_graph(1), {0: 1}),
-    "not a graph",
-])
-def test_an_atom_the_guess_does_not_know_is_scanned_as_before(graph):
-    """Silver has an odd number of electrons and is in no table: neutral"""
-    crafter = Crafter()
-    crafter.append_fromAtomsList(
-        [Atoms("Ag", positions=[[0.0, 0.0, 0.0]])],
-        "Ag",
-        networkX=[] if graph is None else [graph],
-    )
-
-    crafter.get_dihedral_qm(do_calc=False)
-
-    assert crafter.mol_info["Ag"]["netcharge"] is None
-    assert crafter.mol_info["Ag"]["DihedCalc"].nc == 0
-    assert crafter.mol_info["Ag"]["DihedCalc"].scan_list == []
-
-
-def test_the_nodes_of_a_bond_graph_need_not_be_numbered_from_zero():
-    """The quaternary nitrogen was looked for at the nodes 0 to n - 1"""
-    atoms, bonds = _molecule(CHOLINE_LIKE)
-    shifted = nx.relabel_nodes(bonds, {i: i + 1 for i in bonds.nodes})
-    crafter = Crafter()
-    crafter.append_fromAtomsList([atoms], "N", networkX=[shifted])
-
-    crafter.get_dihedral_qm(do_calc=False)
-
-    assert crafter.mol_info["N"]["netcharge"] == 1
-    assert crafter.mol_info["N"]["DihedCalc"].nc == 1
+    assert crafter.mol_info["M"]["DihedCalc"] is not old
+    assert crafter.mol_info["M"]["DihedCalc"].nc == 1
+    assert _charge_and_multiplicity(os.path.join("M", "M_dihed_0.com")) == ["1", "1"]
 
 
 # ----------------------------------------------------------------------

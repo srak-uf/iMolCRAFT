@@ -86,7 +86,7 @@ def test_mse_energy_rejects_unknown_weight_scheme():
 
 def test_nonboltzmann_is_listed_but_not_implemented():
     """Known unimplemented branch. Delete this test once it is implemented"""
-    with pytest.raises(UnboundLocalError):
+    with pytest.raises(NotImplementedError, match="'nonboltzmann' is not implemented"):
         mse_energy(jnp.ones(3), jnp.zeros(3), weight_scheme="nonboltzmann")
 
 
@@ -172,12 +172,30 @@ def test_broadcast_lr_clip_passes_lists_through():
 
 
 @pytest.mark.parametrize(
-    "lr, clip, opt_fftypes",
-    [([1.0], [0.1, 0.2], ["a", "b"]), ([1.0, 2.0], [0.1], ["a", "b"])],
+    "lr, clip, expected_lr, expected_clip",
+    [
+        ([1.0, 2.0], 0.1, [1.0, 2.0], [0.1, 0.1]),
+        (0.01, [0.1, 0.2], [0.01, 0.01], [0.1, 0.2]),
+        ((1.0, 2.0), (0.1, 0.2), [1.0, 2.0], [0.1, 0.2]),
+    ],
 )
-def test_broadcast_lr_clip_rejects_mismatched_lengths(lr, clip, opt_fftypes):
-    with pytest.raises(ValueError, match="Length of lr"):
-        _broadcast_lr_clip(lr, clip, opt_fftypes)
+def test_broadcast_lr_clip_reads_each_on_its_own(lr, clip, expected_lr, expected_clip):
+    """a list for lr next to one number for clip used to raise TypeError"""
+    assert _broadcast_lr_clip(lr, clip, ["a", "b"]) == (expected_lr, expected_clip)
+
+
+@pytest.mark.parametrize(
+    "lr, clip, name",
+    [
+        ([1.0], [0.1, 0.2], "lr"),
+        ([1.0, 2.0], [0.1], "clip"),
+        ([1.0], 0.1, "lr"),
+        (0.01, [0.1], "clip"),
+    ],
+)
+def test_broadcast_lr_clip_rejects_mismatched_lengths(lr, clip, name):
+    with pytest.raises(ValueError, match=f"Length of {name} must match"):
+        _broadcast_lr_clip(lr, clip, ["a", "b"])
 
 
 def test_nan_recovery_gradients_are_small_and_drawn_per_epoch():
@@ -451,6 +469,45 @@ def test_loop_xml_filenames_carry_the_label():
         after_step = inspect.getsource(cls.__dict__["after_step"])
         assert "_render_loop_xml(epoch)" in after_step, cls.__name__
         assert "loop-" not in after_step, cls.__name__
+
+
+def test_scan_trainers_keep_the_mean_charge_of_equivalent_atoms(sum_trainer_env):
+    """
+    The XML files carry the mean charge of equivalent atoms. The parameters
+    used to keep one charge per atom, so the next loss was measured with a
+    force field no file held.
+    """
+    import openmm.app as app
+
+    from imolcraft.trainer.trainer import _ScanTrainerMixin
+
+    base = type(sum_trainer_env("probe"))
+
+    class ScanDummy(_ScanTrainerMixin, base):
+        pass
+
+    trainer = sum_trainer_env("scan")
+    trainer.__class__ = ScanDummy
+    charges = trainer.ffparams["NonbondedForce"]["charge"]
+    # the two carbons (atoms 0 and 4) are equivalent; move one of them
+    # in a float type of its own, as an "after_update" hook may leave it
+    trainer.ffparams["NonbondedForce"]["charge"] = (
+        charges.at[0].add(0.02).astype(jnp.float32)
+    )
+    total = float(trainer.ffparams["NonbondedForce"]["charge"].sum())
+
+    trainer._push_params_to_ff()
+
+    after = trainer.ffparams["NonbondedForce"]["charge"]
+    assert after.dtype == jnp.float32
+    assert float(after[0]) == pytest.approx(float(charges[0]) + 0.01, abs=1e-7)
+    assert float(after[4]) == pytest.approx(float(after[0]), abs=1e-7)
+    assert float(after.sum()) == pytest.approx(total, abs=1e-6)
+
+    trainer.ff.renderXML("scan.xml")
+    (template,) = app.ForceField("scan.xml")._templates.values()
+    in_xml = [atom.parameters["charge"] for atom in template.atoms]
+    assert in_xml == pytest.approx([float(q) for q in after], abs=1e-6)
 
 
 def _decreasing_loss_trainer_cls(losses):
@@ -1993,6 +2050,59 @@ def _fit_stub(losses, tmp_path):
     return stub, rendered
 
 
+def test_the_best_force_field_is_the_one_its_loss_was_measured_with(tmp_path):
+    """
+    The loss of an epoch belongs to the parameters the step starts with. The
+    snapshot used to be taken after the update and after after_step had put
+    the updated parameters into the force field, one step too late.
+    """
+    from imolcraft.trainer.base import BaseTrainer
+
+    stub, _ = _fit_stub([3.0, 1.0, 2.0], tmp_path)
+    in_force_field = {"value": stub.ffparams}
+    written = []
+    stub.ff.renderXML = lambda path: written.append(in_force_field["value"])
+    stub.after_step = lambda: in_force_field.update(value=stub.ffparams)
+    BaseTrainer.fit(stub, steps=3, checkpoint_frequency=1000)
+
+    assert stub.best_epoch == 1
+    # epoch 1 starts with what the step of epoch 0 left behind
+    assert stub.best_params == {"step": 0}
+    # and the two files were written with the parameters of their own loss
+    assert written == [{"step": -1}, {"step": 0}]
+
+
+def test_sumtrainer_best_xml_is_the_force_field_before_the_update(sum_trainer_env):
+    """The same on a real trainer: a constant loss leaves epoch 0 the best"""
+    import jax
+
+    from imolcraft.trainer.base import SumTrainer
+
+    make = sum_trainer_env
+    trainer = SumTrainer(
+        make("t1"), make("t2"), opt_fftypes=["NonbondedForce/charge"],
+        weight=[1.0, 1.0], lr=0.01, clip=0.1,
+    )
+    trainer.setup()
+    start = trainer.ffparams
+    trainer.ff.renderXML("start.xml")
+    trainer.fit(steps=2, checkpoint_frequency=1000)
+
+    assert trainer.best_epoch == 0
+    assert jax.tree_util.tree_all(
+        jax.tree_util.tree_map(
+            lambda a, b: bool(jnp.array_equal(a, b)), trainer.best_params, start
+        )
+    )
+    with open(f"{trainer.label}_best.xml") as best, open("start.xml") as first:
+        assert best.read() == first.read()
+    # the step did move the charges, so the file after it is another one
+    with open(f"{trainer.label}_best.xml") as best, open(
+        f"xmlfiles/epoch_{trainer.label}-1.xml"
+    ) as updated:
+        assert best.read() != updated.read()
+
+
 def test_a_nan_epoch_does_not_freeze_the_best_force_field(tmp_path):
     """min() over a history holding a NaN returns NaN and never compares True"""
     from imolcraft.trainer.base import BaseTrainer
@@ -2003,7 +2113,9 @@ def test_a_nan_epoch_does_not_freeze_the_best_force_field(tmp_path):
 
     assert stub.best_loss == pytest.approx(1.0, rel=1e-6, abs=1e-12)
     assert stub.best_epoch == 2
-    assert stub.best_params == {"step": 2}
+    # the parameters the loss of epoch 2 was measured with are those the
+    # step of epoch 1 left behind
+    assert stub.best_params == {"step": 1}
     # the NaN epoch is still in the history, it is just never the best one
     assert len(stub.losses) == 3 and jnp.isnan(jnp.float32(stub.losses[0]))
     # epoch 1 and epoch 2 each improved on what came before

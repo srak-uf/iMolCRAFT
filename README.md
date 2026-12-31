@@ -1,6 +1,6 @@
 # About iMolCRAFT
 
-**iMolCRAFT** (**I**onic **Mol**ecular **CR**ystal **A**utomatic **F**orcefield **T**ool) is a Python package for automated force field development and optimization, with a specialization in liquid elecrtolytes and molecular crystal electrolytes. It is designed to streamline the entire workflow from crystal structure analysis to force field parameterization and validation for molecular dynamics simulations.
+**iMolCRAFT** (**I**onic **Mol**ecular **CR**ystal **A**utomatic **F**orcefield **T**ool) is a Python package for automated force field development and optimization, with a specialization in liquid electrolytes and molecular crystal electrolytes. It is designed to streamline the entire workflow from crystal structure analysis to force field parameterization and validation for molecular dynamics simulations.
 
 iMolCRAFT leverages [DMFF](https://github.com/deepmodeling/DMFF) (Differentiable Molecular Force Field) as its computational backend, enabling automatic differentiation-based parameter optimization from highly accurate calculations and experimental data.
 
@@ -21,10 +21,10 @@ iMolCRAFT is particularly optimized for **liquid electrolytes** and **molecular 
 
 # Installation
 ```
-git clone git@github.com:srak-uf/iMolCRAFT.git
+git clone https://github.com/srak-uf/iMolCRAFT.git
 cd iMolCRAFT
-conda env create -f env.yml # this script can be used in linux and mac
-conda activate imc_cpu
+conda env create -f env.yml # CPU, Linux and Mac; use env_cuda.yml for NVIDIA GPUs
+conda activate imc_cpu       # or imc_cuda
 pip install .
 
 # make document (Optional)
@@ -36,5 +36,6 @@ make html
 pip install '.[test]'
 pytest tests/test_io -m "not g16"
 ```
-You can optimize force field parameters by using [DMFF](https://github.com/srak-uf/DMFF). This DMFF repository is the modified version.    
+Force field parameters are optimized with a [modified fork of DMFF](https://github.com/srak-uf/DMFF), which `env.yml` installs.  
+`python -m imolcraft.external` lists the external programs iMolCRAFT starts and where each was found.  
 Sample notebooks are located in [the examples](https://github.com/srak-uf/iMolCRAFT/tree/main/examples) directory.
