@@ -45,7 +45,7 @@ Automatic differentiation
 -------------------------
 iMolCRAFT uses DMFF (built on JAX) as its backend to evaluate force-field energies with automatic differentiation.
 This allows users to easily implement new force field functional forms and the parameter optimization.
-One example is the dihedral parameter fitting described in :doc:`dihedral`; the notebook is ``examples/trainer/dihedral/dmc/dmc_dihedral.ipynb`` (``examples/calculator/dihedral/scan.ipynb`` shows a force-field scan alone). The fit of nonbonded parameters to a distance scan is described in :doc:`distance`.
+One example is the dihedral parameter fitting described in :doc:`dihedral`; the notebook is ``examples/trainer/dihedral/dmc/dmc_dihedral.ipynb`` (``examples/calculator/dihedral/scan.ipynb`` shows a force-field scan alone). The fit of nonbonded parameters to a distance scan is shown in ``examples/trainer/distance``.
 
 Thermodynamic gradient
 -----------------------

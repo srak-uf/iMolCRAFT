@@ -100,9 +100,8 @@ fixes and backwards-compatible additions moves the patch number.
   scan for every entry of `scan_list`; `am1bcc` does not run Gaussian;
   `charge.params` needs both `method` and `basis` with Psi4; the `F` entry
   of `fsa_assign` is not used; the merged starting force field is
-  `xmlfiles/<label>.xml`. New in the manual: a page on the distance scan fit
-  (`DistanceCalculator`, `DistanceTrainer`), the `IMOLCRAFT_GMX_*`
-  environment variables, `imolcraft.io.exporter` in the API reference, and
+  `xmlfiles/<label>.xml`. New in the manual: the `IMOLCRAFT_GMX_*` environment
+  variables, `imolcraft.io.exporter` in the API reference, and
   links to the examples no page mentioned.
 
 ## [0.5.0] — 2026-12-31

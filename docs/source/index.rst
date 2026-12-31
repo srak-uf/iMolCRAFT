@@ -37,7 +37,6 @@ Overview
    liquid
    exporter
    dihedral
-   distance
    thermodyn_perturb
 
 .. toctree::
