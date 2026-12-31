@@ -689,17 +689,17 @@ with the same program.
 
 ```yaml
 sampling:
-  - init_structure: supercell.pdb
-    software: gromacs
-    ensemble: isonpt
-    temperature_K: 300.0
-    pressure_bar: 1.0
-    rcut_nm: 1.2
-    nonbondedmethod: PME
-    neff: 100
-    relax_steps: 20000      # required by parser_dmffyaml
-    prod_steps: 100000
-    ntomp: 8
+  init_structure: supercell.pdb
+  software: gromacs
+  ensemble: isonpt
+  temperature_K: 300.0
+  pressure_bar: 1.0
+  rcut_nm: 1.2
+  nonbondedmethod: PME
+  neff: 100
+  relax_steps: 20000      # required by parser_dmffyaml
+  prod_steps: 100000
+  ntomp: 8
 ```
 
 Both programs read the same keys (`rcut_nm`, `temperature_K`, `dt_fs`,

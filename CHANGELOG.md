@@ -277,6 +277,7 @@ fixes and backwards-compatible additions moves the patch number.
   replaces them.
 - The user manual (`docs/source`) and the README are brought in line with
   the code. The corrections that matter most when following the manual: the
+  `sampling` section is a mapping, not a list, for GROMACS as well; the
   indices of the `grad_modify` example of the thermodynamic trainer left out
   one fluorine of BF4 (`0:4` for `0:5`); a restart needs the files the
   checkpoint points to, not the checkpoint alone; a GROMACS NPT replica
