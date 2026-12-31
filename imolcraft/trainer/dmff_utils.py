@@ -609,7 +609,7 @@ def check_property_blocks(
     Raises
     ------
     ValueError, KeyError, OSError
-        Naming the block at fault, with the original error as the cause.
+        Naming the block at fault. An error of a library is kept as the cause.
     """
     # `where` names what is being looked at, for the handler at the end
     where = "the targets"

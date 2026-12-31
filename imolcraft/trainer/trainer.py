@@ -1077,14 +1077,16 @@ class ThermodynamicTrainer(BaseTrainer):
                 "OpenMM on that platform, whichever software runs the MD."
             ) from error
 
-        for idx, targets in enumerate(self.target_params):
+        for idx in range(len(self.target_params)):
             try:
-                loss_fn = self.loss_fn[idx]
-                pdbfile, validation = self.pdbfile_vsite[idx], self.validation_params[idx]
-            except IndexError as error:
+                # by index, as setup() reads them after the MD
+                loss_fn, pdbfile = self.loss_fn[idx], self.pdbfile_vsite[idx]
+                targets = self.target_params[idx]
+                validation = self.validation_params[idx]
+            except (IndexError, TypeError) as error:
                 raise ValueError(
                     f"The inputs of {_state_name(idx)} cannot be checked: "
-                    f"IndexError: {error}"
+                    f"{type(error).__name__}: {error}"
                 ) from error
             # None for a loss function of the user's own
             settings = standard_loss_settings(loss_fn)

@@ -974,6 +974,9 @@ def test_a_fit_range_given_as_an_iterator_is_left_for_the_analysis(make_trainer)
     [
         # fewer loss functions than replicas
         ({"loss_fn": []}, "The inputs of sample_0 cannot be checked: IndexError"),
+        # setup() reads the replicas by index
+        ({"target_params": {"one": {"density_gcm3": {"weight": 1.0, "gt": 0.4}}}.values()},
+         "The inputs of sample_0 cannot be checked: TypeError"),
         ({"target_params": [None]}, "the targets: None is not a mapping"),
         ({"target_params": {"density_gcm3": None}},
          "target density_gcm3: None is not a mapping"),
