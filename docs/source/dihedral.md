@@ -152,7 +152,7 @@ trainer = DihedralTrainer(
     opt_fftypes=["PeriodicTorsionForce/proper_k"],  # Parameter types to optimize
     relax_steps=1,    # Perform relaxed scan every N steps
     lr=0.1,           # Learning rate
-    clip=0.5,         # Gradient clipping threshold
+    clip=0.5,         # Largest update of a parameter per step
     label="dmc1",     # default: <ffxml basename>1
 )
 

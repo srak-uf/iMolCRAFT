@@ -425,7 +425,7 @@ class DihedralTrainer(_ScanTrainerMixin, BaseTrainer):
         lr : float or list of float, optional
             Learning rate(s) for optimizer (default: 0.0001).
         clip : float or list of float, optional
-            Gradient clipping value(s) (default: 0.1).
+            Largest update of a parameter per step (default: 0.1).
         param_floors : dict, optional
             Lower bound per ``Force/parameter`` name, see
             :class:`~imolcraft.trainer.base.BaseTrainer`. The torsion
@@ -678,7 +678,7 @@ class ThermodynamicTrainer(BaseTrainer):
         lr : float or list of float, optional
             Learning rate(s) for optimizer (default: 0.0001).
         clip : float or list of float, optional
-            Gradient clipping value(s) (default: 0.1).
+            Largest update of a parameter per step (default: 0.1).
         param_floors : dict, optional
             Lower bound per ``Force/parameter`` name of the parameters that
             must not go below it. Default is
