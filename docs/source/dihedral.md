@@ -44,12 +44,12 @@ calculator = DihedralCalculator(atoms, label, nc=0, directory="temp_directory", 
 - `scan_list`: List of dihedral atom indices to optimize (e.g., `[1, 0, 3, 4]`)
 - `qm_scan`: QM potential energy data for each dihedral
 - `ff_scan`: FF potential energy data for each dihedral
-- `qm_calculators`: ASE Gaussian 16 calculators of the relaxed scans, filled in by `do_qmscan` and `None` before (Psi4 is not supported for scans)
-- `ff_calculators`: a list of `None`, one per dihedral; not used at present
+- `qm_calculators`: Gaussian 16 calculators of the relaxed scans (Psi4 is not supported for scans)
+- `ff_calculators`: not used at present
 
 **Key methods:**
 - `do_qmscan(dihed_idx=None, do_calc=True, reuse=False)`: Run the Gaussian 16 relaxed scans. `do_calc=False` only writes the `<directory>/<label>_dihed_<i>.com` inputs, e.g. to run them on a cluster; `dihed_idx` restricts the scan to some dihedrals. With `reuse=True` a scan that already ran to its end with the very same input is read from its log instead of being run again, so a script the queue killed part way picks up where it stopped when it is submitted again; by default Gaussian is started for every scan. A finished scan leaves a record next to the log, `<label>_dihed_<i>.log.record`, holding the digests of the input it ran and of the log; a later call with `reuse=True` uses the log only if both still match. A log Gaussian was run on by hand has no record and is not reused (load it with `load_g16scan` instead), and neither is a log that was replaced or edited afterwards. Do not use `reuse=True` for an input that reads another file, such as a checkpoint through `guess=read`, since its result is not determined by the input alone, or for an input of several `--Link1--` steps, and do not run the same label in the same directory from two processes at once
-- `do_ffscan(ffxml, dihed_idx=None, angles=None, ini_geom="QM")`: Relaxed FF scan. `ini_geom="QM"` starts each point from the QM geometry, at the QM angles; `angles` is not used. `ini_geom="FF"` starts from `calculator.atoms` rotated to each angle, and `angles` is then `"QM"`, a list of angles in degrees, or `None`: the angles of the QM scan of that dihedral when one is loaded, otherwise -180° to 180° every 10°. `dihed_idx` is one index or a list of them; by default every entry of `scan_list` is scanned
+- `do_ffscan(ffxml, dihed_idx=None, angles=None, ini_geom="QM")`: Relaxed FF scan. `ini_geom="QM"` starts each point from the QM geometry, at the QM angles (`angles` is not used). `ini_geom="FF"` starts from `calculator.atoms` rotated to each angle of `angles`: a list in degrees, or by default the angles of the loaded QM scan (-180° to 180° every 10° without one)
 
 ### Loss Function for Dihedral Fitting
 
@@ -282,7 +282,7 @@ Gradients and parameters can be modified at every step with
    # for a complete example of how to use crafter
    ```
 2. The crafter module writes one force field XML file per molecule, `gaffxml_<i>.xml`
-   - This XML file contains GAFF parameters for your molecular structure. The `dmc.xml` used on this page is such a file; it is in `examples/trainer/dihedral/dmc/` together with `dmc.pdb`, the two scan logs and the notebook `dmc_dihedral.ipynb`
+   - This XML file contains GAFF parameters for your molecular structure. The `dmc.xml` used on this page is such a file; it is in `examples/trainer/dihedral/dmc/`
 3. Use the generated XML file in all optimization steps (Step 2, Step 3, Step 4)
 
 **Why**: The XML file must contain parameters that match your molecule's atom types. The crafter module automatically generates parameters specific to your molecular structure, ensuring compatibility with the dihedral optimization.

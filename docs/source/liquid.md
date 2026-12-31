@@ -82,9 +82,8 @@ See {doc}`crystal` for the meaning of the `geoopt`, `charge` and `forcefield` ke
 
 | File | Written by | Content |
 |------|-----------|---------|
-| `MOL_{i}/` | `prep()` | QM inputs and outputs of species `i`: `MOL_{i}.xyz`, `MOL_{i}.sdf`, `MOL_{i}_bonds.pdb`, the charges in `MOL_{i}_resp.mol2` (`MOL_{i}_am1bcc.mol2` with `type: am1bcc`) and the optimization files |
+| `MOL_{i}/` | `prep()` | QM inputs and outputs of species `i` (`MOL_{i}.xyz`, `MOL_{i}.sdf`, `MOL_{i}_resp.mol2` or `MOL_{i}_am1bcc.mol2`, optimization logs) |
 | `gaffxml_{i}.xml` | `build()` | OpenMM force field of species `i` |
-| `MOL_{i}/*.mol2.gaff`, `molecule.frcmod`, `gaff.dat` | `build()` | Intermediate files of antechamber and parmchk2 |
 | `supercell.pdb` | `build()` | packmol output, without bonds |
 | `supercell_bonds.pdb` | `build()` | Packed box with CONECT records |
 | `system.xml` | `build()` | Serialized OpenMM `System` |
@@ -138,7 +137,7 @@ LAMMPS is not installed by `env.yml`. See {doc}`exporter` for details.
 
 Only these four combinations are implemented. With the defaults (`cell` / `density`) `density_kgm3` is required. With `density` / `cell`, `build()` replaces `craft.structure["cell_A"]` by the cubic box it derived.
 
-packmol places the molecules at least 2 Å apart in a periodic box. When it cannot meet that tolerance (`ENDED WITHOUT PERFECT PACKING`), `build()` warns and goes on with the box packmol wrote; lower the density or enlarge the box if the warning appears.
+When packmol cannot keep the molecules 2 Å apart, `build()` warns and goes on with the box packmol wrote; lower the density if the warning appears.
 
 ## Usage Example: Liquid System to MD Simulation
 
@@ -191,7 +190,7 @@ craft.save_crafter("liquid_system.pkl")
 
 `save_crafter()` pickles the whole object (charges, settings and `mol_info` of every species) and also writes `MOL_{i}/mol_info.pkl` for each species. Both are stamped with the iMolCRAFT version and the git commit that wrote them.
 
-The pickle does not replace the files on disk: `build()` reads `MOL_{i}/MOL_{i}_resp.mol2` (`MOL_{i}_am1bcc.mol2` with `type: am1bcc`) and the PDB files of `structure.molecules` again, by the paths stored at `prep()` time. Resume in the same working directory, with the `MOL_{i}/` directories in place.
+The pickle does not replace the files on disk: resume in the same working directory, with the `MOL_{i}/` directories and the PDB files of `structure.molecules` in place.
 
 Resume in a new session:
 
