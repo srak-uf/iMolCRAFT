@@ -1254,7 +1254,8 @@ class Crafter:
         Get dihedral angles using quantum mechanical calculations
 
         Each molecule is scanned with the net charge ``prep()`` assigned, as a
-        singlet. One without a net charge is taken for neutral, with a warning.
+        singlet. The first scan of one without a net charge takes it for
+        neutral, with a warning.
 
         Parameters
         ----------
@@ -1287,7 +1288,8 @@ class Crafter:
         ini_geom: str
             "QM" (default) relaxes the geometries of the QM scan, which
             ``get_dihedral_qm`` has to have run for; "FF" starts from the
-            geometry of the molecule and needs no QM scan.
+            geometry of the molecule and needs no QM scan, unless ``angles``
+            is "QM".
         """
         for key in self._keys_or_all(keys):
             self._dihedral_calculator(key).do_ffscan(
