@@ -227,6 +227,21 @@ fixes and backwards-compatible additions moves the patch number.
   `ValueError`, which now names the argument at fault.
 - `Crafter` names the sections its YAML file lacks instead of raising a bare
   `KeyError` for the first of them.
+- **`DihedralTrainer` and `DistanceTrainer` fit the force field they write.**
+  The XML files of a trainer carry the mean charge of equivalent atoms (same
+  atom type and same initial charge). The `ThermodynamicTrainer` puts these
+  means back into its parameters after every step; the two scan trainers did
+  not, so each atom kept its own charge there and the loss was measured with
+  charges that `{label}_best.xml` and `xmlfiles/loop_{label}-{epoch}.xml` do
+  not hold. They now take the means after every step as well, which leaves
+  the net charge as it is. **This changes the result of a fit that optimizes
+  `NonbondedForce/charge`** on a molecule with equivalent atoms, also as a
+  sub-trainer of a `SumTrainer`: the charges of equivalent atoms can no
+  longer drift apart. A fit of other parameters is unaffected as long as the
+  charges of equivalent atoms are equal: an `after_update` hook that sets
+  the charge of only some of them has its values averaged as well. A
+  checkpoint of a `DihedralTrainer` written before this is restored with
+  the charges it holds, which are averaged at the end of the first step.
 - **`{label}_best.xml` and `best_params` are the force field of the smallest
   loss.** The loss of an epoch is measured with the parameters the epoch
   starts from, and `fit()` took the snapshot after the update, so the file
@@ -235,9 +250,7 @@ fixes and backwards-compatible additions moves the patch number.
   They are now the ones of `xmlfiles/epoch_{label}-{best_epoch}.xml`, or of
   the initial force field when `best_epoch` is 0, in a run that was not
   restarted. The trainers fitting a scan write no such files and are
-  corrected alike. As before, the file carries the mean charge of equivalent
-  atoms where `best_params` of a scan trainer holds one charge per atom.
-  `best_loss` and `best_epoch` are unchanged. A checkpoint
+  corrected alike. `best_loss` and `best_epoch` are unchanged. A checkpoint
   written before this keeps the `best_params` it holds until a smaller loss
   replaces them.
 - The user manual (`docs/source`) and the README are brought in line with
