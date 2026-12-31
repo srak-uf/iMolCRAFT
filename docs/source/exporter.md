@@ -79,6 +79,8 @@ These systems are refused with a `NotImplementedError`:
 
 ## Example
 
+The notebook and its input files are in [examples/exporter](https://github.com/srak-uf/iMolCRAFT/tree/dev/examples/exporter).
+
 ### 1. Generating `system.xml` from a PDB file and force field XML files
 
 `Crafter.build()` already writes `system.xml`. To make one by hand:

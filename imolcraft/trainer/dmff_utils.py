@@ -1,5 +1,7 @@
 #!/usr/bin/env python
 import os
+from collections.abc import Iterable, Mapping
+
 import yaml
 import numpy as np
 import openmm
@@ -12,6 +14,8 @@ from dmff.operators.templatetype import TemplateATypeOperator
 from dmff.operators.templatevsite import TemplateVSiteOperator
 
 import MDAnalysis
+from MDAnalysis.topology.PDBParser import PDBParser
+import mdtraj as md
 
 import matplotlib.pyplot as plt
 import math
@@ -20,6 +24,9 @@ import warnings
 from ..calculator.md import VALID_ENSEMBLES, MDCalculator
 from ..config import warn_unknown_keys
 from ..analyzer.analyzer import (
+    _ADF_BINS,
+    _check_fit_range,
+    _check_msd_type,
     calc_density_frame,
     calc_cellpar_frame,
     calc_rdf_frame,
@@ -28,6 +35,7 @@ from ..analyzer.analyzer import (
 )
 from .loss import _DISTRIBUTION_LOSSES, _SCALAR_DEVIATIONS
 from .properties import (
+    PROPERTY_KEYS,
     PROPERTY_KINDS,
     REQUIRED_TARGET_KEYS,
     REQUIRED_VALIDATION_KEYS,
@@ -44,6 +52,9 @@ DEFAULT_DISTRIBUTION_METRIC = "wrightfactor"
 #: Metric comparing a validated scalar with its reference. Signed, so that the
 #: record says whether the property comes out too high or too low.
 DEFAULT_SCALAR_METRIC = "relerr"
+
+#: Bin width of an RDF, in angstrom, for a block that gives no ``dr_A``.
+DEFAULT_RDF_DR_A = 0.01
 
 #: Sections of the YAML file.
 YAML_SECTIONS = ("sampling", "targets", "validation")
@@ -170,16 +181,8 @@ def parser_dmffyaml(yaml_file):
                 f"Invalid target type {target_name}. Must be one of "
                 f"{list(REQUIRED_TARGET_KEYS)}."
             )
-        # a scalar target is one block, rdf / adf hold one per pair or triplet
-        target = data["targets"][target_name]
-        if target_name in SCALAR_TARGETS:
-            blocks = [(target_name, target)]
-        else:
-            blocks = [(f"{target_name}: {key}", block) for key, block in target.items()]
-        for name, block in blocks:
-            for key in REQUIRED_TARGET_KEYS[target_name]:
-                if key not in block:
-                    raise KeyError(f"Missing {key} for target {name}.")
+        for name, block in _target_blocks(target_name, data["targets"][target_name]):
+            _require_target_keys(target_name, name, block)
             warn_unknown_keys(block, TARGET_KEYS[target_name], f"target {name}")
 
     # validation targets are optional, an empty section keeps the callers from
@@ -192,6 +195,26 @@ def parser_dmffyaml(yaml_file):
         yaml.dump(data, file)
 
     return data
+
+
+def _target_blocks(target_name, target):
+    """
+    The blocks of one target, each with the name it is reported under: a
+    scalar target is one block, rdf / adf hold one per pair or triplet.
+    """
+    if target_name in SCALAR_TARGETS:
+        return [(target_name, target)]
+    return [(f"{target_name}: {key}", block) for key, block in target.items()]
+
+
+def _require_target_keys(target_name, name, block):
+    """
+    Refuse the target block ``name`` unless it carries every key of
+    :data:`~imolcraft.trainer.properties.REQUIRED_TARGET_KEYS`.
+    """
+    for key in REQUIRED_TARGET_KEYS[target_name]:
+        if key not in block:
+            raise KeyError(f"Missing {key} for target {name}.")
 
 
 def _check_validation(validation_params):
@@ -219,38 +242,62 @@ def _check_validation(validation_params):
         return {}
 
     for name, block in validation_params.items():
-        if "property" not in block:
-            raise KeyError(f"Missing property for validation target {name}.")
-        prop = block["property"]
-        if prop not in REQUIRED_VALIDATION_KEYS:
-            raise ValueError(
-                f"Invalid validation property {prop} for {name}. Must be one of "
-                f"{list(REQUIRED_VALIDATION_KEYS)}."
-            )
-        for key in REQUIRED_VALIDATION_KEYS[prop]:
-            if key not in block:
-                raise KeyError(f"Missing {key} for validation target {name}.")
-        warn_unknown_keys(block, VALIDATION_KEYS[prop], f"validation target {name}")
-        is_distribution = PROPERTY_KINDS[prop] == "distribution"
-        metrics = _DISTRIBUTION_LOSSES if is_distribution else _SCALAR_DEVIATIONS
-        default = (
-            DEFAULT_DISTRIBUTION_METRIC if is_distribution else DEFAULT_SCALAR_METRIC
-        )
-        metric = block.get("metric", default)
-        if metric not in metrics:
-            raise ValueError(
-                f"Invalid metric {metric} for validation target {name}. Must be "
-                f"one of {list(metrics)}."
-            )
-        # a metric is a distance to a reference, so asking for one without
-        # giving the reference is a mistake rather than something to ignore
-        if not is_distribution and "metric" in block and block.get("gt") is None:
-            raise KeyError(
-                f"Missing gt for validation target {name}: metric {metric} "
-                "measures the deviation from a reference value."
-            )
+        _check_validation_block(name, block)
 
     return validation_params
+
+
+def _check_validation_block(name, block, strict=True):
+    """
+    Check one block of the ``validation`` section and return the property it
+    measures.
+
+    Parameters
+    ----------
+    name : str
+        Name the user gave the block.
+    block : dict
+        The block.
+    strict : bool, optional
+        True (default) is how the parser reads a file: the metric of a scalar
+        without a reference is a mistake there, whatever its name. Such a
+        metric is never read, and a block handed to the trainer as a dict
+        ran with it, so the trainer passes False and refuses only what could
+        not be evaluated.
+    """
+    if "property" not in block:
+        raise KeyError(f"Missing property for validation target {name}.")
+    prop = block["property"]
+    if prop not in REQUIRED_VALIDATION_KEYS:
+        raise ValueError(
+            f"Invalid validation property {prop} for {name}. Must be one of "
+            f"{list(REQUIRED_VALIDATION_KEYS)}."
+        )
+    for key in REQUIRED_VALIDATION_KEYS[prop]:
+        if key not in block:
+            raise KeyError(f"Missing {key} for validation target {name}.")
+    warn_unknown_keys(block, VALIDATION_KEYS[prop], f"validation target {name}")
+    is_distribution = PROPERTY_KINDS[prop] == "distribution"
+    metrics = _DISTRIBUTION_LOSSES if is_distribution else _SCALAR_DEVIATIONS
+    default = (
+        DEFAULT_DISTRIBUTION_METRIC if is_distribution else DEFAULT_SCALAR_METRIC
+    )
+    metric = block.get("metric", default)
+    # a distribution is always scored, a scalar only against a reference
+    scored = is_distribution or block.get("gt") is not None
+    if (strict or scored) and metric not in metrics:
+        raise ValueError(
+            f"Invalid metric {metric} for validation target {name}. Must be "
+            f"one of {list(metrics)}."
+        )
+    # a metric is a distance to a reference, so asking for one without
+    # giving the reference is a mistake rather than something to ignore
+    if strict and not scored and "metric" in block:
+        raise KeyError(
+            f"Missing gt for validation target {name}: metric {metric} "
+            "measures the deviation from a reference value."
+        )
+    return prop
 
 
 def _score_scalar(value, block):
@@ -277,6 +324,21 @@ def _score_scalar(value, block):
     return float(metric(float(value), float(block["gt"])))
 
 
+def _read_reference(gt_file, nbins):
+    """
+    The ``x`` and ``y`` columns of the reference file of a distribution,
+    which has to hold as many bins as the distribution it is compared with.
+    """
+    x, gt = np.loadtxt(gt_file, ndmin=2).T[:2]
+    if len(gt) != nbins:
+        raise ValueError(
+            f"The distribution is computed on {nbins} bins while the "
+            f"reference {gt_file} has {len(gt)}. Check the cutoff and the "
+            "bin width against the ones the reference was made with."
+        )
+    return x, gt
+
+
 def _score_distribution(pred, block):
     """
     Distance between a computed distribution and its reference, with the two
@@ -288,13 +350,7 @@ def _score_distribution(pred, block):
     the one the targets use, ``x`` in the first column and the distribution in
     the second.
     """
-    x, gt = np.loadtxt(block["gt"]).T[:2]
-    if len(pred) != len(gt):
-        raise ValueError(
-            f"The computed distribution has {len(pred)} bins while the "
-            f"reference {block['gt']} has {len(gt)}. Check the cutoff and the "
-            "bin width against the ones the reference was made with."
-        )
+    x, gt = _read_reference(block["gt"], len(pred))
     metric = _DISTRIBUTION_LOSSES[block.get("metric", DEFAULT_DISTRIBUTION_METRIC)]
     return float(metric(jnp.array(pred), jnp.array(gt))), np.column_stack([x, pred, gt])
 
@@ -397,7 +453,7 @@ def get_validation_pred(xtcfile, pdbfile, validation_params: dict):
                 block["elem1"],
                 block["elem2"],
                 rmax=block["rcut12_A"],
-                dr=block.get("dr_A", 0.01),
+                dr=block.get("dr_A", DEFAULT_RDF_DR_A),
                 only_intermolecular=block.get("intermolecular", False),
             ).mean(axis=0)
             validation_dev[name], validation_curves[name] = _score_distribution(
@@ -518,6 +574,262 @@ def plot_validation_curves(curves: dict, validation_params: dict,
     plt.tight_layout()
     fig.savefig(f"{label}.png", bbox_inches="tight")
     plt.close(fig)
+
+
+def _require_mapping(value, where):
+    """Refuse what cannot hold settings, such as None, a number or a list."""
+    if not isinstance(value, Mapping):
+        raise ValueError(f"{where}: {value!r} is not a mapping of settings.")
+
+
+def check_property_blocks(
+    pdbfile, target_params: dict, validation_params: dict, standard_loss=True
+):
+    """
+    Refuse the target and validation blocks of one replica that cannot be
+    compared with its trajectory, before the MD has written one.
+
+    A setting a run goes through with, but probably not as it was meant, is
+    reported with a ``UserWarning``. What depends on the trajectory, such as
+    the number of frames a fit is left with, is not judged.
+
+    Parameters
+    ----------
+    pdbfile : str
+        Structure of the replica, with the virtual sites of its trajectory.
+    target_params, validation_params : dict
+        Blocks of the replica, as :func:`parser_dmffyaml` returns them.
+    standard_loss : bool, optional
+        Whether the targets go to
+        :func:`~imolcraft.trainer.loss.loss_thermodynamicperturbation`, which
+        cannot compute with a zero or non-finite reference, a reference curve
+        of another length or an RDF of NaN. Another loss function may, so
+        False leaves these alone. Default True.
+
+    Raises
+    ------
+    ValueError, KeyError, OSError
+        Naming the block at fault. An error of a library is kept as the cause.
+    """
+    # `where` names what is being looked at, for the handler at the end
+    where = "the targets"
+    try:
+        blocks = []
+        _require_mapping(target_params, where)
+        for prop, target in target_params.items():
+            # the loss skips a name it does not know
+            if prop not in REQUIRED_TARGET_KEYS:
+                continue
+            where = f"target {prop}"
+            _require_mapping(target, where)
+            for name, block in _target_blocks(prop, target):
+                where = f"target {name}"
+                _require_mapping(block, where)
+                _require_target_keys(prop, name, block)
+                blocks.append((where, prop, block, True))
+        where = "the validation blocks"
+        _require_mapping(validation_params, where)
+        for name, block in validation_params.items():
+            where = f"validation target {name}"
+            _require_mapping(block, where)
+            prop = _check_validation_block(name, block, strict=False)
+            blocks.append((where, prop, block, False))
+
+        # each property is asked through the library that computes it, so
+        # that the answer here is the one its analysis will get
+        where = f"the structure {pdbfile}"
+        universe = adf_topology = None
+        if any(PROPERTY_KEYS[prop] for _, prop, _, _ in blocks):
+            universe = MDAnalysis.Universe(pdbfile)
+        if any(prop == "adf" for _, prop, _, _ in blocks):
+            adf_topology = md.load_topology(pdbfile)
+
+        for where, prop, block, is_target in blocks:
+            for_loss = is_target and standard_loss
+            if is_target:
+                _number(block, "weight", finite=for_loss)
+            if PROPERTY_KINDS[prop] == "scalar":
+                _check_scalar_reference(block, is_target, for_loss)
+            else:
+                _check_elements(
+                    prop, block, universe, adf_topology, pdbfile, where, for_loss
+                )
+                nbins = _distribution_nbins(prop, block)
+                # an open file can be read once only, so it is left alone
+                if isinstance(block["gt"], (str, os.PathLike)):
+                    if is_target and not standard_loss:
+                        # its length is up to the loss
+                        np.loadtxt(block["gt"]).T[1]
+                    else:
+                        _read_reference(block["gt"], nbins)
+            if prop == "dself_cm2s":
+                _check_diffusion_block(block, universe, pdbfile, where)
+    except Warning:
+        # a warning the caller's filter turned into an error is the caller's
+        raise
+    except Exception as error:
+        if where in str(error) and isinstance(error, (KeyError, ValueError, OSError)):
+            # from a check that names its block itself
+            raise
+        kind, detail = ValueError, error
+        if isinstance(error, OSError):
+            # one of a library, as for a URL, may take more than a message
+            kind = type(error) if type(error).__module__ == "builtins" else OSError
+        elif not isinstance(error, ValueError):
+            detail = f"{type(error).__name__}: {error}"
+        raise kind(f"{where}: {detail}") from error
+
+
+def _check_elements(prop, block, universe, adf_topology, pdbfile, where, for_loss):
+    """
+    Refuse an ``rdf`` / ``adf`` block naming an element the structure lacks.
+
+    The RDF of nothing is NaN in every frame rather than an error. Only the
+    standard loss is spoiled by it, so elsewhere it is reported alone.
+    """
+    select = adf_topology.select if prop == "adf" else universe.select_atoms
+    for key in PROPERTY_KEYS[prop]:
+        if not key.startswith("elem") or len(select(f"element {block[key]}")) > 0:
+            continue
+        # a virtual site has no element
+        present = set(getattr(universe.atoms, "elements", ())) - {""}
+        message = (
+            f"{key} = {block[key]!r} matches no atom of {pdbfile}, "
+            f"whose elements are {', '.join(sorted(present))}."
+        )
+        if prop == "adf" or for_loss:
+            raise ValueError(message)
+        warnings.warn(f"{where}: {message} Its RDF is NaN in every frame.")
+
+
+def _check_diffusion_block(block, universe, pdbfile, where):
+    """Refuse the settings of a ``dself_cm2s`` block its analysis cannot take."""
+    if "msd_type" in block:
+        _check_msd_type(block["msd_type"])
+    fit_range = block.get("fit_range")
+    # an iterator can be read once only, so it is left for the analysis
+    if "fit_range" in block and (
+        isinstance(fit_range, (list, tuple)) or not isinstance(fit_range, Iterable)
+    ):
+        _check_fit_range(fit_range)
+    # the one frame of the structure is enough to refuse what is no slice
+    universe.trajectory.check_slice_indices(
+        block.get("start"), block.get("stop"), block.get("step")
+    )
+    _check_selection(universe, block["select"], pdbfile, where)
+
+
+def _number(block, key, finite=False):
+    """
+    ``block[key]`` as ``float()`` reads it, refused unless it is a number
+    and, where the arithmetic it enters needs one, a finite one.
+    """
+    try:
+        value = float(block[key])
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"{key} = {block[key]!r} is not a number.") from error
+    if finite and not math.isfinite(value):
+        raise ValueError(f"{key} = {block[key]!r} is not a finite number.")
+    return value
+
+
+def _check_scalar_reference(block, is_target, for_loss):
+    """
+    Refuse the ``gt`` of a scalar block that cannot be compared with.
+
+    A target always has one and reads it with ``float()``; the standard loss
+    then divides by it. A validation block may go without, and is scored
+    with its metric when it has one.
+    """
+    if is_target:
+        if _number(block, "gt", finite=for_loss) == 0 and for_loss:
+            raise ValueError(
+                f"gt = {block['gt']!r} cannot be a reference: the loss "
+                "divides the deviation by it."
+            )
+    elif block.get("gt") is not None:
+        _number(block, "gt")
+        try:
+            # what scoring raises depends on the block alone, not on the value
+            _score_scalar(1.0, block)
+        except ZeroDivisionError as error:
+            raise ValueError(
+                f"gt = {block['gt']!r} cannot be a reference for the metric "
+                f"{block.get('metric', DEFAULT_SCALAR_METRIC)}, which divides "
+                "by it."
+            ) from error
+
+
+def _distribution_nbins(prop, block):
+    """
+    Number of bins of the distribution an ``rdf`` / ``adf`` block describes,
+    refused when its cutoffs or its bin width are not ones the analysis can
+    compute with.
+    """
+    if prop == "adf":
+        for key in ("rcut12_A", "rcut23_A"):
+            try:
+                # as calc_adf_frame converts it; nothing is closer than zero
+                usable = block[key] / 10.0 > 0
+            except TypeError:
+                usable = False
+            if not usable:
+                raise ValueError(
+                    f"{key} = {block[key]!r} is not a distance above zero."
+                )
+        return len(_ADF_BINS) - 1
+
+    rcut, dr = block["rcut12_A"], block.get("dr_A", DEFAULT_RDF_DR_A)
+    try:
+        # the same number of bins as _build_interrdf asks for
+        nbins = int(rcut / dr)
+        usable = nbins >= 1 and rcut > 0
+    except (TypeError, ValueError, ArithmeticError):
+        usable = False
+    if not usable:
+        raise ValueError(
+            f"rcut12_A = {rcut!r} and dr_A = {dr!r} make no RDF: they have to "
+            "be finite numbers with 0 < dr_A <= rcut12_A."
+        )
+    return nbins
+
+
+def _check_selection(universe, select, pdbfile, where):
+    """
+    Refuse a ``select`` MDAnalysis cannot read, or one that matches no atom
+    of the starting structure.
+
+    A selection reading the coordinates may match nothing now and something
+    in the trajectory, so an empty one of that kind is only reported, under
+    the name ``where`` of its block. Whether it reads them is found out by
+    evaluating it on the same atoms without any: MDAnalysis then fails on
+    exactly the selections that ask for a position.
+    """
+    try:
+        matched = universe.select_atoms(select)
+    except Warning:
+        # a warning the caller's filter turned into an error is the caller's
+        raise
+    except Exception as error:
+        raise ValueError(
+            f"select = {select!r} is not a selection MDAnalysis can read: {error}"
+        ) from error
+    if len(matched) > 0:
+        return
+    message = f"select = {select!r} matches no atom of {pdbfile}."
+    try:
+        MDAnalysis.Universe(PDBParser(pdbfile).parse()).select_atoms(select)
+    except Warning:
+        raise
+    except Exception:
+        # it was read a moment ago, so what it misses is the coordinates
+        warnings.warn(
+            f"{where}: {message} It reads the coordinates, so the MD is "
+            "started anyway; the analysis fails unless the trajectory holds "
+            "such atoms."
+        )
+    else:
+        raise ValueError(message)
 
 
 def get_target_gt(target_params: dict):
@@ -709,6 +1021,7 @@ def update_ffinfo_from_rescharges(ff, rescharges):
 def update_ffinfo_from_params(ff, params):
     """
     Update the force field information with the parameters.
+
     Parameters
     ----------
     ff : Hamiltonian
@@ -716,6 +1029,7 @@ def update_ffinfo_from_params(ff, params):
     params : dict
         Parameters for the force field. Charges and virtual-site weights are
         in the order of the XML, as DMFF stores them.
+
     Returns
     -------
     ff : Hamiltonian
@@ -948,7 +1262,9 @@ def get_target_pred_frame(xtcfile, pdbfile, target_params: dict):
                 elem1 = target_params[target_name][key]["elem1"]
                 elem2 = target_params[target_name][key]["elem2"]
                 rcut12_A = target_params[target_name][key]["rcut12_A"]
-                dr_A = target_params[target_name][key].get("dr_A", 0.01)
+                dr_A = target_params[target_name][key].get(
+                    "dr_A", DEFAULT_RDF_DR_A
+                )
                 inter_molecular_flag = target_params[target_name][key].get(
                     "intermolecular", False
                 )

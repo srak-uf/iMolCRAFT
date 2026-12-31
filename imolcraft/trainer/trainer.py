@@ -2,6 +2,7 @@ from dmff.common.nblist import NoCutoffNeighborList
 from typing import List, Union, Optional, Callable, Any, Tuple
 from dmff.mbar import MBAREstimator, Sample, OpenMMSampleState
 import pickle
+import openmm
 from openmm import app
 from openmm.app import ForceField, Modeller
 import jax.numpy as jnp
@@ -11,6 +12,7 @@ from jax import value_and_grad, jit
 from jax.tree_util import tree_leaves, tree_map, tree_structure
 from ..calculator.md import MDCalculator, resolve_nonbondedmethod
 from ..trainer.dmff_utils import (
+    check_property_blocks,
     update_rescharges_from_params,
     update_ffinfo_from_rescharges,
     update_ffinfo_from_params,
@@ -23,7 +25,8 @@ from ..trainer.dmff_utils import (
     plot_validation_curves,
     get_chgparams_from_rescharges,
 )
-from .loss import _NPT_ENSEMBLES
+from .loss import _NPT_ENSEMBLES, _distribution_loss, standard_loss_settings
+from .properties import DISTRIBUTION_TARGETS
 from .base import (
     BaseTrainer,
     _loss_is_invalid,
@@ -425,7 +428,7 @@ class DihedralTrainer(_ScanTrainerMixin, BaseTrainer):
         lr : float or list of float, optional
             Learning rate(s) for optimizer (default: 0.0001).
         clip : float or list of float, optional
-            Gradient clipping value(s) (default: 0.1).
+            Largest update of a parameter per step (default: 0.1).
         param_floors : dict, optional
             Lower bound per ``Force/parameter`` name, see
             :class:`~imolcraft.trainer.base.BaseTrainer`. The torsion
@@ -678,7 +681,7 @@ class ThermodynamicTrainer(BaseTrainer):
         lr : float or list of float, optional
             Learning rate(s) for optimizer (default: 0.0001).
         clip : float or list of float, optional
-            Gradient clipping value(s) (default: 0.1).
+            Largest update of a parameter per step (default: 0.1).
         param_floors : dict, optional
             Lower bound per ``Force/parameter`` name of the parameters that
             must not go below it. Default is
@@ -1047,10 +1050,64 @@ class ThermodynamicTrainer(BaseTrainer):
                 )
         self.target_history.append(record)
 
+    def _check_inputs(self) -> None:
+        """
+        Refuse mistakes in ``device``, the loss settings and the target and
+        validation blocks before any MD has run.
+
+        Called by :meth:`setup` and not by the constructor, so that
+        ``from_checkpoint(setup=False)`` works without the platform and the
+        reference files.
+        """
+        try:
+            openmm.Platform.getPlatformByName(self.device)
+        except Warning:
+            # a warning the caller's filter turned into an error is the caller's
+            raise
+        except Exception as error:
+            # a name OpenMM does not know, or a value that is no name at all
+            platforms = [
+                openmm.Platform.getPlatform(i).getName()
+                for i in range(openmm.Platform.getNumPlatforms())
+            ]
+            raise ValueError(
+                f"device {self.device!r} is not an OpenMM platform of this "
+                f"installation, which has {', '.join(platforms)}. The "
+                "energies the reweighting starts from are computed with "
+                "OpenMM on that platform, whichever software runs the MD."
+            ) from error
+
+        for idx in range(len(self.target_params)):
+            try:
+                # by index, as setup() reads them after the MD
+                loss_fn, pdbfile = self.loss_fn[idx], self.pdbfile_vsite[idx]
+                targets = self.target_params[idx]
+                validation = self.validation_params[idx]
+            except (IndexError, TypeError) as error:
+                raise ValueError(
+                    f"The inputs of {_state_name(idx)} cannot be checked: "
+                    f"{type(error).__name__}: {error}"
+                ) from error
+            # None for a loss function of the user's own
+            settings = standard_loss_settings(loss_fn)
+            check_property_blocks(
+                pdbfile, targets, validation, standard_loss=settings is not None
+            )
+            # the name is read only where there is a distribution to compare
+            if (
+                settings is not None
+                and "losstype_distribfn" in settings
+                and any(targets.get(prop) for prop in DISTRIBUTION_TARGETS)
+            ):
+                _distribution_loss(settings["losstype_distribfn"])
+
     def setup(self) -> None:
         """
         Set up the trainer by running MD simulations and preparing MBAR estimator.
+
+        The inputs are checked first, see :meth:`_check_inputs`.
         """
+        self._check_inputs()
         if self.num_vsites > 0 and any(
             t.startswith("VirtualSite") for t in self.opt_fftypes
         ):

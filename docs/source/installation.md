@@ -36,10 +36,10 @@ pip install '.[test]'
 pytest tests/test_io -m "not g16"
 ```
 
-Tests are grouped by directory under `tests/` and tagged with pytest markers: `g16` (needs Gaussian 16), `qm` (needs Psi4), `gmx` (needs GROMACS), `tp`, `dihedral` and `distance`. Use `-m "not g16"` unless Gaussian 16 is available; the CI runs each `tests/test_*` directory that way.
+Tests are grouped by directory under `tests/` and tagged with pytest markers: `g16` (needs Gaussian 16), `qm` (needs Psi4), `gmx` (needs GROMACS), `tp`, `dihedral` and `distance`. Use `-m "not g16"` unless Gaussian 16 is available; the CI runs the whole `tests/` tree that way, split into four parallel jobs.
 
 ## Troubleshooting/issues
 
-`python -m imolcraft.external` lists the external programs iMolCRAFT starts (antechamber, parmchk2, packmol, psi4, gmx and g16) with the path each one was found at. Gaussian 16 is the only one the conda environment does not provide. A program that is missing when a run needs it is reported by name before anything is started, and a run of Gaussian, antechamber, parmchk2 or psi4 that exits with an error stops with its command and the end of what it printed. There are two exceptions: antechamber is retried when it fails to write the RESP charges, and packmol goes on with a warning when it wrote a box that does not meet its distance tolerance.
+`python -m imolcraft.external` lists the external programs iMolCRAFT starts (antechamber, parmchk2, packmol, psi4, gmx and g16) with the path each one was found at, or with what needs it and where it comes from when it is missing. GROMACS is looked up under the name in `IMOLCRAFT_GMX_BIN` when that variable is set. Gaussian 16 is the only one the conda environment does not provide. A program that is missing when a run needs it is reported by name before anything is started, and a run of Gaussian, antechamber, parmchk2 or psi4 that exits with an error stops with its command and the end of what it printed. There are two exceptions: antechamber is retried when it fails to write the RESP charges, and packmol goes on with a warning when it wrote a box that does not meet its distance tolerance.
 
 Contact us at [issues](https://github.com/srak-uf/iMolCRAFT/issues) or by [email](<mailto:sasaki.r.1788@m.isct.ac.jp>) when you have trouble.

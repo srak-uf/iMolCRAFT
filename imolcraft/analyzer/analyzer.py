@@ -470,6 +470,26 @@ def _ensure_nojump(u: MDAnalysis.Universe):
         u.trajectory.add_transformations(NoJump())
 
 
+def _check_msd_type(msd_type):
+    """Refuse an ``msd_type`` that names no set of directions."""
+    if msd_type not in _MSD_DOF:
+        listed = ", ".join(repr(t) for t in _MSD_DOF)
+        raise ValueError(f"msd_type must be one of {listed}, got {msd_type!r}")
+
+
+def _check_fit_range(fit_range):
+    """
+    The ``(begin, end)`` fractions of a fit window, refused unless they
+    satisfy ``0 <= begin < end <= 1``.
+    """
+    begin, end = fit_range
+    if not 0.0 <= begin < end <= 1.0:
+        raise ValueError(
+            f"fit_range must satisfy 0 <= begin < end <= 1, got {fit_range}"
+        )
+    return begin, end
+
+
 def calc_msd(u: MDAnalysis.Universe, select="all", msd_type="xyz", fft=True,
              nojump=True, start=None, stop=None, step=None):
     """
@@ -520,10 +540,7 @@ def calc_msd(u: MDAnalysis.Universe, select="all", msd_type="xyz", fft=True,
     msd_A2 : numpy.ndarray
         Array of MSD values in angstrom^2.
     """
-    if msd_type not in _MSD_DOF:
-        listed = ", ".join(repr(t) for t in _MSD_DOF)
-        raise ValueError(f"msd_type must be one of {listed}")
-
+    _check_msd_type(msd_type)
     if nojump:
         _ensure_nojump(u)
 
@@ -695,11 +712,7 @@ def _fit_msd_line(lagtime_ps, msd_A2, fit_range):
     intercept : float
         Intercept of the fitted line in angstrom^2.
     """
-    begin, end = fit_range
-    if not 0.0 <= begin < end <= 1.0:
-        raise ValueError(
-            f"fit_range must satisfy 0 <= begin < end <= 1, got {fit_range}"
-        )
+    begin, end = _check_fit_range(fit_range)
 
     n_points = len(msd_A2)
     i_begin = int(n_points * begin)
