@@ -290,6 +290,11 @@ fixes and backwards-compatible additions moves the patch number.
   variables, `imolcraft.io.exporter` in the API reference, and
   links to the examples no page mentioned.
 
+### Removed
+
+- `jax-md` from `env.yml` and `env_cuda.yml`. Neither iMolCRAFT nor DMFF
+  imports it.
+
 ## [0.5.0] — 2026-12-31
 
 This release breaks compatibility: an import is removed, the LAMMPS data
