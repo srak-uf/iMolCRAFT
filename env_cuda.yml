@@ -22,7 +22,6 @@ dependencies:
   - pip:
     - rdkit==2024.3.6
     - jax[cuda12]==0.5.0
-    - https://github.com/jax-md/jax-md/archive/main.zip
     - jaxopt==0.8.5
     - optax==0.2.3
     - pymbar==4.0.1

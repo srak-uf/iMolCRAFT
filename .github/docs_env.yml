@@ -14,7 +14,6 @@ dependencies:
   - pip:
     - rdkit==2024.3.2
     - jax==0.4.38
-    - https://github.com/jax-md/jax-md/archive/main.zip
     - jaxopt==0.8.1
     - optax==0.2.3
     - pymbar==4.0.1

@@ -40,7 +40,7 @@ jobs:
         with:
           ref: ${{ github.event_name == 'schedule' && 'dev' || '' }}
 
-      # env.yml installs three packages from the tip of a branch and leaves
+      # env.yml installs two packages from the tip of a branch and leaves
       # most versions open. The commits are part of the key, so the next
       # run after a push to DMFF gets it, and the week makes the rest at most 7 days old.
       - name: Compute the cache key
@@ -48,7 +48,7 @@ jobs:
         run: |
           set -euo pipefail
           tips=""
-          for repo in jax-md/jax-md srak-uf/DMFF srak-uf/openff-recharge; do
+          for repo in srak-uf/DMFF srak-uf/openff-recharge; do
             tip=$(git ls-remote --exit-code "https://github.com/$repo.git" HEAD)
             tips="$tips $tip"
           done
